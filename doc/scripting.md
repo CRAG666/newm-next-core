@@ -97,6 +97,28 @@ end)
 
 Loading the configuration again brings back what is in the file.
 
+## Marks and jumps
+
+Which windows get a mark, and which ones `jump` offers, is up to a few lines:
+
+```lua
+local marks = { firefox = "b", nvim = "e", yazi = "f" }
+
+newm.on("window_open", function(window)
+    local name = marks[window.app_id]
+    if name then newm.mark(name, window) end
+end)
+
+-- Only windows of the focused program
+local function jump_program()
+    local focused, windows = newm.find_focused_view(), {}
+    for _, window in ipairs(newm.views()) do
+        if focused and window.app_id == focused.app_id then table.insert(windows, window) end
+    end
+    newm.jump(windows)
+end
+```
+
 ## Layouts
 
 `newm.views()` tells where windows are, `newm.arrange` moves them there. A layout is a function changing `i`, `j` (column and row), `w` and `h` (in tiles):

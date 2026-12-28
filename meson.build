@@ -44,11 +44,12 @@ cairo          = dependency('cairo')
 gdk_pixbuf     = dependency('gdk-pixbuf-2.0').partial_dependency(compile_args: true, includes: true) # See decode_image
 libsystemd     = dependency('libsystemd')
 pam            = dependency('pam')
+lcms2          = dependency('lcms2').partial_dependency(compile_args: true, includes: true) # See wm_icc_load
 
 has_xwayland = xwayland.found() and get_option('xwayland').enabled()
 
 # werror is enabled by wlroots itself - do not let new warnings (compiler, libinput, ...) break the build
-wlroots        = subproject('wlroots', default_options: ['default_library=static', 'werror=false']).get_variable('wlroots')
+wlroots        = subproject('wlroots', default_options: ['default_library=static', 'werror=false', 'color-management=disabled']).get_variable('wlroots')
 
 if has_xwayland
     add_project_arguments(
@@ -71,6 +72,7 @@ deps = [
     xkbcommon,
     libinput,
     pixman,
+    lcms2,
     json_c,
     xwayland,
     pthread,
@@ -87,6 +89,7 @@ sources = [
     'src/wm/wm_pointer.c',
     'src/wm/wm_cursor.c',
     'src/wm/wm_layout.c',
+    'src/wm/wm_late.c',
     'src/wm/wm_memory.c',
     'src/wm/wm_output.c',
     'src/wm/wm_content.c',
@@ -96,6 +99,7 @@ sources = [
     'src/wm/wm_widget.c',
     'src/wm/wm_config.c',
     'src/wm/wm_idle_inhibit.c',
+    'src/wm/wm_icc.c',
     'src/wm/wm_drag.c',
     'src/wm/wm_composite.c',
     'src/wm/wm_foreign_toplevel.c',
@@ -167,11 +171,14 @@ newm = shared_library(
         'src/newm/gesture.c',
         'src/newm/helpers.c',
         'src/newm/ipc.c',
+        'src/newm/jump.c',
         'src/newm/keys.c',
         'src/newm/layout.c',
         'src/newm/main.c',
+        'src/newm/marks.c',
         'src/newm/overlay.c',
         'src/newm/panels.c',
+        'src/newm/scratchpad.c',
         'src/newm/script.c',
         'src/newm/state.c',
         'src/newm/value.c',

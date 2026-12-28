@@ -19,15 +19,17 @@ Then ask for something like "open Chrome, look for flights to Oaxaca and show me
 
 | Tool                              |                                                                                  |
 |-----------------------------------|----------------------------------------------------------------------------------|
-| `windows`                         | What is open, where, and in which block                                          |
+| `windows`                         | What is open, where on the screen and in tiles, and in which block               |
 | `overview`                        | Picture of the wall with all windows, and the list                               |
-| `screenshot`                      | Of the screen or a window, or a part of it in full resolution                    |
+| `screenshot`                      | Of a screen or a window, or a part of it in full resolution                      |
 | `open`                            | Start a program, returns its window as soon as there is one                      |
 | `wait`                            | Until the title of a window contains a text                                      |
 | `click`, `hover`, `scroll`, `drag`| Coordinates are the pixels of the screenshot of the window                       |
 | `type`, `key`                     | Any Unicode text, combinations like `ctrl+shift+t`                               |
-| `window`                          | Focus, close, fullscreen                                                         |
-| `action`                          | Every one of the [actions](./actions.md)                                         |
+| `arrange`                         | Move and resize any number of windows at once                                    |
+| `window`                          | Focus, close, fullscreen. Tells if a window stays open because it asks something |
+| `state`                           | Screens, workspaces, bars and launchers, key bindings, inputs, whether it is locked |
+| `action`                          | Every one of the [actions](./actions.md), for any window                         |
 
 ## Shell
 
@@ -46,7 +48,8 @@ A window is an id, `active`, `app:<app_id>` or `title:<part of the title>`.
 ## Good to know
 
 - Windows get the input directly. They may be covered or anywhere on the wall, and your pointer stays where it is. Clicking and typing focus the window though, so that you see what happens; there is a single keyboard focus, which you share with the agent.
-- Neither your keyboard layout nor your key bindings matter for `type` and `key`. The latter are available as `action`.
+- Neither your keyboard layout nor your key bindings matter for `type` and `key`. The latter are run by the action `press_binding`, e.g. `press_binding "L-y r"`, with the keys as `state` lists them.
+- Bars, launchers and notifications are used like windows, with the id `state` has for them.
 - Nothing works while the session is locked, except for a picture of the lock screen. An agent using the desktop counts as activity, so it does not get locked meanwhile.
 - **An agent with access to this can do everything you can**, including running commands and using whatever you are logged in to. Web pages and messages may contain text trying to give it orders. Let the agent ask before it acts, or give it a session or browser profile of its own.
 - Only programs of your user can connect. The socket is `$NEWMCTL_SOCKET`, a sandbox without it has no access.

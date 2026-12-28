@@ -182,7 +182,7 @@ void wm_keyboard_destroy(struct wm_keyboard* keyboard){
     wl_list_remove(&keyboard->link);
 }
 
-static struct xkb_keymap* create_keymap(struct wm_config* config){
+struct xkb_keymap* wm_keyboard_create_keymap(struct wm_config* config){
     struct xkb_rule_names rules = { .model = config->xkb_model, .layout = config->xkb_layout,
         .variant = config->xkb_variant, .options = config->xkb_options };
     struct xkb_context* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -192,20 +192,9 @@ static struct xkb_keymap* create_keymap(struct wm_config* config){
     return keymap;
 }
 
-bool wm_keyboard_test_keymap(struct wm_config* config){
-    struct xkb_keymap* keymap = create_keymap(config);
-    xkb_keymap_unref(keymap);
-    return keymap;
-}
-
 void wm_keyboard_reconfigure(struct wm_keyboard* keyboard){
     struct wm_config* config = keyboard->wm_seat->wm_server->wm_config;
-    struct xkb_keymap* keymap = create_keymap(config);
-    if(!keymap){
-        wlr_log(WLR_ERROR, "Could not load keymap for %s / %s / %s", config->xkb_model, config->xkb_layout, config->xkb_options);
-        return;
-    }
-    wlr_keyboard_set_keymap(keyboard->wlr_keyboard, keymap);
+    if(!keyboard->wm_seat->keymap) return;
+    wlr_keyboard_set_keymap(keyboard->wlr_keyboard, keyboard->wm_seat->keymap);
     wlr_keyboard_set_repeat_info(keyboard->wlr_keyboard, config->repeat_rate, config->repeat_delay);
-    xkb_keymap_unref(keymap);
 }

@@ -11,6 +11,7 @@ struct wm_server;
 struct wm_layout;
 struct wm_widget;
 struct wm_config;
+struct json_object;
 
 #define WM_CURSOR_MIN -1000000
 
@@ -57,6 +58,8 @@ struct wm {
      */
     bool (*callback_command)(size_t argc, const char** argv, char** message);
     char* (*callback_query)(const char* name);
+    /* What else there is to know about a window: "marks": [..], "hidden", "scratchpad", "pinned" */
+    void (*callback_describe_view)(struct wm_view* view, struct json_object* description);
 };
 
 void wm_init(struct wm_config* config);
@@ -114,3 +117,4 @@ void wm_callback_session_lock(bool locked);
 void wm_callback_lid(bool closed);
 bool wm_callback_command(size_t argc, const char** argv, char** message);
 char* wm_callback_query(const char* name);
+void wm_callback_describe_view(struct wm_view* view, struct json_object* description);

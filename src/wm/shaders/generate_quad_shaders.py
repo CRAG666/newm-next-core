@@ -8,6 +8,8 @@ files = [
     'fragment.glsl',
     'fragment_downsample.glsl',
     'fragment_upsample.glsl',
+    'vertex_icc.glsl',
+    'fragment_icc.glsl',
 ]
 
 with open(sys.argv[1], "w") as out:

@@ -191,7 +191,7 @@ static void render_surface(struct wlr_surface* surface, int sx, int sy, void* da
 }
 
 void wm_session_lock_render(struct wm_session_lock* lock, struct wm_output* output, pixman_region32_t* damage, struct timespec now){
-    wm_renderer_to_buffer(output->wm_server->wm_renderer, 0);
+    wm_renderer_to_buffer(output->wm_server->wm_renderer, wm_renderer_first_buffer(output->wm_server->wm_renderer));
     wm_renderer_clear(output->wm_server->wm_renderer, damage, (float[]){ 0., 0., 0., 1. });
 
     struct render_data data = { .output = output, .damage = damage, .now = now };

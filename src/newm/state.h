@@ -26,7 +26,8 @@
     X(int, move_ws) \
     X(double, scale_w) X(double, scale_h) \
     /* Floating: Position in tiles, size in pixels (0 to be hidden) */ \
-    X(double, float_i) X(double, float_j) X(double, float_w) X(double, float_h)
+    X(double, float_i) X(double, float_j) X(double, float_w) X(double, float_h) \
+    X(bool, hidden) /* In the scratchpad: The position is relative to the size of the screen */
 
 struct newm_view_state {
 #define MEMBER(type, name) type name;
@@ -48,6 +49,11 @@ struct newm_ws_state {
 
     /* Empty rows and columns to make room for a fullscreen window which is not a square */
     struct newm_lines rows, cols;
+
+    /* Always at the left or right edge. Neither tiled nor floating, only its width matters */
+    uint64_t pinned; // 0 for none
+    bool pinned_right;
+    bool loose; // The viewpoint may be anywhere
 
     bool fullscreen;
     struct { double i, j, size, fs_i, fs_j, fs_size; } before_fullscreen;
@@ -90,6 +96,10 @@ void newm_state_unswallow(struct newm_state* state, uint64_t by);
 
 struct newm_extent { double min_i, min_j, max_i, max_j; };
 struct newm_extent newm_state_extent(const struct newm_state* state, int ws);
+struct newm_extent newm_state_reach(const struct newm_state* state, int ws); // Of the viewpoint, including what the pinned window covers
+/* Tiles of the viewpoint covered by the pinned window, there is none in fullscreen or if nothing else would fit */
+struct newm_covered { double left, right; };
+struct newm_covered newm_state_covered(const struct newm_state* state, const struct newm_ws_state* ws);
 bool newm_state_is_tile_free(const struct newm_state* state, int ws, int i, int j);
 /* Any part of a grid can be checked at once: Sums of what is above and to the left. To be freed by the caller */
 int* newm_tiles_sum(const bool* used, int width, int height);
@@ -99,6 +109,9 @@ bool newm_state_all_in_overview(const struct newm_state* state);
 /* All of them change state in place */
 void newm_state_constrain(struct newm_state* state, int ws);
 void newm_state_constrain_all(struct newm_state* state);
+void newm_state_settle(struct newm_state* state, int ws); // Constrain, an overview shows everything afterwards
+void newm_state_pin(struct newm_state* state, uint64_t id, bool right); // A tiled one
+void newm_state_unpin(struct newm_state* state, int ws);
 void newm_state_validate_stacks(struct newm_state* state, int ws, uint64_t moved);
 void newm_state_validate_fullscreen(struct newm_state* state);
 /* focus: Possibly 0, view to be visible afterwards */

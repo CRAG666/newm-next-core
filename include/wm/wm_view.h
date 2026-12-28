@@ -37,6 +37,9 @@ struct wm_view {
     bool fullscreen;
     bool maximized;
     bool resizing;
+    bool in_sight; // On any output, as of wm_output_find_in_sight
+    bool suspended;
+    double awake_until_msec; // See wm_view_wake
 
     /* See wm_view_track_surfaces */
     struct wl_array surfaces; // struct wm_view_surface
@@ -75,6 +78,15 @@ void wm_view_set_inhibiting_idle(struct wm_view* view, bool inhibiting_idle);
 bool wm_view_is_inhibiting_idle(struct wm_view* view);
 
 bool wm_content_is_view(struct wm_content* content);
+/* Whether there is anything of it on the output. If the topmost surface is all there is to see, i.e. covers it pixel by pixel, it is returned as well */
+bool wm_view_is_visible(struct wm_view* view, struct wm_output* output, struct wlr_surface** covering);
+/* seen: What is not hidden by others, in pixels of the output */
+bool wm_view_is_uncovered(struct wm_view* view, struct wm_output* output, pixman_region32_t* seen);
+
+/* Those which are out of sight for a while are told so. Returns if there are some to be looked at later */
+bool wm_view_suspend_hidden(struct wm_server* server);
+/* Lets it draw for a moment anyway, e.g. for a picture */
+void wm_view_wake(struct wm_view* view);
 bool wm_view_shows_csd(struct wm_view* view);
 
 struct wm_view_vtable {
@@ -98,6 +110,7 @@ struct wm_view_vtable {
     void (*set_maximized)(struct wm_view* view, bool maximized);
     void (*focus)(struct wm_view* view, struct wm_seat* seat);
     void (*request_close)(struct wm_view* view);
+    void (*set_suspended)(struct wm_view* view, bool suspended); // Optional
 
     /* Only needed by those which are announced as toplevel, returns false on failure */
     bool (*add_to_scene)(struct wm_view* view, struct wlr_scene_tree* tree);

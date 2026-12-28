@@ -10,7 +10,11 @@
 #include "wm/wm_server.h"
 #include "wm/wm_layout.h"
 #include "wm/wm_composite.h"
+#include "wm/wm_view.h"
 #include "wm/wm_util.h"
+
+/* The end of an animation is only a bit further, but possibly in another pixel, or finally opaque */
+#define NO_CHANGE 1e-6
 
 struct wm_content_vtable wm_content_base_vtable;
 
@@ -105,7 +109,7 @@ void wm_content_set_workspace(struct wm_content* content, double x, double y, do
     if(fabs(content->workspace_x - x) +
             fabs(content->workspace_y - y) +
             fabs(content->workspace_width - width) +
-            fabs(content->workspace_height - height) < 0.01) return;
+            fabs(content->workspace_height - height) < NO_CHANGE) return;
 
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
     content->workspace_x = x;
@@ -145,7 +149,7 @@ void wm_content_set_box(struct wm_content* content, double x, double y, double w
     if(fabs(content->display_x - x) +
             fabs(content->display_y - y) + 
             fabs(content->display_width - width) +
-            fabs(content->display_height - height) < 0.01) return;
+            fabs(content->display_height - height) < NO_CHANGE) return;
 
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
     content->display_x = x;
@@ -165,7 +169,7 @@ void wm_content_get_box(struct wm_content* content, double* display_x, double* d
 }
 
 void wm_content_set_z_index(struct wm_content* content, double z_index){
-    if(fabs(z_index - content->z_index) < 0.0001) return;
+    if(fabs(z_index - content->z_index) < NO_CHANGE) return;
 
     content->z_index = z_index;
     restack(content);
@@ -178,7 +182,7 @@ double wm_content_get_z_index(struct wm_content* content){
 }
 
 void wm_content_set_opacity(struct wm_content* content, double opacity){
-    if(fabs(content->opacity - opacity) < 0.0001) return;
+    if(fabs(content->opacity - opacity) < NO_CHANGE) return;
 
     content->opacity = opacity;
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
@@ -192,7 +196,7 @@ void wm_content_set_mask(struct wm_content* content, double mask_x, double mask_
     if(fabs(content->mask_x - mask_x) +
             fabs(content->mask_y - mask_y) + 
             fabs(content->mask_w - mask_w) +
-            fabs(content->mask_h - mask_h) < 0.0001) return;
+            fabs(content->mask_h - mask_h) < NO_CHANGE) return;
 
     content->mask_x = mask_x;
     content->mask_y = mask_y;
@@ -212,7 +216,7 @@ void wm_content_get_mask(struct wm_content* content, double* mask_x, double* mas
 }
 
 void wm_content_set_corner_radius(struct wm_content* content, double corner_radius){
-    if(fabs(content->corner_radius - corner_radius) < 0.01) return;
+    if(fabs(content->corner_radius - corner_radius) < NO_CHANGE) return;
 
     content->corner_radius = corner_radius;
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
@@ -234,23 +238,40 @@ void wm_content_destroy(struct wm_content* content){
     (*content->vtable->destroy)(content);
 }
 
+bool wm_content_get_clip(struct wm_content* content, struct wm_output* output, struct wlr_box* clip){
+    *clip = (struct wlr_box){ 0 };
+    if(!wm_content_is_on_output(content, output)) return false;
+    wlr_output_transformed_resolution(output->wlr_output, &clip->width, &clip->height);
+    if(!wm_content_has_workspace(content)) return true;
+    double scale = output->wlr_output->scale;
+    return wlr_box_intersection(clip, clip, &(struct wlr_box){
+        .x = round((content->workspace_x - output->layout_x) * scale),
+        .y = round((content->workspace_y - output->layout_y) * scale),
+        .width = round(content->workspace_width * scale),
+        .height = round(content->workspace_height * scale)
+    });
+}
+
+void wm_content_add_opaque(struct wm_content* content, struct wm_output* output, pixman_region32_t* region){
+    struct wlr_box clip;
+    if(!content->vtable->add_opaque || !wm_content_get_clip(content, output, &clip)) return;
+    pixman_region32_t opaque;
+    pixman_region32_init(&opaque);
+    content->vtable->add_opaque(content, output, &opaque);
+    pixman_region32_intersect_rect(&opaque, &opaque, clip.x, clip.y, clip.width, clip.height);
+    pixman_region32_union(region, region, &opaque);
+    pixman_region32_fini(&opaque);
+}
+
 void wm_content_render(struct wm_content* content, struct wm_output* output, pixman_region32_t* output_damage, struct timespec now){
-    if(!wm_content_is_on_output(content, output)) return;
-
-    pixman_region32_t damage_on_workspace;
-    pixman_region32_init(&damage_on_workspace);
-    pixman_region32_copy(&damage_on_workspace, output_damage);
-    if(wm_content_has_workspace(content)){
-        int x = round((content->workspace_x - output->layout_x) * output->wlr_output->scale);
-        int y = round((content->workspace_y - output->layout_y) * output->wlr_output->scale);
-        int w = round(content->workspace_width * output->wlr_output->scale);
-        int h = round(content->workspace_height * output->wlr_output->scale);
-        pixman_region32_intersect_rect(&damage_on_workspace, &damage_on_workspace, x, y, w, h);
-    }
-
-    (*content->vtable->render)(content, output, &damage_on_workspace, now);
-
-    pixman_region32_fini(&damage_on_workspace);
+    struct wlr_box clip;
+    if(!wm_content_get_clip(content, output, &clip)) return;
+    pixman_region32_t damage;
+    pixman_region32_init(&damage);
+    pixman_region32_intersect_rect(&damage, output_damage, clip.x, clip.y, clip.width, clip.height);
+    /* Clients have to know that there has been a frame, even if there is nothing to be drawn */
+    if(pixman_region32_not_empty(&damage) || wm_content_is_view(content)) (*content->vtable->render)(content, output, &damage, now);
+    pixman_region32_fini(&damage);
 }
 
 void wm_content_damage_output_base(struct wm_content* content, struct wm_output* output, struct wlr_surface* origin){

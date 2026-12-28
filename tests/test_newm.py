@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import pty
@@ -5,6 +6,7 @@ import re
 import select
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -78,6 +80,208 @@ class NewmTest(Test):
         self.expect(a=(6, 6, 948, 1268), b=(966, 6, 948, 628))
         self.ctl("window", "title:b", "close")
         self.wait_for(lambda: list(self.rects()) == ["a"])
+
+    def test_resize_moves_others(self) -> None:
+        self.open_two()
+        self.ctl("window", "title:a", "focus")
+        self.ctl("resize_focused_view", "1", "0")
+        self.wait_for(lambda: self.rects()["a"][2] == 1908)
+        self.ctl("window", "title:b", "focus")
+        self.wait_for(lambda: self.rects()["b"][0] - self.rects()["a"][0] == 1920)
+        self.ctl("window", "title:a", "focus")
+        self.ctl("resize_focused_view", "-1", "0")
+        self.expect(a=(6, 326, 948, 628), b=(966, 326, 948, 628))
+
+    def tool(self, name: str, /, **arguments) -> tuple[bool, str]:
+        result = self.mcp(("tools/call", {"name": name, "arguments": arguments}))[0]["result"]
+        return not result["isError"], result["content"][0].get("text", "")
+
+    def test_mcp_windows(self) -> None:
+        self.open_two()
+        ids = {w["title"]: w["id"] for w in self.query("windows")}
+        success, windows = self.tool("arrange", windows=[{"id": ids["a"], "i": 0, "j": 1, "w": 2}, {"id": ids["b"], "i": 0, "j": 0}])
+        self.assertTrue(success, windows)
+        self.assertEqual({w["title"]: [w[key] for key in "ijwh"] for w in json.loads(windows)}, {"a": [0, 1, 2, 1], "b": [0, 0, 1, 1]})
+        self.assertFalse(self.tool("arrange", windows=[{"id": 99, "i": 0}])[0])
+        self.assertFalse(self.tool("arrange", windows=[{"i": 0}])[0])
+
+        self.assertEqual(self.tool("action", name="toggle_focused_view_floating", window=ids["a"]), (True, "Done"))
+        self.assertEqual(self.focused(), "a")
+        self.wait_for(lambda: {w["title"]: w["floating"] for w in self.query("windows")} == {"a": True, "b": False})
+        self.assertFalse(self.tool("action", name="press_binding", arguments=["L-nothing"])[0])
+        self.assertEqual(self.tool("window", window=ids["b"], action="close"), (True, "Done"))
+        self.assertEqual(list(self.rects()), ["a"])
+        self.assertEqual(json.loads(self.tool("state", what="outputs")[1])[0]["name"], "HEADLESS-1")
+
+    def test_mcp_layers(self) -> None:
+        launcher = self.spawn("launcher")
+        self.wait_for(lambda: self.query("layers"))
+        layer = json.loads(self.tool("state", what="layers")[1])[0]["id"]
+        self.assertTrue(self.tool("click", window=layer, x=0, y=0)[0])
+        self.assertFalse(self.tool("type", window=layer, text="a")[0])
+        launcher.send_signal(signal.SIGUSR1)
+        self.wait_for(lambda: self.tool("type", window=layer, text="a")[0])
+        self.assertTrue(self.tool("screenshot", window=layer)[0])
+
+    def test_words_of_actions(self) -> None:
+        self.open_window("a", "ff0000")
+        self.ctl("group_focused_view")
+        self.wait_for(lambda: json.loads(self.query("views"))[0].get("block"))
+        self.ctl("name_block", "two words")
+        self.assertEqual(json.loads(self.query("views"))[0]["block_name"], "two words")
+
+    def windows(self, key: str) -> dict:
+        return {w["title"]: w[key] for w in self.query("windows")}
+
+    def test_marks(self) -> None:
+        self.open_two()
+        ids = self.windows("id")
+        self.ctl("mark", "1")
+        self.ctl("mark", "editor", str(ids["b"]))
+        self.assertEqual(self.windows("marks"), {"a": [], "b": ["1", "editor"]})
+        self.ctl("mark", "1", str(ids["a"]))
+        self.assertEqual(self.windows("marks"), {"a": ["1"], "b": ["editor"]})
+        self.ctl("focus_mark", "1")
+        self.wait_for(lambda: self.focused() == "a")
+        self.ctl("toggle_mark", "1")
+        self.ctl("toggle_mark", "x")
+        self.assertEqual(self.windows("marks"), {"a": ["x"], "b": ["editor"]})
+        for command in (("mark",), ("mark", "y", "99"), ("unmark", "1"), ("focus_mark", "1")):
+            self.assertNotEqual(self.ctl(*command, check=False).returncode, 0)
+
+        self.assertEqual(self.sway(0, 'mark --add "a;b"; [con_mark="^edi"] focus'), [{"success": True}] * 2)
+        self.wait_for(lambda: self.focused() == "b")
+        self.assertEqual(sorted(self.sway(5)), ["a;b", "editor", "x"])
+        self.assertEqual(self.sway(0, '[title="^a$"] mark z; unmark editor'), [{"success": True}] * 2)
+        self.assertEqual(self.windows("marks"), {"a": ["z"], "b": []})
+        self.ctl("window", "title:a", "close")
+        self.wait_for(lambda: list(self.rects()) == ["b"])
+        self.assertNotEqual(self.ctl("focus_mark", "z", check=False).returncode, 0)
+
+    def test_scratchpad(self) -> None:
+        self.open_two()
+        shown = (384, 192, 1152, 896)
+        self.assertNotEqual(self.ctl("toggle_scratchpad", check=False).returncode, 0)
+        self.ctl("move_to_scratchpad")
+        self.wait_for(lambda: self.windows("hidden") == {"a": False, "b": True} and self.focused() == "a")
+        self.wait_for(lambda: self.rects()["a"] == (486, 326, 948, 628) and self.rects()["b"][2:] == (0, 0))
+        self.ctl("toggle_scratchpad")
+        self.expect(a=(486, 326, 948, 628), b=shown)
+        self.wait_for(lambda: self.focused() == "b")
+        self.ctl("toggle_scratchpad")
+        self.wait_for(lambda: self.windows("hidden")["b"] and self.focused() == "a")
+
+        # First the one which has been there for longer
+        self.assertEqual(self.sway(0, "move container to scratchpad"), [{"success": True}])
+        self.wait_for(lambda: self.windows("hidden") == {"a": True, "b": True} and self.focused() == "")
+        for title in "ba":
+            self.ctl("toggle_scratchpad")
+            self.wait_for(lambda: self.focused() == title and self.rects()[title] == shown)
+            self.assertEqual(self.sway(0, "scratchpad show"), [{"success": True}])
+            self.wait_for(lambda: self.windows("hidden") == {"a": True, "b": True})
+
+        self.ctl("window", "title:a", "focus")
+        self.wait_for(lambda: self.focused() == "a" and self.rects()["a"] == shown)
+        self.ctl("toggle_focused_view_floating")
+        self.wait_for(lambda: self.windows("scratchpad") == {"a": False, "b": True})
+        self.wait_for(lambda: not self.windows("floating")["a"])
+        self.ctl("window", "title:b", "close")
+        self.wait_for(lambda: list(self.rects()) == ["a"])
+        self.assertNotEqual(self.ctl("toggle_scratchpad", check=False).returncode, 0)
+
+    def test_scratchpad_moves_along(self) -> None:
+        self.open_two()
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("outputs")) == 2)
+        self.ctl("move_to_scratchpad")
+        self.wait_for(lambda: self.windows("hidden")["b"])
+        self.ctl("toggle_fullscreen", "true")
+        self.wait_for(lambda: self.rects()["a"][2:] == (1920, 1280))
+        self.ctl("move_to_scratchpad")
+        self.wait_for(lambda: self.windows("hidden") == {"a": True, "b": True} and not self.windows("fullscreen")["a"])
+        self.ctl("close-virtual-output", "virt-1")
+        self.ctl("toggle_scratchpad")
+        self.wait_for(lambda: self.focused() == "b" and self.rects()["b"] == (384, 192, 1152, 896))
+
+    def test_pin(self) -> None:
+        self.open_two()
+        self.open_window("c", "0000ff")
+        self.expect(a=(6, 6, 948, 628), b=(966, 6, 948, 628), c=(6, 646, 948, 628))
+        self.assertNotEqual(self.ctl("pin_focused_view", "up", check=False).returncode, 0)
+        self.ctl("pin_focused_view", "left")
+        self.wait_for(lambda: self.rects()["c"] == (6, 6, 948, 1268))
+        self.assertEqual(self.windows("pinned"), {"a": None, "b": None, "c": "left"})
+
+        # The others move next to it, in both directions
+        self.ctl("window", "title:a", "focus")
+        self.expect(a=(966, 326, 948, 628), b=(1926, 326, 948, 628), c=(6, 6, 948, 1268))
+        self.ctl("move", "1", "0")
+        self.expect(a=(6, 326, 948, 628), b=(966, 326, 948, 628), c=(6, 6, 948, 1268))
+        self.wait_for(lambda: self.focused() == "b")
+        self.ctl("move", "-1", "0")
+        self.expect(a=(966, 326, 948, 628), b=(1926, 326, 948, 628), c=(6, 6, 948, 1268))
+        self.ctl("move", "-1", "0")
+        self.wait_for(lambda: self.focused() == "c")
+        self.ctl("toggle_fullscreen")
+        self.wait_for(lambda: self.windows("pinned")["c"] is None and self.rects()["c"][2:] == (1920, 1280))
+        self.ctl("toggle_fullscreen")
+
+        self.ctl("pin_focused_view", "right")
+        self.wait_for(lambda: self.rects()["c"] == (966, 6, 948, 1268))
+        self.ctl("window", "title:a", "focus")
+        self.ctl("toggle_fullscreen")
+        self.wait_for(lambda: self.rects()["a"] == (0, 0, 1920, 1280) and self.rects()["c"][2:] == (0, 0))
+        self.ctl("toggle_fullscreen")
+        self.expect(a=(6, 326, 948, 628), b=(966, 326, 948, 628), c=(966, 6, 948, 1268))
+
+        # Another one takes its place, it returns to the wall
+        self.ctl("pin_focused_view", "right")
+        self.wait_for(lambda: self.windows("pinned") == {"a": "right", "b": None, "c": None})
+        self.ctl("pin_focused_view", "right")
+        self.wait_for(lambda: set(self.windows("pinned").values()) == {None})
+        places = [r for r in self.rects().values()]
+        self.assertEqual(len(set(places)), 3)
+
+    def test_jump(self) -> None:
+        self.open_two()
+        self.open_window("c", "0000ff")
+        self.expect(a=(6, 6, 948, 628), b=(966, 6, 948, 628), c=(6, 646, 948, 628))
+        for key, title in (("a", "a"), ("s", "b"), ("d", "c")):
+            self.ctl("jump")
+            self.client("press", key)
+            self.wait_for(lambda: self.focused() == title)
+        self.ctl("jump", "tiled")
+        self.client("press", "Shift_L", "Escape")
+        time.sleep(.3)
+        self.assertEqual(self.focused(), "c")
+        self.expect(a=(6, 6, 948, 628), b=(966, 6, 948, 628), c=(6, 646, 948, 628))
+
+        # More of them than keys, and some are not visible
+        self.ctl("set", '{"jump": {"keys": "xy"}}')
+        self.ctl("resize_focused_view", "1", "1")
+        self.ctl("move_to_scratchpad")
+        self.wait_for(lambda: self.windows("hidden")["c"])
+        self.ctl("jump", json.dumps(list(self.windows("id").values())))
+        self.wait_for(lambda: self.query("workspaces")[0]["overview"] and not self.windows("hidden")["c"])
+        self.client("press", "y", "x")
+        self.wait_for(lambda: not self.query("workspaces")[0]["overview"])
+        self.wait_for(lambda: list(self.windows("hidden").values()).count(True) == (self.focused() != "c"))
+        self.assertNotEqual(self.ctl("jump", "nothing", check=False).returncode, 0)
+
+    def test_jump_to_closed(self) -> None:
+        self.open_two()
+        self.ctl("move_to_scratchpad")
+        self.wait_for(lambda: self.windows("hidden")["b"])
+        self.open_window("c", "0000ff")
+        self.ctl("move_to_scratchpad")
+        self.wait_for(lambda: self.windows("hidden")["c"])
+        self.ctl("jump", "scratchpad")
+        self.wait_for(lambda: self.query("workspaces")[0]["overview"])
+        self.ctl("window", "title:b", "close")
+        self.wait_for(lambda: "b" not in self.rects())
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("outputs")) == 2 and self.windows("hidden") == {"a": False, "c": True})
+        self.wait_for(lambda: self.rects()["a"] == (486, 326, 948, 628) and self.rects()["c"][2:] == (0, 0))
 
     def test_blocks(self) -> None:
         self.open_two()
@@ -169,6 +373,51 @@ class NewmTest(Test):
         self.ctl("lock")
         self.wait_for(lambda: self.query("locked")["locked"])
         self.assertEqual(self.ctl("unlock", check=False).returncode, 1)
+
+    def test_password(self) -> None:
+        for account, password, unlocks in (("", "wrong", False), ("", "right", True), ("expired", "right", False), ("old password", "right", True)):
+            with self.subTest(account=account, password=password):
+                self.stop()
+                self.start(FAKE_ACCOUNT=account)
+                self.ctl("lock")
+                self.wait_for(self.locked)
+                shell = self.connect()
+                lines = shell.makefile()
+                request = self.receive(lines, "auth")
+                shell.sendall(json.dumps({"auth": request["id"], "reply": {"cred": password}}).encode() + b"\n")
+                if unlocks:
+                    self.receive(lines, "auth_done")
+                    self.wait_for(lambda: not self.locked())
+                else:
+                    self.assertGreater(self.receive(lines, "auth")["id"], request["id"])
+                    self.assertTrue(self.locked())
+
+    def test_broken_shader(self) -> None:
+        for broken in ("taps", "halfpixel"):
+            with self.subTest(broken=broken):
+                self.stop()
+                self.start(FAKE_BROKEN_SHADER=broken)
+                self.spawn("wallpaper", "00ff00")
+                self.wait_for(lambda: self.client("capture-output") == "1920x1280 00ff00")
+
+    @unittest.skipIf(os.environ.get("WLR_RENDERER") == "pixman", "needs shaders")
+    def test_color_profile(self) -> None:
+        path = os.path.join(self.runtime.name, "swapped.icc").encode()
+        lcms = ctypes.CDLL("liblcms2.so.2")
+        for name in ("cmsBuildParametricToneCurve", "cmsCreateRGBProfile"):
+            getattr(lcms, name).restype = ctypes.c_void_p
+        doubles = lambda *values: (ctypes.c_double * len(values))(*values)
+        curve = lcms.cmsBuildParametricToneCurve(None, 4, doubles(2.4, 1 / 1.055, .055 / 1.055, 1 / 12.92, .04045))
+        # sRGB, but the blue pixels of this display are in the place of the red ones
+        profile = lcms.cmsCreateRGBProfile(doubles(.3127, .329, 1), doubles(.15, .06, 1, .3, .6, 1, .64, .33, 1), (ctypes.c_void_p * 3)(curve, curve, curve))
+        self.assertTrue(lcms.cmsSaveProfileToFile(ctypes.c_void_p(profile), path))
+
+        self.spawn("wallpaper", "ff0000")
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 ff0000")
+        self.eval("set", {"outputs": [{"name": "HEADLESS-1", "icc": path.decode()}]})
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 0000ff")
+        self.eval("set", {"outputs": [{"name": "HEADLESS-1", "icc": path.decode() + ".missing"}]})
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 ff0000")
 
     def locked(self) -> bool:
         return self.query("locked")["locked"]
@@ -311,6 +560,111 @@ class NewmTest(Test):
         after, = self.query("outputs")
         self.assertEqual((after["scale"], after["current_mode"]["width"]), (2.0, 800))
         self.assertEqual(mode_with(named | {"mode": "nonsense"}), "1920x1280@0")
+
+    def picture(self) -> tuple[int, int, bytes]:
+        path = os.path.join(self.runtime.name, "picture")
+        width, height = map(int, self.client("capture-output", path).split()[0].split("x"))
+        with open(path, "rb") as file:
+            return width, height, file.read()
+
+    def pattern_sizes(self, turns: int = 0) -> list[tuple[int, int]]:
+        """Of the parts of the picture which are those of a client drawing the pattern, unchanged"""
+        width, height, data = self.picture()
+        pixels = memoryview(data).cast("I")
+        lines = [pixels[y * width:(y + 1) * width].tolist() for y in range(height)]
+        for _ in range(turns):
+            lines = list(zip(*lines[::-1]))
+        width, height = len(lines[0]), len(lines)
+        data = b"".join(struct.pack(f"{width}I", *line) for line in lines)
+        data = b"".join(data[i:i + 3] for i in range(0, len(data), 4))
+        row = lambda y, n: b"".join(bytes(((x ^ y ^ (x >> 8) * 29 ^ (y >> 8) * 53) & 255, 151 * y & 255, 73 * x & 255)) for x in range(n))
+        first = row(0, width)
+        sizes, at = [], data.find(first[:48])
+        while at >= 0:
+            x, y = at // 3 % width, at // 3 // width
+            line = data[at:(y + 1) * width * 3]
+            columns = next((n for n in range(width - x) if line[3 * n:3 * n + 3] != first[3 * n:3 * n + 3]), width - x)
+            rows = 0
+            while y + rows < height and data[at + rows * width * 3:][:3 * columns] == row(rows, columns):
+                rows += 1
+            sizes.append((columns, rows))
+            at = data.find(first[:48], at + 1)
+        return sizes
+
+    def test_exact_pixels(self) -> None:
+        self.configure(CONFIG | {"view": {"corner_radius": 0, "shadow": {"enabled": False}}, "focus": {"enabled": False}})
+        self.ctl("update-config")
+        for title in "ab":
+            self.spawn("pattern", title)
+            self.wait_for(lambda: title in self.rects())
+        for scale, transform, turns in ((1, "normal", 0), (1.25, "normal", 0), (1.5, "90", 1), (1.75, "normal", 0), (1.8, "normal", 0), (1, "270", 3)):
+            with self.subTest(scale=scale, transform=transform):
+                self.ctl("output", "HEADLESS-1", "scale", str(scale), "transform", transform)
+                width, height = (int(length / scale) for length in ((1280, 1920) if turns else (1920, 1280)))
+                size = round(round(width / 2 - 12) * scale), round(round(height / 2 - 12) * scale)
+                self.wait_for(lambda: self.pattern_sizes(turns) == [size, size])
+
+    def test_supersample(self) -> None:
+        self.configure(CONFIG | {"view": {"corner_radius": 0, "shadow": {"enabled": False}}, "focus": {"enabled": False}})
+        self.ctl("update-config")
+        self.spawn("pattern", "a")
+        self.wait_for(lambda: self.pattern_sizes() == [(948, 628)])
+        self.eval("set", {"outputs": [{"name": "HEADLESS-1", "supersample": 2}]})
+        self.wait_for(lambda: self.pattern_sizes() == [])
+        self.assertEqual(self.rects()["a"][2:], (948, 628))
+        self.eval("set", {"outputs": [{"name": "HEADLESS-1"}]})
+        self.wait_for(lambda: self.pattern_sizes() == [(948, 628)])
+
+    def test_direct_scanout(self) -> None:
+        scanned_out = lambda: self.query("outputs")[0]["direct_scanout"]
+        self.configure(CONFIG | {"corner_radius": 0})
+        self.ctl("update-config")
+        self.open_window("below", "0000ff")
+        self.spawn("pattern", "a")
+        self.wait_for(lambda: "a" in self.rects())
+        self.assertFalse(scanned_out())
+        self.ctl("toggle_fullscreen")
+        self.wait_for(scanned_out)
+        self.assertEqual(self.pattern_sizes(), [(1920, 1280)])
+        self.ctl("toggle_fullscreen")
+        self.wait_for(lambda: not scanned_out())
+        time.sleep(.3)
+        self.assertEqual(self.client("capture-output"), "1920x1280 000000")
+
+    def test_covered(self) -> None:
+        path = os.path.join(self.runtime.name, "frames")
+        with open(path, "w") as output:
+            self.children.append(subprocess.Popen([CLIENT, "frames", "a"], env=self.env, stdout=output, stderr=self.log))
+        self.expect(a=(486, 326, 948, 628))
+        self.open_window("b", "00ff00")
+        self.ctl("move_to_scratchpad")
+        self.wait_for(lambda: self.rects()["a"][:2] == (486, 326))
+
+        def frames(seconds: float) -> int:
+            time.sleep(.5)
+            before = os.path.getsize(path)
+            time.sleep(seconds)
+            return (os.path.getsize(path) - before) // len("frame\n")
+
+        def states() -> list[str]:
+            with open(path) as lines:
+                return [line for line in lines.read().split() if line != "frame"]
+
+        self.assertGreater(frames(.5), 10)
+        self.ctl("toggle_scratchpad")
+        self.wait_for(lambda: self.rects()["b"] == (384, 192, 1152, 896))
+        self.assertEqual(frames(.5), 0)
+        self.assertEqual(states(), [])
+
+        time.sleep(TIMEOUT)
+        self.wait_for(lambda: states() == ["suspended"])
+        self.assertEqual(self.client("capture", "a"), "948x628 808080")
+        self.wait_for(lambda: states() == ["suspended", "resumed"])
+        time.sleep(TIMEOUT)
+        self.wait_for(lambda: states() == ["suspended", "resumed", "suspended"])
+        self.ctl("toggle_scratchpad")
+        self.wait_for(lambda: states()[3:] == ["resumed"])
+        self.assertGreater(frames(.5), 10)
 
     def test_dock(self) -> None:
         self.ctl("open-virtual-output", "virt-1")

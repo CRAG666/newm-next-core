@@ -64,10 +64,13 @@ static enum outcome verify(const char* user, char* secret){
         return OUTCOME_FAILURE;
     }
     status = pam_authenticate(pam, 0);
-    if(status == PAM_SUCCESS) pam_setcred(pam, PAM_REFRESH_CRED);
-    else wlr_log(WLR_INFO, "Could not authenticate: %s", pam_strerror(pam, status));
+    if(status == PAM_SUCCESS) status = pam_acct_mgmt(pam, 0);
+    /* An expired password is still the right one, there is no way to change it here */
+    bool valid = status == PAM_SUCCESS || status == PAM_NEW_AUTHTOK_REQD;
+    if(status != PAM_SUCCESS) wlr_log(WLR_INFO, "Password %s: %s", valid ? "accepted" : "refused", pam_strerror(pam, status));
+    if(valid) pam_setcred(pam, PAM_REFRESH_CRED);
     pam_end(pam, status);
-    return status == PAM_SUCCESS ? OUTCOME_SUCCESS : OUTCOME_FAILURE;
+    return valid ? OUTCOME_SUCCESS : OUTCOME_FAILURE;
 }
 
 static bool transfer(int fd, void* data, size_t size, bool sending){

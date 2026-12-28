@@ -36,6 +36,15 @@ struct wm_config_output {
 
     /* If it is able to */
     bool adaptive_sync;
+
+    /* Draw as late as possible instead of right after the last frame */
+    bool low_latency;
+
+    /* Clients draw larger by this factor, scaled down it is smoother. 0 is the same as 1 */
+    double supersample;
+
+    /* Color profile, empty for sRGB */
+    char icc[WM_OUTPUT_STRLEN];
 };
 
 /* What is not set (NAN, -1) is up to the device */

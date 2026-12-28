@@ -29,8 +29,8 @@ void wm_keyboard_init(struct wm_keyboard* keyboard, struct wm_seat* seat, struct
 void wm_keyboard_destroy(struct wm_keyboard* keyboard);
 void wm_keyboard_reconfigure(struct wm_keyboard* keyboard);
 
-/* Returns false if there is no keymap with these names */
-bool wm_keyboard_test_keymap(struct wm_config* config);
+/* Returns NULL if there is no keymap with these names */
+struct xkb_keymap* wm_keyboard_create_keymap(struct wm_config* config);
 
 /* Keys which are pressed as far as clients are concerned, returns their number */
 size_t wm_keyboard_get_client_keycodes(struct wm_keyboard* keyboard, uint32_t keycodes[WLR_KEYBOARD_KEYS_CAP]);

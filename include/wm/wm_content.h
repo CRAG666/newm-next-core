@@ -77,6 +77,9 @@ struct wm_content_vtable {
     void (*destroy)(struct wm_content* content);
     void (*render)(struct wm_content* content, struct wm_output* output, pixman_region32_t* output_damage, struct timespec now);
 
+    /* Optional: Add whatever is not visible below it, in pixels of the output */
+    void (*add_opaque)(struct wm_content* content, struct wm_output* output, pixman_region32_t* region);
+
     /* origin == NULL means damage whole */
     void (*damage_output)(struct wm_content* content, struct wm_output* output, struct wlr_surface* origin);
 
@@ -85,6 +88,9 @@ struct wm_content_vtable {
 
 void wm_content_destroy(struct wm_content* content);
 
+/* Pixels of the output it may be displayed in, false if there are none */
+bool wm_content_get_clip(struct wm_content* content, struct wm_output* output, struct wlr_box* clip);
+void wm_content_add_opaque(struct wm_content* content, struct wm_output* output, pixman_region32_t* region);
 void wm_content_render(struct wm_content* content, struct wm_output* output, pixman_region32_t* output_damage, struct timespec now);
 
 void wm_content_damage_output_base(struct wm_content* content, struct wm_output* output, struct wlr_surface* origin);

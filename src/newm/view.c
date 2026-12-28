@@ -54,6 +54,12 @@ static void index_views(struct newm_layout* layout){
 }
 
 /* view->up is updated one view after the other, while the focus moves on none of them has it */
+struct newm_view* newm_view_find_focus(struct newm_layout* layout){
+    struct newm_view* view;
+    wl_list_for_each(view, &layout->views, link) if(view->pending_focus) return view;
+    return newm_view_focused(layout);
+}
+
 struct newm_view* newm_view_focused(struct newm_layout* layout){
     struct newm_view* view;
     wl_list_for_each(view, &layout->focus_order, focus_link) if(wm_view_is_focused(view->wm_view)) return view;
@@ -102,7 +108,12 @@ bool newm_view_is_tiled(const struct newm_view* view, const struct newm_state* s
 
 bool newm_view_is_float(const struct newm_view* view, const struct newm_state* state){
     const struct newm_view_state* s = view->panel == NEWM_PANEL_NONE ? newm_state_view(state, view->id) : NULL;
-    return s && !s->is_tiled && !s->is_layer;
+    return s && !s->is_tiled && !s->is_layer && !newm_view_is_pinned(view, state);
+}
+
+bool newm_view_is_pinned(const struct newm_view* view, const struct newm_state* state){
+    const struct newm_view_state* s = newm_state_view(state, view->id);
+    return s && newm_state_workspace(state, s->ws)->pinned == view->id;
 }
 
 /* Without decorations of their own, windows are masked and get rounded corners. An offset is most likely a shadow drawn by the client */
@@ -301,7 +312,13 @@ static struct newm_down reduce_floating(const struct newm_view* view, const stru
 
     down.opacity = view->rules.opacity * state->background_opacity;
     down.logical_box = (struct newm_box){ down.box.x + view->up.offset_x * zoom, down.box.y + view->up.offset_y * zoom, w, h };
-    if(s->swallowed) down.box = down.logical_box = swallowed(down.box);
+    if(s->hidden){
+        down.box.x = ws->x + s->float_i * ws->width;
+        down.box.y = ws->y + s->float_j * ws->height;
+        down.opacity = 0.;
+    }
+    /* Nothing of it is drawn, hence the client does not draw anything either */
+    if(s->swallowed || s->hidden) down.box = down.logical_box = swallowed(down.box);
     return down;
 }
 
@@ -396,7 +413,34 @@ static struct newm_down reduce_tiled(const struct newm_view* view, const struct 
     /* While being moved it belongs to all of them */
     if(!s->moving || s->scaling){
         down.has_workspace = true;
-        down.workspace = (struct newm_box){ ws->x, ws->y, ws->width, ws->height };
+        down.workspace = newm_tiles_area(state, ws, ws_state);
+    }
+    return down;
+}
+
+struct newm_box newm_tiles_area(const struct newm_state* state, const struct newm_workspace* ws, const struct newm_ws_state* ws_state){
+    struct newm_covered covered = newm_state_covered(state, ws_state);
+    double column = ws->width / ws_state->size;
+    return (struct newm_box){ ws->x + covered.left * column, ws->y, ws->width - (covered.left + covered.right) * column, ws->height };
+}
+
+/* As high as the screen, on top of the tiles */
+static struct newm_down reduce_pinned(const struct newm_view* view, const struct newm_state* state, const struct newm_view_state* s,
+        const struct newm_workspace* ws, const struct newm_ws_state* ws_state){
+    struct newm_view_state at = *s;
+    at.h = ws_state->size_origin ? min(ws_state->size_origin, ws_state->size) : ws_state->size;
+    at.i = ws_state->pinned_right ? ws_state->i + ws_state->size - s->w : ws_state->i;
+    at.j = ws_state->j + (ws_state->size - at.h) / 2.;
+    struct newm_down down = reduce_tiled(view, state, &at, ws, ws_state, false);
+    down.has_workspace = false; // Not affected by the camera
+    down.z_index += 1.5;
+
+    struct newm_covered covered = newm_state_covered(state, ws_state);
+    if(covered.left + covered.right == 0.){
+        down.opacity = 0.;
+        down.mask = (struct newm_box){ 0 };
+        down.box = down.logical_box = swallowed(down.box);
+        down.width = down.height = -1;
     }
     return down;
 }
@@ -413,6 +457,7 @@ void newm_view_reduce(struct newm_view* view, const struct newm_state* state, st
     if(view->panel != NEWM_PANEL_NONE && !newm_view_is_layer(view)) *down = reduce_panel(view, state, ws);
     else if(s->is_tiled) *down = reduce_tiled(view, state, s, ws, ws_state, false);
     else if(s->is_layer) *down = reduce_layer(view, state, s, ws_state);
+    else if(ws_state->pinned == view->id) *down = reduce_pinned(view, state, s, ws, ws_state);
     else *down = reduce_floating(view, state, s, ws, ws_state);
 }
 
@@ -538,7 +583,8 @@ static int find_free_in_row(const struct newm_state* state, int ws, int i, int j
 
 /* Visible tiles are marked once, instead of comparing each of them to each window */
 static bool find_visible_place(const struct newm_state* state, const struct newm_ws_state* ws, int w, int h, int* place_i, int* place_j){
-    int i0 = floor(ws->i), j0 = floor(ws->j), cols = ceil(ws->i + ws->size) - i0, rows = ceil(ws->j + ws->size) - j0;
+    struct newm_covered covered = newm_state_covered(state, ws);
+    int i0 = floor(ws->i + covered.left), j0 = floor(ws->j), cols = ceil(ws->i + ws->size - covered.right) - i0, rows = ceil(ws->j + ws->size) - j0;
     int width = cols + w, height = rows + h;
     bool* used = calloc((size_t)width * height, sizeof(bool));
     if(!used) abort();
@@ -575,8 +621,9 @@ static void place_initial(struct newm_layout* layout, const struct newm_state* s
 
     struct newm_extent extent = newm_state_extent(state, ws);
     int min_i = floor(extent.min_i), min_j = floor(extent.min_j), max_i = floor(extent.max_i), max_j = floor(extent.max_j);
-    int visible_i = floor(ws_state->i), visible_j = floor(ws_state->j);
-    if(ceil(ws_state->i + ws_state->size - 1.) - visible_i > max_i - min_i){
+    struct newm_covered covered = newm_state_covered(state, ws_state);
+    int visible_i = floor(ws_state->i + covered.left), visible_j = floor(ws_state->j);
+    if(ceil(ws_state->i + ws_state->size - covered.right - 1.) - visible_i > max_i - min_i){
         *i = max_i + 1;
         *j = min_j > visible_j ? min_j : visible_j;
     }else if(ceil(ws_state->j + ws_state->size - 1.) - visible_j > max_j - min_j){
@@ -739,11 +786,13 @@ static void apply(struct newm_view* view, const struct newm_down* down, bool for
     struct wm_content* content = &wm_view->super;
 
     wm_content_set_opacity(content, down->opacity);
-    wm_content_set_mask(content, down->mask.x, down->mask.y, down->mask.w, down->mask.h);
     wm_content_set_corner_radius(content, down->corner_radius);
     if(down->floating >= 0) wm_view_set_floating(wm_view, down->floating);
     struct newm_box box = newm_round(view->layout, down->box, true);
     wm_content_set_box(content, box.x, box.y, box.w, box.h);
+    /* Has to follow, otherwise it might cut off a row of pixels */
+    double mask_w = down->box.w > 0. ? box.w / down->box.w : 1., mask_h = down->box.h > 0. ? box.h / down->box.h : 1.;
+    wm_content_set_mask(content, down->mask.x * mask_w, down->mask.y * mask_h, down->mask.w * mask_w, down->mask.h * mask_h);
     wm_content_set_z_index(content, down->z_index);
     wm_content_set_lock_enabled(content, down->lock_enabled);
     wm_view->accepts_input = down->accepts_input;
@@ -926,6 +975,8 @@ void newm_view_create(struct newm_layout* layout, struct wm_view* wm_view){
     wl_list_init(&view->ssds);
     wl_list_insert(layout->views.prev, &view->link);
     wl_list_init(&view->focus_link);
+    wl_list_init(&view->marks);
+    wl_list_init(&view->scratchpad_link);
     wm_view->data = view;
     layout->n_views++;
     index_views(layout);
@@ -958,6 +1009,8 @@ void newm_view_animate(struct newm_view* view, const struct newm_state* from, co
 }
 
 void newm_view_focus(struct newm_view* view){
+    struct newm_view* other;
+    wl_list_for_each(other, &view->layout->views, link) other->pending_focus = false;
     view->pending_focus = true;
     newm_layout_request_frame();
 }
@@ -977,7 +1030,8 @@ static struct newm_view* find_next(const struct newm_view* view, const struct ne
     if(view->parent){
         struct newm_view* parent = view->parent;
         while(!newm_view_is_tiled(parent, layout->state) && parent->parent) parent = parent->parent;
-        return parent;
+        const struct newm_view_state* parent_state = newm_state_view(layout->state, parent->id);
+        if(!parent_state || !parent_state->hidden) return parent;
     }
 
     const struct newm_ws_state* ws_state = newm_state_workspace(layout->state, s->ws);
@@ -988,7 +1042,7 @@ static struct newm_view* find_next(const struct newm_view* view, const struct ne
         const struct newm_workspace* ws = newm_layout_workspace(layout, s->ws);
         struct newm_view* before = ws ? newm_view_find(layout, ws->focus_before_layer) : NULL;
         const struct newm_view_state* before_state = before ? newm_state_view(layout->state, before->id) : NULL;
-        if(before_state && before_state->ws == s->ws) return before;
+        if(before_state && before_state->ws == s->ws && !before_state->hidden) return before;
     }
 
     double i = s->is_tiled ? s->i + s->w / 2. : s->float_i, j = s->is_tiled ? s->j + s->h / 2. : s->float_j;
@@ -1007,7 +1061,7 @@ static struct newm_view* find_next(const struct newm_view* view, const struct ne
         best = candidate;
         best_distance = distance;
     }
-    return best;
+    return best || ws_state->pinned == view->id ? best : newm_view_find(layout, ws_state->pinned);
 }
 
 static void close_view(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
@@ -1038,8 +1092,11 @@ void newm_view_destroy(struct newm_view* view){
     }
 
     newm_overlay_forget_view(layout, view->id);
+    newm_jump_forget_view(layout, view->id);
     newm_view_destroy_decorations(view);
     newm_view_set_block(view, NULL);
+    newm_marks_clear(view);
+    wl_list_remove(&view->scratchpad_link);
     wl_list_remove(&view->focus_link);
     wl_list_remove(&view->link);
     layout->n_views--;
@@ -1067,6 +1124,8 @@ void newm_view_event(struct newm_view* view, const char* event){
         if(view->up.focused && conf.view_accept_fullscreen) newm_layout_toggle_fullscreen(layout, fullscreen);
         view->pending_fullscreen = fullscreen;
         newm_layout_request_frame();
+    }else if(!strcmp(event, "request_minimize")){
+        if(conf.scratchpad_minimize && view->mapped && view->panel == NEWM_PANEL_NONE) newm_scratchpad_move(view);
     }else if(!strcmp(event, "title")){
         if(view->mapped) newm_script_tell_view(view, "window_title");
     }else if(!strcmp(event, "close")){
@@ -1116,13 +1175,16 @@ void newm_view_toggle_floating(struct newm_view* view, struct newm_state* state)
     if(!s || s->is_layer) return;
     const struct newm_workspace* ws = newm_layout_workspace(view->layout, s->ws);
     const struct newm_ws_state* ws_state = newm_state_workspace(state, s->ws);
-    if(s->is_tiled){
+    if(ws_state->pinned == view->id){
+        newm_state_unpin(state, s->ws);
+    }else if(s->is_tiled){
         s->is_tiled = false;
         s->float_w = view->up.width;
         s->float_h = view->up.height;
         s->float_i = s->i + .1;
         s->float_j = s->j - .1;
     }else{
+        newm_scratchpad_leave(view, state);
         double padding = ws_state->fullscreen ? 0. : conf.view_padding;
         s->is_tiled = true;
         s->w = max(1., rint((s->float_w + 2. * padding) / ws->width * ws_state->size));

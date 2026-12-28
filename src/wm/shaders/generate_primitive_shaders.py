@@ -17,8 +17,9 @@ with open(sys.argv[1], "w") as out:
     out.write("""
 #define _POSIX_C_SOURCE 200809L
 #include "wm/wm_renderer.h"
+#include "wm/shaders/wm_shaders.h"
 
-void wm_primitive_shaders_init(struct wm_renderer* renderer){
+bool wm_primitive_shaders_init(struct wm_renderer* renderer){
 
     """)
 
@@ -56,7 +57,7 @@ void wm_primitive_shaders_init(struct wm_renderer* renderer){
         print("[DEBUG] Texture has %d, %d parameters" % (n_params_int, n_params_float))
 
         shaders += [f"""
-    wm_renderer_add_primitive_shader(renderer, "{os.path.split(subdir)[1]}", {",".join(strs)}, {n_params_int}, {n_params_float});
+    if(!wm_renderer_add_primitive_shader(renderer, "{os.path.split(subdir)[1]}", {",".join(strs)}, {n_params_int}, {n_params_float})) return false;
         """]
 
     out.write(f"""
@@ -66,5 +67,5 @@ void wm_primitive_shaders_init(struct wm_renderer* renderer){
     for s in shaders:
         out.write(s)
 
-    out.write("}");
+    out.write("    return true;\n}\n")
 

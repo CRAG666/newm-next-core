@@ -154,9 +154,22 @@ static void add_switch(struct wm_seat* seat, struct wlr_switch* wlr_switch){
 /*
  * Class implementation
  */
+static void load_keymap(struct wm_seat* seat){
+    struct wm_config* config = seat->wm_server->wm_config;
+    struct xkb_keymap* keymap = wm_keyboard_create_keymap(config);
+    if(!keymap){
+        wlr_log(WLR_ERROR, "Could not load keymap for %s / %s / %s", config->xkb_model, config->xkb_layout, config->xkb_options);
+        return;
+    }
+    xkb_keymap_unref(seat->keymap);
+    seat->keymap = keymap;
+}
+
 void wm_seat_init(struct wm_seat* seat, struct wm_server* server, struct wm_layout* layout){
     seat->wm_server = server;
     wl_list_init(&seat->wm_keyboards);
+    seat->keymap = NULL;
+    load_keymap(seat);
     wl_list_init(&seat->wm_pointers);
 
     seat->wlr_seat = wlr_seat_create(server->wl_display, "default");
@@ -201,6 +214,7 @@ void wm_seat_init(struct wm_seat* seat, struct wm_server* server, struct wm_layo
 }
 
 void wm_seat_destroy(struct wm_seat* seat) {
+    xkb_keymap_unref(seat->keymap);
     wl_list_remove(&seat->request_start_drag.link);
     wl_list_remove(&seat->start_drag.link);
     wl_list_remove(&seat->request_set_selection.link);
@@ -427,6 +441,7 @@ void wm_seat_kill_seatop(struct wm_seat* seat){
 }
 
 void wm_seat_reconfigure(struct wm_seat* seat){
+    load_keymap(seat);
     struct wm_keyboard* keyboard;
     wl_list_for_each(keyboard, &seat->wm_keyboards, link){
         wm_keyboard_reconfigure(keyboard);

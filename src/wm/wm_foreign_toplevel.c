@@ -149,10 +149,17 @@ void wm_foreign_toplevel_update_output(struct wm_view* view, struct wlr_output* 
     }
 }
 
+bool wm_foreign_toplevel_is_captured(const struct wm_view* view){
+    /* The source stays for the next time, only sessions listen to it */
+    struct wlr_ext_image_capture_source_v1* source = view->foreign_toplevel ? view->foreign_toplevel->capture_source : NULL;
+    return source && !wl_list_empty(&source->events.frame.listener_list);
+}
+
 struct wlr_ext_image_capture_source_v1* wm_foreign_toplevel_get_capture_source(struct wm_foreign_toplevel* toplevel){
+    struct wm_view* view = toplevel->view;
+    wm_view_wake(view);
     if(toplevel->capture_source) return toplevel->capture_source;
 
-    struct wm_view* view = toplevel->view;
     struct wm_server* server = view->super.wm_server;
     if(!toplevel->capture_scene){
         toplevel->capture_scene = wlr_scene_create();
@@ -166,8 +173,6 @@ struct wlr_ext_image_capture_source_v1* wm_foreign_toplevel_get_capture_source(s
 
     toplevel->capture_source = wlr_ext_image_capture_source_v1_create_with_scene_node(&toplevel->capture_scene->tree.node,
             server->wl_event_loop, server->wlr_allocator, server->wm_renderer->wlr_renderer);
-    if(toplevel->capture_source){
-        wl_signal_add(&toplevel->capture_source->events.destroy, &toplevel->capture_source_destroy);
-    }
+    if(toplevel->capture_source) wl_signal_add(&toplevel->capture_source->events.destroy, &toplevel->capture_source_destroy);
     return toplevel->capture_source;
 }

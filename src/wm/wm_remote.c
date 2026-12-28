@@ -26,6 +26,7 @@
 #include "wm/wm_server.h"
 #include "wm/wm_session_lock.h"
 #include "wm/wm_view.h"
+#include "wm/wm_view_layer.h"
 #include "wm/wm.h"
 
 #define MAX_CLICKS 3
@@ -33,9 +34,12 @@
 #define SCROLL_STEP_V120 120
 #define MAX_SIDE 16384
 
-/* Keys without a meaning on usual keyboards, characters missing on it are put there */
-#define FIRST_SPARE 13 // F13
-#define N_SPARE 12
+/*
+ * Keys which nobody has a name for, characters missing on the keyboard are put there. With a name, as F13, some programs look at the
+ * key instead of the character. All of them exist for X11 as well, i.e. are < 256
+ */
+static const xkb_keycode_t spare_keycodes[] = { 147, 149, 153, 154, 155, 156, 157, 159, 161, 162, 165, 168 };
+#define N_SPARE (sizeof(spare_keycodes) / sizeof(spare_keycodes[0]))
 #define KEYCODE_OFFSET 8 // xkb - evdev
 
 static bool fail(char** message, const char* format, ...) __attribute__((format(printf, 2, 3)));
@@ -219,7 +223,7 @@ static bool move_pointer(struct wm_view* view, double x, double y, uint32_t time
     double sx = x + grab_offset.x, sy = y + grab_offset.y;
     if(seat->pointer_state.button_count == 0 || seat->drag || !seat->pointer_state.focused_surface){
         struct wlr_surface* surface = wm_view_surface_at(view, x + offset_x, y + offset_y, &sx, &sy);
-        if(!surface) return fail(message, "The window has nothing at %g, %g", x, y);
+        if(!surface) return fail(message, "The window has nothing there");
         wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
         grab_offset.x = sx - x;
         grab_offset.y = sy - y;
@@ -296,7 +300,7 @@ static bool set_keymap(struct remote_keyboard* keyboard){
     char symbols[N_SPARE * 32] = "";
     size_t at = 0;
     for(size_t i=0; i<keyboard->n_spare; i++){
-        at += snprintf(symbols + at, sizeof(symbols) - at, "key <FK%zu> { [ U%04X ] };", FIRST_SPARE + i, keyboard->spare[i]);
+        at += snprintf(symbols + at, sizeof(symbols) - at, "key <I%u> { [ U%04X ] };", spare_keycodes[i], keyboard->spare[i]);
     }
     char text[sizeof(symbols) + 256];
     snprintf(text, sizeof(text), "xkb_keymap { xkb_keycodes { include \"evdev+aliases(qwerty)\" }; xkb_types { include \"complete\" }; "
@@ -417,7 +421,7 @@ static bool type_text(struct wm_view* view, const char* text, char** message){
             uint32_t character = next_character(&text);
             xkb_keycode_t keycode = 0;
             bool shift = false;
-            for(size_t i=0; i<keyboard.n_spare; i++) if(keyboard.spare[i] == character) keycode = KEY_F13 + i + KEYCODE_OFFSET;
+            for(size_t i=0; i<keyboard.n_spare; i++) if(keyboard.spare[i] == character) keycode = spare_keycodes[i];
             if(!keycode && !find_key(&keyboard, to_keysym(character), &keycode, &shift)) success = fail(message, "There is no key for U+%04X", character);
             else press_key(&keyboard, keycode, shift);
         }
@@ -493,19 +497,22 @@ bool wm_remote_has_action(const char* action){
 static bool focus(struct wm_view* view){
     struct wm_seat* seat = view->super.wm_server->wm_seat;
     if(!wm_view_is_focused(view)) wm_callback_view_event(view, "request_activate");
-    if(!wm_view_is_focused(view)) wm_view_focus(view, seat);
+    if(!wm_view_is_focused(view) && !wm_view_layer_refuses_keyboard(view)) wm_view_focus(view, seat);
     return wm_view_is_focused(view);
 }
 
 bool wm_remote_run(struct wm_view* view, size_t argc, const char** argv, char** message){
     struct wm_server* server = view->super.wm_server;
     if(server->wm_session_lock->active || wm_server_is_locked(server)) return fail(message, "The session is locked");
+    wm_view_wake(view);
     if(!strcmp(argv[0], "capture")) return capture_view(view, argc - 1, argv + 1, message);
 
     wm_seat_notify_activity(server->wm_seat);
     bool keyboard = !strcmp(argv[0], "type") || !strcmp(argv[0], "key");
     if(keyboard && argc < 2) return fail(message, "Expected %s", !strcmp(argv[0], "type") ? "type <text>" : "key <key>[+<key> ..] ..");
-    if(strcmp(argv[0], "hover") && strcmp(argv[0], "scroll") && !focus(view)) return fail(message, "The window does not take the focus");
+    /* Bars are clicked without */
+    bool focuses = keyboard || (strcmp(argv[0], "hover") && strcmp(argv[0], "scroll") && !wm_view_layer_refuses_keyboard(view));
+    if(focuses && !focus(view)) return fail(message, "The window does not take the focus");
     if(!keyboard) return use_pointer(view, argc, argv, message);
     if(!strcmp(argv[0], "key")) return press_keys(view, argc - 1, argv + 1, message);
     return argc == 2 ? type_text(view, argv[1], message) : fail(message, "Expected the text as a single argument");

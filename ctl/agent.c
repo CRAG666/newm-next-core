@@ -20,6 +20,7 @@
 #define POLL_INTERVAL 100 // ms
 #define WAIT_SECONDS 15
 #define MAX_WAIT_SECONDS 120
+#define REACTION_SECONDS 1. // Until a window has the focus, or is gone
 #define DRAG_STEPS 12
 #define DRAG_INTERVAL 15 // ms
 #define MAX_WORDS 32
@@ -278,8 +279,8 @@ static const char instructions[] =
     "newm is the Wayland compositor of this desktop: Windows are tiles on an endless wall, the screen shows a part of it. "
     "Start with 'windows' to see what is open, or 'open' to start a program. 'screenshot' of a window works even if it is not visible, "
     "and its pixels are the coordinates for click, drag, scroll and hover. Prefer the keyboard where it is quicker, e.g. ctrl+l and typing "
-    "an address in a browser. Pass screenshot: true to see the result of an action right away. The desktop belongs to a person who may be "
-    "using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
+    "an address in a browser. Move and resize several windows at once with 'arrange'. "
+    "Pass screenshot: true to see the result of an action right away. The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
 
 struct call {
     struct connection* connection;
@@ -358,10 +359,18 @@ static void place(struct call* call, const char* key, char target[static 32]){
     snprintf(target, 32, "%.2f", number_of(call, key, 0.) / call->scale);
 }
 
+/* Among windows or layers */
+static struct json_object* query_target(struct call* call, const char* kind){
+    struct json_object* all = query(call->connection, kind, &call->error);
+    struct json_object* target = all ? json_object_get(find_window(all, json_object_get_int64(get(call->arguments, "window")))) : NULL;
+    json_object_put(all);
+    return target;
+}
+
 static bool find_target(struct call* call){
-    struct json_object* windows = query(call->connection, "windows", &call->error);
-    if(!windows) return false;
-    struct json_object* window = find_window(windows, json_object_get_int64(get(call->arguments, "window")));
+    struct json_object* window = query_target(call, "windows");
+    if(!window && !call->error) window = query_target(call, "layers");
+    if(call->error) return false;
     if(window){
         double side = fmax(json_object_get_int(get(get(window, "size"), "width")), json_object_get_int(get(get(window, "size"), "height")));
         call->scale = side > PICTURE_SIDE ? PICTURE_SIDE / side : 1.;
@@ -369,8 +378,27 @@ static bool find_target(struct call* call){
     }else{
         call->error = strdup("There is no window with this id, see 'windows'");
     }
-    json_object_put(windows);
-    return window;
+    json_object_put(window);
+    return !call->error;
+}
+
+/* Until it is focused, or else until it is gone */
+static bool wait_for_target(struct call* call, bool focused){
+    for(double end=now_seconds() + REACTION_SECONDS; now_seconds() < end; sleep_msec(POLL_INTERVAL / 4)){
+        struct json_object* window = query_target(call, "windows");
+        bool done = focused ? json_object_get_boolean(get(window, "focused")) : !window;
+        json_object_put(window);
+        if(call->error) return false;
+        if(done) return true;
+    }
+    return false;
+}
+
+static bool focus_target(struct call* call){
+    if(!COMMAND(call->connection, &call->error, "window", call->window, "focus")) return false;
+    if(wait_for_target(call, true)) return true;
+    if(!call->error) call->error = strdup("The window does not take the focus");
+    return false;
 }
 
 static bool add_window_picture(struct call* call){
@@ -389,6 +417,12 @@ static struct json_object* summarize_window(struct json_object* window){
     struct json_object* summary = json_object_new_object();
     static const char* const keys[] = { "id", "title", "app_id", "pid", "size", "rect", "focused", "fullscreen", "floating", "workspace" };
     for(size_t i=0; i<sizeof(keys) / sizeof(keys[0]); i++) json_object_object_add(summary, keys[i], json_object_get(get(window, keys[i])));
+    static const char* const optional[] = { "marks", "hidden", "scratchpad", "pinned" };
+    for(size_t i=0; i<sizeof(optional) / sizeof(optional[0]); i++){
+        struct json_object* value = get(window, optional[i]);
+        bool is_set = json_object_is_type(value, json_type_array) ? json_object_array_length(value) > 0 : json_object_get_boolean(value);
+        if(is_set) json_object_object_add(summary, optional[i], json_object_get(value));
+    }
     struct json_object* outputs = get(window, "outputs");
     json_object_object_add(summary, "visible", json_object_new_boolean(outputs && json_object_array_length(outputs) > 0));
     return summary;
@@ -411,7 +445,8 @@ static bool run_windows(struct call* call){
         struct json_object* window = json_object_array_get_idx(windows, i);
         struct json_object* summary = summarize_window(window);
         struct json_object* view = json_object_is_type(parsed, json_type_array) ? find_window(parsed, json_object_get_int64(get(window, "id"))) : NULL;
-        if(view) json_object_object_add(summary, "block", json_object_get(get(view, "block")));
+        static const char* const keys[] = { "block", "block_name", "i", "j", "w", "h" };
+        for(size_t k=0; view && k<sizeof(keys) / sizeof(keys[0]); k++) json_object_object_add(summary, keys[k], json_object_get(get(view, keys[k])));
         json_object_array_add(summaries, summary);
     }
     add_json(call, summaries);
@@ -442,7 +477,13 @@ static bool crop(cairo_surface_t** picture, struct json_object* region, double s
 static bool run_screenshot(struct call* call){
     struct json_object* region = get(call->arguments, "region");
     bool of_window = get(call->arguments, "window");
-    if(!region) return of_window ? find_target(call) && add_window_picture(call) : add_picture(call, take_screen(call->connection, PICTURE_SIDE, &call->error));
+    const char* output = string_of(call, "output");
+    if(output && of_window){
+        call->error = strdup("Expected either window or output");
+        return false;
+    }
+    if(!region) return of_window ? find_target(call) && add_window_picture(call) :
+        add_picture(call, output ? take_picture(call->connection, "output", output, PICTURE_SIDE, &call->error) : take_screen(call->connection, PICTURE_SIDE, &call->error));
 
     if(!of_window || json_object_array_length(region) != 4){
         call->error = strdup("region is [x, y, width, height], and needs a window");
@@ -574,12 +615,34 @@ static bool run_key(struct call* call){
 static bool run_window(struct call* call){
     if(!find_target(call)) return false;
     const char* action = string_of(call, "action");
-    if(!strcmp(action, "fullscreen") || !strcmp(action, "leave_fullscreen")){
-        return finish(call, COMMAND(call->connection, &call->error, "window", call->window, "focus") &&
-                COMMAND(call->connection, &call->error, "window", call->window, "fullscreen", !strcmp(action, "fullscreen") ? "on" : "off"));
+    if(strcmp(action, "close")){
+        return finish(call, focus_target(call) && (!strcmp(action, "focus") ||
+                COMMAND(call->connection, &call->error, "window", call->window, "fullscreen", !strcmp(action, "fullscreen") ? "on" : "off")));
     }
-    if(!COMMAND(call->connection, &call->error, "window", call->window, action)) return false;
-    add_text(call, "Done");
+    if(!COMMAND(call->connection, &call->error, "window", call->window, "close")) return false;
+    bool closed = wait_for_target(call, false);
+    if(call->error) return false;
+    add_text(call, closed ? "Done" : "The window is still open, it might be asking something");
+    return closed || add_window_picture(call);
+}
+
+static bool run_arrange(struct call* call){
+    struct json_object* places = get(call->arguments, "windows"), *windows = query(call->connection, "windows", &call->error);
+    for(size_t i=0; !call->error && i<json_object_array_length(places); i++){
+        struct json_object* id = get(json_object_array_get_idx(places, i), "id");
+        if(!id || !find_window(windows, json_object_get_int64(id))) call->error = strdup("Each of the windows needs the id of an open one, see 'windows'");
+    }
+    json_object_put(windows);
+    if(call->error || !COMMAND(call->connection, &call->error, "arrange", json_object_to_json_string(places))) return false;
+    sleep_msec(SETTLE_INTERVAL); // It is applied with the next frame
+    return run_windows(call);
+}
+
+static bool run_state(struct call* call){
+    struct json_object* state = query(call->connection, string_of(call, "what"), &call->error);
+    if(!state) return false;
+    add_json(call, state);
+    json_object_put(state);
     return true;
 }
 
@@ -588,10 +651,11 @@ static bool run_action(struct call* call){
     size_t n_words = 1;
     struct json_object* answer = NULL;
     if(!collect_words(call, get(call->arguments, "arguments"), words, &n_words)) return false;
+    if(get(call->arguments, "window") && !(find_target(call) && focus_target(call))) return false;
     if(!command(call->connection, n_words, words, &answer, &call->error)) return false;
     add_text(call, answer ? json_object_get_string(answer) : "Done");
     json_object_put(answer);
-    return true;
+    return !json_object_get_boolean(get(call->arguments, "screenshot")) || add_picture(call, take_screen(call->connection, PICTURE_SIDE, &call->error));
 }
 
 #define WINDOW "\"window\": {\"type\": \"integer\", \"description\": \"id of the window\"}"
@@ -609,11 +673,15 @@ static const struct tool {
     bool (*run)(struct call* call);
 } tools[] = {
     { "windows", "List all open windows, topmost first: id, title, app, block (group), whether it is visible, focused etc. rect is the place on the "
-        "screen, size the one of the window itself.", SCHEMA("", ""), true, run_windows },
+        "screen in pixels, size the one of the window itself. i, j, w, h are column, row, width and height in tiles "
+        "(w and h in pixels if floating). marks are names given to it, hidden ones are in the scratchpad until they are focused, "
+        "a pinned one stays at the left or right edge of the screen.", SCHEMA("", ""), true, run_windows },
     { "overview", "Picture of the desktop with all windows zoomed out, and the list of them.", SCHEMA("", ""), true, run_overview },
     { "screenshot", "Picture of a window, even if it is covered or not on the screen. Without window it is the one of the screen, whose "
-        "coordinates cannot be used for clicking. region returns a part in full resolution, to read small text.",
-        SCHEMA(WINDOW ", \"region\": {\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"description\": \"[x, y, width, height] in pixels of the "
+        "coordinates cannot be used for clicking, output is another one than that with the pointer. "
+        "region returns a part in full resolution, to read small text.",
+        SCHEMA(WINDOW ", \"output\": {\"type\": \"string\"}, "
+            "\"region\": {\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"description\": \"[x, y, width, height] in pixels of the "
             "whole picture\"}", ""), true, run_screenshot },
     { "open", "Run a shell command, e.g. a browser, and wait for its window. Returns the window.",
         SCHEMA("\"command\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, "\"command\""), false, run_open },
@@ -632,12 +700,25 @@ static const struct tool {
         SCHEMA(WINDOW ", \"text\": {\"type\": \"string\"}, " SCREENSHOT, "\"window\", \"text\""), false, run_type },
     { "key", "Press keys or combinations one after the other, e.g. [\"ctrl+l\"], [\"Tab\", \"Tab\", \"enter\"], [\"ctrl+shift+t\"], [\"F5\"].",
         SCHEMA(WINDOW ", \"keys\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, " SCREENSHOT, "\"window\", \"keys\""), false, run_key },
+    { "arrange", "Move and resize any number of windows at once. Those not mentioned stay where they are, windows on the same tile are stacked. "
+        "Returns all windows, as empty rows and columns are removed.",
+        SCHEMA("\"windows\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"integer\"}, "
+            "\"i\": {\"type\": \"number\", \"description\": \"Column\"}, \"j\": {\"type\": \"number\", \"description\": \"Row\"}, "
+            "\"w\": {\"type\": \"number\", \"description\": \"Columns, or pixels if floating\"}, \"h\": {\"type\": \"number\"}, "
+            "\"tiled\": {\"type\": \"boolean\"}, \"workspace\": {\"type\": \"integer\"}}, \"required\": [\"id\"]}, "
+            "\"description\": \"What is left out does not change\"}", "\"windows\""), false, run_arrange },
+    { "state", "What else there is: outputs (screens), workspaces, layers (bars, launchers, notifications; their id can be used as window for "
+        "screenshot, click, type etc.), binds (key bindings of the user, run one with the action press_binding <keys>), inputs, locked.",
+        SCHEMA("\"what\": {\"type\": \"string\", \"enum\": [\"outputs\", \"workspaces\", \"layers\", \"binds\", \"inputs\", \"locked\"]}", "\"what\""),
+        true, run_state },
     { "window", "Focus (i.e. show it), close, or make it fullscreen.",
         SCHEMA(WINDOW ", \"action\": {\"type\": \"string\", \"enum\": [\"focus\", \"close\", \"fullscreen\", \"leave_fullscreen\"]}, " SCREENSHOT,
             "\"window\", \"action\""), false, run_window },
-    { "action", "Anything else newm can do with the focused window or the view, e.g. move_focused_view 1 0 (columns, rows), resize_focused_view 1 0, "
-        "toggle_focused_view_floating, move 1 0 (focus the next window), basic_scale 1 (zoom out), toggle_overview, group_focused_view, "
-        "name_block <name>.", SCHEMA("\"name\": {\"type\": \"string\"}, \"arguments\": {\"type\": \"array\", \"items\": {\"type\": [\"string\", \"number\"]}}",
+    { "action", "Anything else newm can do with the window (by default the focused one) or the view, e.g. move_focused_view 1 0 (columns, rows), resize_focused_view 1 0, "
+        "toggle_focused_view_floating, pin_focused_view left (or right, once more to undo it), move_to_scratchpad (hide it), mark <name>, "
+        "unmark <name>, focus_mark <name>, move 1 0 (focus the next window), basic_scale 1 (zoom out), toggle_overview, group_focused_view, "
+        "name-block <name>, update_config (load the configuration again). screenshot is one of the whole screen.",
+        SCHEMA(WINDOW ", " SCREENSHOT ", \"name\": {\"type\": \"string\"}, \"arguments\": {\"type\": \"array\", \"items\": {\"type\": [\"string\", \"number\"]}}",
             "\"name\""), false, run_action },
 };
 #define N_TOOLS (sizeof(tools) / sizeof(tools[0]))

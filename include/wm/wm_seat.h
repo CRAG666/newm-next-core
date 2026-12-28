@@ -18,6 +18,7 @@ struct wm_seat{
 
     struct wlr_seat* wlr_seat;
     struct wl_list wm_keyboards;
+    struct xkb_keymap* keymap; // Of all keyboards, 200 kB. NULL until there is a valid one
     struct wl_list wm_pointers;
 
     struct wl_listener request_start_drag;

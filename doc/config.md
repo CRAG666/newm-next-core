@@ -24,7 +24,7 @@ If that fails the one before stays, and the error is shown. Options can be chang
 | `output.name`                        | `""`          | String: Which one, see [Which output](#which-output)                                                    |
 | `output.enabled`                     | `True`        | Bool: Turned off with `False`, unless there is no other one                                             |
 | `output.mode`                        |               | String: e.g. `"2560x1440@165Hz"`, the closest rate there is. Instead of the next three                  |
-| `output.scale`                       | `1.0`         | Number: HiDPI scale of output                                                                           |
+| `output.scale`                       |               | Number: HiDPI scale of output, by default according to the size of its pixels. Sharpest if width and height divided by it are whole numbers, e.g. `1.25`, `1.5` or `2` with 3840x2160 |
 | `output.width`                       | `0`           | Integer: Output width (or zero to use preferred)                                                        |
 | `output.height`                      | `0`           | Integer: Output height (or zero to use preferred)                                                       |
 | `output.mHz`                         | `0`           | Integer: Output refresh rate in milli Hertz (or zero to use preferred)                                  |
@@ -33,6 +33,9 @@ If that fails the one before stays, and the error is shown. Options can be chang
 | `output.anim`                        | `True`        | Bool: Enable or disable most animations on this output (useful for virtual outputs)                     |
 | `output.transform`                   | `0`           | Integer: Rotation of the screen (see Config: Transform below this section)                              |
 | `output.adaptive_sync`               | `False`       | Bool: Variable refresh rate (FreeSync, G-Sync), if the output is able to                                |
+| `output.icc`                         |               | String: Path of a color profile (`.icc`) of this output, needs `wm.renderer_mode` `newm`                |
+| `output.supersample`                 | `1`           | Number: Clients draw larger by this factor (up to 4) and are scaled down. `2` is smoother at scale 1, for four times the pixels |
+| `output.low_latency`                 | `False`       | Bool: Wait before drawing until shortly before the next refresh. Not with `adaptive_sync`               |
 | `output.background.path`             |               | String: Optionally specify wallpaper for this output (overrides `background.path`)                      |
 | `output.background.anim`             | `True`        | Bool: Optionally disable movements of the background (overrides `output.anim` and `background.anim`)    |
 | `wm`                               |               | Dictionary: see possible keys below                   |
@@ -130,6 +133,11 @@ Some basic appearence and animation related configuration:
 | `blocks.nearby` | `0` | Number: Opacity of the frames from nearby, by default they are only visible from afar |
 | `blocks.label` | `'center'` | String: Position of the name, `'left'`, `'center'` or `'right'` |
 | `blocks.font`, `blocks.font_size` | `'Inter'`, `17` | Font of the name |
+| `scratchpad.w`, `scratchpad.h` | `.6`, `.7` | Number: Size of windows moved into the [scratchpad](./actions.md#scratchpad), as part of the screen. Floating ones keep theirs |
+| `scratchpad.minimize` | `False` | Bool: Windows minimizing themselves go there, otherwise this is ignored |
+| `jump.keys` | `'asdfghjkl'` | String: Keys for the labels of [jump](./actions.md#jump), at least two |
+| `jump.color` | `'#19CEEBF0'` | Color of the labels |
+| `jump.font`, `jump.font_size` | `'Inter'`, `28` | Font of the labels |
 | `corner_radius`                 | `18`          | Number: Radius of blacked out corners of display (0 to disable)                                                                                                                    |
 | `view.corner_radius`            | `12`          | Number: Corner radius of views (0 to disable)                                                                                                                                      |
 | `view.shadow.enabled`           | `True`        | Bool: Shadows below windows (for a single window: `rules` returning `{ 'shadow': False }`) |

@@ -115,14 +115,6 @@ class CoreTest(Test):
         self.assertEqual(self.client("capture", "green"), "300x200 00ff00")
         self.assertTrue(self.client("capture-output").endswith(" ff0000"))
 
-    def mcp(self, *requests: tuple[str, dict]) -> list[dict]:
-        lines = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(requests))
-        res = subprocess.run([CTL, "mcp"], env=self.env, input=lines, capture_output=True, text=True, timeout=2 * TIMEOUT)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        replies = [json.loads(line) for line in res.stdout.splitlines()]
-        self.assertEqual([r["id"] for r in replies], list(range(len(requests))))
-        return replies
-
     def open_input(self) -> tuple[int, subprocess.Popen[str]]:
         child = subprocess.Popen([CLIENT, "input", "input"], env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(child.stdout.close)
@@ -172,6 +164,11 @@ class CoreTest(Test):
             self.assertIn("locked", self.ctl("window", str(window), *args, check=False).stderr)
         lock.send_signal(signal.SIGTERM)
         self.wait_for(lambda: not self.query("locked")["locked"])
+
+    def test_refused_settings_are_forgotten(self) -> None:
+        self.assertEqual(self.ctl("output", "HEADLESS-1", "disable", check=False).returncode, 1)
+        self.ctl("output", "HEADLESS-1", "scale", "2")
+        self.assertEqual([(o["active"], o["scale"]) for o in self.query("outputs")], [(True, 2)])
 
     def test_mcp(self) -> None:
         window, child = self.open_input()

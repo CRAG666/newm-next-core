@@ -1,56 +1,41 @@
+import json
 import os
 import sys
 
-base = os.path.dirname(os.path.realpath(__file__))
-base_textures = os.path.join(base, 'texture')
+base = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'texture')
+output, *names = sys.argv[1:]
 
-texture_files = [
-    'vertex.glsl',
-    'fragment_rgba.glsl',
-    'fragment_rgbx.glsl',
-    'fragment_ext.glsl',
+PRECISION = """#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+"""
+
+# In the order of wm_renderer_add_texture_shaders
+KINDS = [
+    "#define SAMPLER sampler2D\n#define TEXEL(texel) (texel)\n",
+    "#define SAMPLER sampler2D\n#define TEXEL(texel) vec4((texel).rgb, 1.)\n",
+    "#define SAMPLER samplerExternalOES\n#define TEXEL(texel) (texel)\n",
 ]
+EXTERNAL = "#extension GL_OES_EGL_image_external : require\n"
 
-with open(sys.argv[1], "w") as out:
-    out.write("""
-#define _POSIX_C_SOURCE 200809L
-#include "wm/wm_renderer.h"
 
-void wm_texture_shaders_init(struct wm_renderer* renderer){
+def read(name: str) -> str:
+    with open(os.path.join(base, name + ".glsl")) as file:
+        return file.read()
 
-    """)
 
-    skip = True
-    shaders: list[str] = []
-    for subdir, _, files in os.walk(base_textures):
-        if skip:
-            skip = False
-            continue
+vertex, common = read("vertex"), read("common")
 
-        strs = []
-        successful = True
-        for f in texture_files:
-            if f not in files:
-                print("Could not find %s shader in %s" % (f, subdir))
-                successful = False
-                continue
-
-            with open(os.path.join(subdir, f), 'r') as file:
-                strs += ["\"" + file.read().replace("\n", "\\n\"\n\"") + "\""]
-
-        if not successful:
-            continue
-
-        shaders += [f"""
-    wm_renderer_add_texture_shaders(renderer, "{os.path.split(subdir)[1]}", {",".join(strs)});
-        """]
-
-    out.write(f"""
-    wm_renderer_init_texture_shaders(renderer, {len(shaders)});
-    """)
-
-    for s in shaders:
-        out.write(s)
-
-    out.write("}");
-
+with open(output, "w") as out:
+    out.write('#define _POSIX_C_SOURCE 200809L\n#include "wm/wm_renderer.h"\n#include "wm/shaders/wm_shaders.h"\n\n')
+    out.write("bool wm_texture_shaders_init(struct wm_renderer* renderer){\n")
+    out.write(f"    wm_renderer_init_texture_shaders(renderer, {len(names)});\n    return true")
+    for name in names:
+        sources = [vertex]
+        for kind in KINDS:
+            extension = EXTERNAL if "External" in kind else ""
+            sources.append(f"{extension}{PRECISION}#define MAX_TAPS 8\n{kind}{common}{read(name)}")
+        out.write(f' &&\n        wm_renderer_add_texture_shaders(renderer, "{name}", {", ".join(map(json.dumps, sources))})')
+    out.write(";\n}\n")

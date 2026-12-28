@@ -2,6 +2,7 @@
  * A frontend without a language: The configuration is JSON. It prints the events given as "log", and evaluates
  * [action, arguments, ..]. An argument "print" is a function
  */
+#include <dlfcn.h>
 #include <json.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,7 +59,17 @@ static struct newm_value* eval(const char* code, char** error){
     return result;
 }
 
+/* Failing to authenticate for real locks the account of whoever runs the tests */
+static void require_fakes(void){
+    Dl_info authenticate, own;
+    void* used = dlsym(RTLD_DEFAULT, "pam_authenticate");
+    if(used && dladdr(used, &authenticate) && dladdr(&print, &own) && authenticate.dli_fbase == own.dli_fbase) return;
+    fprintf(stderr, "The fakes are not used\n");
+    exit(EXIT_FAILURE);
+}
+
 int main(int argc, char** argv){
+    require_fakes();
     static const struct newm_frontend frontend = {
         .name = "newm-test",
         .extension = "json",

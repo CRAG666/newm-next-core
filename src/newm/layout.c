@@ -78,6 +78,14 @@ struct newm_workspace* newm_layout_workspace_at(struct newm_layout* layout, doub
     return NULL;
 }
 
+double newm_layout_scale(struct newm_layout* layout, const struct newm_workspace* ws){
+    for(size_t i=0; i<layout->n_outputs; i++){
+        const struct newm_output* output = &layout->outputs[i];
+        if(newm_layout_workspace_at(layout, output->x, output->y) == ws) return output->scale;
+    }
+    return 1.;
+}
+
 struct newm_workspace* newm_layout_active_workspace(struct newm_layout* layout){
     struct newm_workspace* ws = newm_layout_workspace(layout, layout->focused_workspace);
     if(!ws) ws = newm_layout_workspace(layout, layout->active_workspace);
@@ -200,6 +208,7 @@ static bool is_same_output(const struct newm_output* a, const struct newm_output
 }
 
 void newm_layout_change(struct newm_layout* layout, struct wm_layout* wm_layout){
+    if(layout->overlay && newm_overlay_waits(layout->overlay)) newm_overlay_exit(layout);
     struct newm_layout previous = { .outputs = layout->outputs, .n_outputs = layout->n_outputs };
     layout->n_outputs = 0;
     layout->outputs = calloc(wl_list_length(&wm_layout->wm_outputs) + 1, sizeof(struct newm_output));
@@ -252,6 +261,10 @@ void newm_layout_set_state(struct newm_layout* layout, struct newm_state* state)
     layout->state = state;
     newm_layout_damage(layout);
     newm_layout_request_frame();
+}
+
+struct newm_state* newm_layout_target(struct newm_layout* layout){
+    return layout->change && layout->change->final ? layout->change->final : layout->state;
 }
 
 bool newm_layout_is_locked(struct newm_layout* layout){
@@ -331,11 +344,12 @@ static void reduce_given(struct newm_layout* layout, struct newm_change* change,
     *final = state;
 }
 
-void newm_animate_to(struct newm_layout* layout, struct newm_state* state, double duration, void (*then)(struct newm_layout*)){
+struct newm_change* newm_animate_to(struct newm_layout* layout, struct newm_state* state, double duration, void (*then)(struct newm_layout*)){
     struct newm_change* change = newm_animate(layout, duration, reduce_given);
     change->state = state;
     change->then = then;
     change->overlay_safe = true;
+    return change;
 }
 
 static void free_change(struct newm_change* change){
@@ -400,6 +414,7 @@ static void start_change(struct newm_layout* layout, struct newm_change* change,
     newm_widgets_animate(layout, from, to, duration);
     newm_focus_animate(layout, from, to, duration);
     newm_blocks_animate(layout, from, to, duration);
+    newm_jump_animate(layout, from, to, duration);
 
     layout->start_from_display = false;
     newm_camera_moves(layout, NULL, NULL);
@@ -424,8 +439,10 @@ void newm_layout_tick(struct newm_layout* layout){
         progress = false;
         struct newm_change* change = next_change(layout);
         if(change && change->overlay){
-            if(!layout->change && !layout->overlay){
+            /* Everything typed from now on is a label, do not wait for an animation */
+            if(!layout->overlay && (!layout->change || newm_overlay_waits(change->overlay))){
                 wl_list_remove(&change->link);
+                if(layout->change) finish_change(layout, true);
                 newm_overlay_start(layout, change->overlay);
                 free_change(change);
                 progress = true;
@@ -443,7 +460,7 @@ void newm_layout_tick(struct newm_layout* layout){
         }
     }
 
-    bool constant_damage = layout->change || layout->overlay;
+    bool constant_damage = layout->change || (layout->overlay && !newm_overlay_waits(layout->overlay));
     if(constant_damage != layout->constant_damage){
         layout->constant_damage = constant_damage;
         wm_server_set_constant_damage_mode(get_wm()->server, constant_damage);
@@ -567,6 +584,7 @@ void newm_layout_run(struct newm_value* action){
 }
 
 bool newm_layout_lock(struct newm_layout* layout, bool anim, bool dim){
+    if(layout->overlay && newm_overlay_waits(layout->overlay)) newm_overlay_exit(layout);
     if(wm_is_session_locked()){
         if(!wm_has_lock_client() && conf.lock_action) newm_layout_run(conf.lock_action);
         return true;
@@ -613,7 +631,11 @@ static void handle_unlocked(struct newm_layout* layout){
 }
 
 void newm_layout_unlock(struct newm_layout* layout){
-    if(layout->lock_perc == 0.) return;
+    /* The animation might not even have started */
+    bool locking = layout->change && layout->change->reduce == reduce_lock;
+    struct newm_change* change;
+    wl_list_for_each(change, &layout->changes, link) locking |= change->reduce == reduce_lock;
+    if(layout->lock_perc == 0. && !locking) return;
     if(layout->auth) newm_auth_done(layout->auth);
     newm_animate(layout, conf.anim_time, reduce_unlock)->then = handle_unlocked;
 }
@@ -635,11 +657,24 @@ void newm_layout_terminate(struct newm_layout* layout){
     change->overlay_safe = true;
 }
 
+static void send_fullscreen(struct newm_layout* layout, bool fullscreen){
+    if(!conf.view_send_fullscreen) return;
+    struct newm_view* view;
+    wl_list_for_each(view, &layout->views, link) if(newm_view_is_tiled(view, layout->state)) view->pending_fullscreen = fullscreen;
+}
+
+void newm_layout_leave_fullscreen(struct newm_layout* layout, struct newm_state* state, int ws){
+    if(!newm_state_workspace(state, ws)->fullscreen) return;
+    send_fullscreen(layout, false);
+    newm_state_leave_fullscreen(state, ws, false);
+}
+
 static void reduce_fullscreen(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
     struct newm_state* state = newm_state_copy(layout->state);
     int ws = newm_layout_active_workspace(layout)->handle;
     newm_state_set_overview(state, ws, false, 0);
-    const struct newm_view* view = newm_view_focused(layout);
+    const struct newm_view* view = newm_view_find_focus(layout);
+    if(view && newm_view_is_pinned(view, state) && change->i != 0) newm_state_unpin(state, newm_state_view(state, view->id)->ws);
     if(view && !newm_view_is_tiled(view, state)) view = NULL;
     if(view) ws = newm_state_view(state, view->id)->ws;
 
@@ -648,13 +683,10 @@ static void reduce_fullscreen(struct newm_layout* layout, struct newm_change* ch
         newm_state_free(state);
         return;
     }
-    if(conf.view_send_fullscreen){
-        struct newm_view* tile;
-        wl_list_for_each(tile, &layout->views, link) if(newm_view_is_tiled(tile, layout->state)) tile->pending_fullscreen = !fullscreen;
-    }
     if(fullscreen){
-        newm_state_leave_fullscreen(state, ws, false);
+        newm_layout_leave_fullscreen(layout, state, ws);
     }else if(view){
+        send_fullscreen(layout, true);
         newm_state_enter_fullscreen(state, view->id);
     }else{
         newm_state_free(state);
@@ -672,6 +704,8 @@ static void reduce_focus(struct newm_layout* layout, struct newm_change* change,
     if(!view) return;
     newm_view_focus(view);
     *final = newm_state_copy(layout->state);
+    const struct newm_view_state* s = newm_state_view(*final, view->id);
+    if(s && s->hidden) newm_scratchpad_show(view, *final);
     newm_state_focus(*final, view->id);
 }
 
@@ -689,7 +723,8 @@ void newm_layout_launch(struct newm_layout* layout, const char* command){
  */
 bool newm_layout_key(struct newm_layout* layout, bool pressed, const char* keysym){
     /* These are processed as modifiers */
-    static const char* const ignored[] = { "Super_L", "Super_R", "Alt_L", "Alt_R", "Logo_L", "Logo_R" };
+    static const char* const ignored[] = { "Super_L", "Super_R", "Alt_L", "Alt_R", "Logo_L", "Logo_R", "Shift_L", "Shift_R",
+        "Control_L", "Control_R", "ISO_Level3_Shift" };
     for(size_t i=0; i<sizeof(ignored) / sizeof(ignored[0]); i++) if(!strcmp(keysym, ignored[i])) return false;
     bool locked = newm_layout_is_locked(layout);
     if(!locked && newm_overlay_ready(layout) && newm_overlay_key(layout, pressed, keysym)) return true;
@@ -921,7 +956,9 @@ void newm_layout_init(struct newm_layout* layout){
     wl_list_init(&layout->block_widgets);
     wl_list_init(&layout->static_widgets);
     wl_list_init(&layout->wallpapers);
+    wl_list_init(&layout->labels);
     wl_list_init(&layout->blocks);
+    wl_list_init(&layout->scratchpad);
     wl_list_init(&layout->changes);
     layout->focused_workspace = -1;
     layout->focus.turn_started = -1.;
@@ -1004,6 +1041,7 @@ void newm_layout_finish(struct newm_layout* layout){
     newm_wallpapers_destroy(layout);
     newm_widgets_destroy(&layout->borders);
     newm_widgets_destroy(&layout->block_widgets);
+    newm_widgets_destroy(&layout->labels);
 
     struct wl_event_source* sources[] = { layout->tick_timer, layout->idle_timer, layout->bar_timer, layout->start_timer };
     for(size_t i=0; i<sizeof(sources) / sizeof(sources[0]); i++) if(sources[i]) wl_event_source_remove(sources[i]);
@@ -1013,6 +1051,7 @@ void newm_layout_finish(struct newm_layout* layout){
     free_outputs(layout);
     free(layout->workspaces);
     free(layout->views_by_id);
+    if(layout->marks) lh_table_free(layout->marks);
     free(layout->last_workspaces);
 }
 
@@ -1108,6 +1147,12 @@ static bool fail(char** message, const char* reason){
 
 static struct newm_value* parse_argument(const char* word){
     if(!strcmp(word, "true") || !strcmp(word, "false")) return newm_bool(!strcmp(word, "true"));
+    if(*word == '[' || *word == '{'){
+        struct json_object* json = json_tokener_parse(word);
+        struct newm_value* value = json ? newm_from_json(json) : newm_string(word);
+        json_object_put(json);
+        return value;
+    }
     char* end;
     double number = strtod(word, &end);
     return *word && !*end ? newm_number(number) : newm_string(word);
@@ -1124,17 +1169,27 @@ static void set_result(struct newm_value* result, char** message){
     newm_unref(result);
 }
 
-static bool run_action(const char* name, const char* argument, char** message){
-    struct newm_value* arguments = newm_list();
-    char* copy = strdup(argument ? argument : ""), *rest = copy, *word;
-    while((word = strsep(&rest, " "))) if(*word) newm_list_add(arguments, parse_argument(word));
-    free(copy);
-
+static bool run_with(const char* name, struct newm_value* arguments, char** message){
     struct newm_value* result = newm_action(name, arguments->list.n, arguments->list.items, message);
     newm_unref(arguments);
     if(*message) return false;
     set_result(result, message);
     return true;
+}
+
+static bool run_action(const char* name, const char* argument, char** message){
+    struct newm_value* arguments = newm_list();
+    char* copy = strdup(argument ? argument : ""), *rest = copy, *word;
+    while((word = strsep(&rest, " "))) if(*word) newm_list_add(arguments, parse_argument(word));
+    free(copy);
+    return run_with(name, arguments, message);
+}
+
+bool newm_layout_run_action(const char* name, size_t n_words, const char* const* words, char** message){
+    struct newm_value* arguments = newm_list();
+    for(size_t i=0; i<n_words; i++) newm_list_add(arguments, i == 0 && newm_action_takes_name(name) ? newm_string(words[i]) : parse_argument(words[i]));
+    *message = NULL;
+    return run_with(name, arguments, message);
 }
 
 static char* debug_string(struct newm_layout* layout){

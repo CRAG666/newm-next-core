@@ -152,6 +152,45 @@ void newm_widget_surface(struct newm_widget* widget, cairo_surface_t* surface){
             cairo_image_surface_get_width(surface), cairo_image_surface_get_height(surface), cairo_image_surface_get_data(surface));
 }
 
+static void set_font(cairo_t* ctx, const char* font, double size){
+    cairo_select_font_face(ctx, font, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+    cairo_set_font_size(ctx, size);
+}
+
+void newm_widget_label(struct newm_widget* widget, const char* text, const char* font, double font_size, struct newm_color color, double scale,
+        double* logical_width, double* logical_height){
+    double size = font_size * scale;
+    cairo_text_extents_t extents;
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    cairo_t* ctx = cairo_create(surface);
+    set_font(ctx, font, size);
+    cairo_text_extents(ctx, text, &extents);
+    cairo_destroy(ctx);
+    cairo_surface_destroy(surface);
+
+    int width = max(1., ceil(extents.x_advance + 1.8 * size)), height = max(1., ceil(2. * size));
+    *logical_width = width / scale;
+    *logical_height = height / scale;
+
+    surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    ctx = cairo_create(surface);
+    double r = height / 2.;
+    cairo_arc(ctx, r, r, r, .5 * M_PI, 1.5 * M_PI);
+    cairo_arc(ctx, width - r, r, r, 1.5 * M_PI, .5 * M_PI);
+    cairo_close_path(ctx);
+    cairo_set_source_rgba(ctx, color.r, color.g, color.b, color.a);
+    cairo_fill(ctx);
+
+    if(.3 * color.r + .6 * color.g + .1 * color.b > .5) cairo_set_source_rgb(ctx, .06, .08, .1);
+    else cairo_set_source_rgb(ctx, 1., 1., 1.);
+    set_font(ctx, font, size);
+    cairo_move_to(ctx, (width - extents.x_advance) / 2., height / 2. + .36 * size);
+    cairo_show_text(ctx, text);
+    newm_widget_surface(widget, surface);
+    cairo_destroy(ctx);
+    cairo_surface_destroy(surface);
+}
+
 /*
  * Decorations of windows
  */

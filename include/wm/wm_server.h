@@ -86,13 +86,14 @@ struct wm_server{
     double lock_perc;
 
     int constant_damage_mode;
+    bool updating; // The last update has changed something, there are more to come
     struct wl_event_source* callback_timer;
 
-    /* Trims the memory once nothing is drawn any more, and after the start in any case */
+    /* Trims the memory once (almost) nothing is drawn any more, and after the start in any case */
     struct wl_event_source* trim_timer;
     bool trim_pending;
-    bool drawn; // Since the timer was set
-    bool trimmed;
+    unsigned int drawn; // Frames since the timer was set
+    unsigned int untrimmed; // Times the timer went off since then, 0 before the first one
 
     /* Requests by wm_server_set_constant_damage_mode, handled by the event loop */
     int damage_request_fd;

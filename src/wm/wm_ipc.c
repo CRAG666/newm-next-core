@@ -177,6 +177,7 @@ static struct json_object* describe_output(struct wm_output* output, bool focuse
 
     bool adaptive_sync = wlr_output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED;
     add_string(object, "adaptive_sync_status", adaptive_sync ? "enabled" : "disabled");
+    add_bool(object, "direct_scanout", output->scanout.active);
     add_bool(object, "allow_tearing", true);
     add_bool(object, "hdr", false);
 
@@ -268,6 +269,7 @@ static struct json_object* describe_view(struct wm_view* view){
         if(wm_content_is_on_output(&view->super, output)) json_object_array_add(outputs, json_object_new_string(output->wlr_output->name));
     }
     add(object, "outputs", outputs);
+    wm_callback_describe_view(view, object);
     return object;
 }
 
@@ -587,7 +589,10 @@ static bool command_output(struct wm_server* server, size_t argc, const char** a
         request.config.link = config->link;
         *config = request.config;
         wm_layout_reconfigure(server->wm_layout);
-        if(config->disabled && !output->disabled) return fail(message, "%s is the only output left, it stays on", wlr_output->name);
+        if(config->disabled && !output->disabled){
+            config->disabled = false;
+            return fail(message, "%s is the only output left, it stays on", wlr_output->name);
+        }
     }
     if(request.adaptive_sync >= 0){
         if(!set_adaptive_sync(wlr_output, request.adaptive_sync)) return fail(message, "Could not change adaptive sync of %s", wlr_output->name);
@@ -608,7 +613,7 @@ static struct wm_view* find_view(struct wm_server* server, const char* selector)
     wl_list_for_each(content, &server->wm_contents, link){
         if(!wm_content_is_view(content)) continue;
         struct wm_view* view = wm_cast(wm_view, content);
-        if(!view->mapped || view->vtable == &wm_view_layer_vtable) continue;
+        if(!view->mapped || (view->vtable == &wm_view_layer_vtable && !is_id)) continue;
 
         const char *title, *app_id, *role;
         wm_view_get_info(view, &title, &app_id, &role);
@@ -687,7 +692,9 @@ static bool command_input(struct wm_server* server, size_t argc, const char** ar
         char previous[WM_CONFIG_STRLEN];
         strcpy(previous, strings[i].value);
         strcpy(strings[i].value, argv[1]);
-        if(!wm_keyboard_test_keymap(config)){
+        struct xkb_keymap* keymap = wm_keyboard_create_keymap(config);
+        xkb_keymap_unref(keymap);
+        if(!keymap){
             strcpy(strings[i].value, previous);
             return fail(message, "There is no such keymap");
         }

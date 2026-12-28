@@ -35,6 +35,7 @@ void wm_foreign_toplevel_destroy(struct wm_view* view);
 void wm_foreign_toplevel_update_state(struct wm_view* view);
 void wm_foreign_toplevel_update_output(struct wm_view* view, struct wlr_output* output, bool enter);
 
+bool wm_foreign_toplevel_is_captured(const struct wm_view* view);
 struct wlr_ext_image_capture_source_v1* wm_foreign_toplevel_get_capture_source(struct wm_foreign_toplevel* toplevel);
 
 #endif

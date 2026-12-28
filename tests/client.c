@@ -1,11 +1,15 @@
 /*
  * client window <title> <rrggbb>    A window in a single color, until it is closed
+ * client pattern <title>            Every pixel in another color than the ones next to it, for the exact scale. Pixel x, y is
+ *                                   ((73 x) & 255) << 16 | ((151 y) & 255) << 8 | ((x ^ y ^ (x >> 8) * 29 ^ (y >> 8) * 53) & 255)
+ * client frames <title>             A gray one which prints a line for every frame it may draw, and if it is suspended or resumed
  * client input <title>              A black one, printing the input it gets
  * client capture <title>            Prints the color in the middle of the window, captured by ext-image-copy-capture
- * client capture-output             The same at 10, 10 of the first output
+ * client capture-output [<file>]    The same at 10, 10 of the first output. All of it is written to the file, xrgb8888
  * client wallpaper <rrggbb>          Covers the background layer until SIGTERM
  * client launcher                    A layer surface of a single pixel, taking the keyboard on SIGUSR1 and returning it with the next one
  * client tiny                        A layer surface of a single pixel, until it is told to draw the next frame
+ * client press <key>..                Presses and releases them one after the other, by keysym. With modifiers: L-a
  * client lock <rrggbb>              Locks the session until SIGTERM, then unlocks
  */
 #define _GNU_SOURCE
@@ -27,6 +31,9 @@
 #include "ext-image-capture-source-v1-client-protocol.h"
 #include "ext-image-copy-capture-v1-client-protocol.h"
 #include "ext-session-lock-v1-client-protocol.h"
+#include "fractional-scale-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
+#include "virtual-keyboard-unstable-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -42,6 +49,9 @@ static struct ext_foreign_toplevel_image_capture_source_manager_v1* toplevel_sou
 static struct ext_image_copy_capture_manager_v1* capture_manager;
 static struct ext_session_lock_manager_v1* lock_manager;
 static struct zwlr_layer_shell_v1* layer_shell;
+static struct zwp_virtual_keyboard_manager_v1* keyboard_manager;
+static struct wp_fractional_scale_manager_v1* scale_manager;
+static struct wp_viewporter* viewporter;
 
 static const char* title;
 static uint32_t color;
@@ -93,9 +103,12 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
         { &ext_image_copy_capture_manager_v1_interface, (void**)&capture_manager },
         { &ext_session_lock_manager_v1_interface, (void**)&lock_manager },
         { &zwlr_layer_shell_v1_interface, (void**)&layer_shell },
+        { &zwp_virtual_keyboard_manager_v1_interface, (void**)&keyboard_manager },
+        { &wp_fractional_scale_manager_v1_interface, (void**)&scale_manager },
+        { &wp_viewporter_interface, (void**)&viewporter },
     };
     for(size_t i=0; i<sizeof(globals) / sizeof(globals[0]); i++){
-        uint32_t max_version = globals[i].target == (void**)&compositor ? 6 : 4;
+        uint32_t max_version = globals[i].target == (void**)&compositor || globals[i].target == (void**)&wm_base ? 6 : 4;
         if(!strcmp(globals[i].interface->name, interface) && !*globals[i].target) *globals[i].target = wl_registry_bind(registry, name, globals[i].interface, version < max_version ? version : max_version);
     }
 }
@@ -103,13 +116,17 @@ static const struct wl_registry_listener registry_listener = { .global = global,
 
 /* Window */
 static int32_t toplevel_width, toplevel_height;
-static bool toplevel_tiled;
+static bool toplevel_tiled, toplevel_suspended;
 static void toplevel_configure(void* data, struct xdg_toplevel* toplevel, int32_t width, int32_t height, struct wl_array* states){
     toplevel_width = width;
     toplevel_height = height;
     toplevel_tiled = false;
+    toplevel_suspended = false;
     uint32_t* state;
-    wl_array_for_each(state, states) toplevel_tiled |= *state == XDG_TOPLEVEL_STATE_TILED_LEFT;
+    wl_array_for_each(state, states){
+        toplevel_tiled |= *state == XDG_TOPLEVEL_STATE_TILED_LEFT;
+        toplevel_suspended |= *state == XDG_TOPLEVEL_STATE_SUSPENDED;
+    }
 }
 static void toplevel_close(void* data, struct xdg_toplevel* toplevel){ closed = true; }
 static const struct xdg_toplevel_listener toplevel_listener = { .configure = toplevel_configure, .close = toplevel_close, .configure_bounds = noop, .wm_capabilities = noop };
@@ -119,16 +136,38 @@ static int32_t preferred_scale;
 static void surface_preferred_scale(void* data, struct wl_surface* scaled, int32_t scale){ preferred_scale = scale; }
 static const struct wl_surface_listener scale_listener = { .enter = noop, .leave = noop, .preferred_buffer_scale = surface_preferred_scale, .preferred_buffer_transform = noop };
 
+/* The pattern */
+#define SCALE_UNIT 120
+static struct wp_viewport* viewport;
+static uint32_t exact_scale;
+static void show_pattern(void){
+    if(!exact_scale || toplevel_width <= 0 || toplevel_height <= 0) return;
+    uint32_t width = (toplevel_width * exact_scale + SCALE_UNIT / 2) / SCALE_UNIT, height = (toplevel_height * exact_scale + SCALE_UNIT / 2) / SCALE_UNIT;
+    struct wl_buffer* buffer = create_buffer(width, height, 0);
+    for(uint32_t y=0; y<height; y++) for(uint32_t x=0; x<width; x++) pixels[y * width + x] = ((73 * x) & 255) << 16 | ((151 * y) & 255) << 8 | ((x ^ y ^ (x >> 8) * 29 ^ (y >> 8) * 53) & 255);
+    wp_viewport_set_destination(viewport, toplevel_width, toplevel_height);
+    wl_surface_attach(surface, buffer, 0, 0);
+    wl_surface_damage_buffer(surface, 0, 0, width, height);
+    wl_surface_commit(surface);
+}
+static void handle_exact_scale(void* data, struct wp_fractional_scale_v1* object, uint32_t scale){
+    exact_scale = scale;
+    show_pattern();
+}
+static const struct wp_fractional_scale_v1_listener exact_scale_listener = { .preferred_scale = handle_exact_scale };
+
 static void surface_configure(void* data, struct xdg_surface* xdg_surface, uint32_t serial){
     if(toplevel_width > 0 && !preferred_scale) die("Got a size before the scale");
     xdg_surface_ack_configure(xdg_surface, serial);
-    show(toplevel_width > 0 ? toplevel_width : 100, toplevel_height > 0 ? toplevel_height : 100);
+    if(viewport) show_pattern();
+    else show(toplevel_width > 0 ? toplevel_width : 100, toplevel_height > 0 ? toplevel_height : 100);
 }
 static const struct xdg_surface_listener surface_listener = { .configure = surface_configure };
 
 static void ping(void* data, struct xdg_wm_base* base, uint32_t serial){ xdg_wm_base_pong(base, serial); }
 static const struct xdg_wm_base_listener wm_base_listener = { .ping = ping };
 
+static bool wants_pattern;
 static struct xdg_surface* open_toplevel(void){
     xdg_wm_base_add_listener(wm_base, &wm_base_listener, NULL);
     surface = wl_compositor_create_surface(compositor);
@@ -139,6 +178,10 @@ static struct xdg_surface* open_toplevel(void){
     xdg_toplevel_add_listener(toplevel, &toplevel_listener, NULL);
     xdg_toplevel_set_title(toplevel, title);
     xdg_toplevel_set_app_id(toplevel, "newm-test");
+    if(wants_pattern){
+        viewport = wp_viewporter_get_viewport(viewporter, surface);
+        wp_fractional_scale_v1_add_listener(wp_fractional_scale_manager_v1_get_fractional_scale(scale_manager, surface), &exact_scale_listener, NULL);
+    }
     wl_surface_commit(surface);
     return xdg_surface;
 }
@@ -289,6 +332,25 @@ static void run_tiny(void){
     while(!drawn && wl_display_dispatch(display) >= 0);
 }
 
+static void run_frames(void){
+    setlinebuf(stdout);
+    color = 0x808080;
+    open_toplevel();
+    while(!pixels && wl_display_dispatch(display) >= 0);
+    drawn = true;
+    for(bool suspended = false; !closed;){
+        if(drawn){
+            drawn = false;
+            wl_callback_add_listener(wl_surface_frame(surface), &frame_done_listener, NULL);
+            wl_surface_commit(surface);
+        }
+        if(wl_display_dispatch(display) < 0) return;
+        if(drawn) puts("frame");
+        if(suspended != toplevel_suspended) puts(toplevel_suspended ? "suspended" : "resumed");
+        suspended = toplevel_suspended;
+    }
+}
+
 /* Capture */
 static struct ext_foreign_toplevel_handle_v1* found;
 static void handle_title(void* data, struct ext_foreign_toplevel_handle_v1* handle, const char* name){ if(!strcmp(name, title)) found = handle; }
@@ -308,7 +370,7 @@ static void frame_ready(void* data, struct ext_image_copy_capture_frame_v1* fram
 static void frame_failed(void* data, struct ext_image_copy_capture_frame_v1* frame, uint32_t reason){ die("Capture failed"); }
 static const struct ext_image_copy_capture_frame_v1_listener frame_listener = { .transform = noop, .damage = noop, .presentation_time = noop, .ready = frame_ready, .failed = frame_failed };
 
-static void capture(struct ext_image_capture_source_v1* source, bool middle){
+static void capture(struct ext_image_capture_source_v1* source, bool middle, const char* path){
     struct ext_image_copy_capture_session_v1* session = ext_image_copy_capture_manager_v1_create_session(capture_manager, source, 0);
     ext_image_copy_capture_session_v1_add_listener(session, &session_listener, NULL);
     while(!constraints_done && wl_display_dispatch(display) >= 0);
@@ -322,7 +384,49 @@ static void capture(struct ext_image_capture_source_v1* source, bool middle){
     while(!captured && wl_display_dispatch(display) >= 0);
 
     size_t at = middle ? capture_height / 2 * capture_width + capture_width / 2 : 10 * capture_width + 10;
+    if(path){
+        FILE* file = fopen(path, "w");
+        if(!file || fwrite(pixels, (size_t)capture_width * capture_height * 4, 1, file) != 1 || fclose(file)) die("Could not write");
+    }
     printf("%ux%u %06x\n", capture_width, capture_height, pixels[at] & 0xffffff);
+}
+
+/* Keyboard */
+static xkb_keycode_t find_key(struct xkb_keymap* keymap, const char* name){
+    xkb_keysym_t wanted = xkb_keysym_from_name(name, XKB_KEYSYM_NO_FLAGS);
+    const xkb_keysym_t* found;
+    for(xkb_keycode_t key = xkb_keymap_min_keycode(keymap); key <= xkb_keymap_max_keycode(keymap); key++){
+        if(xkb_keymap_key_get_syms_by_level(keymap, key, 0, 0, &found) == 1 && *found == wanted) return key;
+    }
+    die("No such key");
+    return 0;
+}
+
+static void press_keys(int n, char** names){
+    struct xkb_context* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    struct xkb_keymap* keymap = xkb_keymap_new_from_names(context, &(struct xkb_rule_names){ .layout = "us" }, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    char* text = xkb_keymap_get_as_string(keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
+    size_t size = strlen(text) + 1;
+    int fd = memfd_create("keymap", MFD_CLOEXEC);
+    if(write(fd, text, size) != (ssize_t)size) die("No keymap");
+
+    struct zwp_virtual_keyboard_v1* keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(keyboard_manager, seat);
+    zwp_virtual_keyboard_v1_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, size);
+    uint32_t logo = 1u << xkb_keymap_mod_get_index(keymap, XKB_MOD_NAME_LOGO);
+    for(int i=0; i<n; i++){
+        bool with_logo = !strncmp(names[i], "L-", 2);
+        uint32_t key = find_key(keymap, names[i] + 2 * with_logo) - 8;
+        zwp_virtual_keyboard_v1_modifiers(keyboard, with_logo ? logo : 0, 0, 0, 0);
+        zwp_virtual_keyboard_v1_key(keyboard, 0, key, WL_KEYBOARD_KEY_STATE_PRESSED);
+        zwp_virtual_keyboard_v1_key(keyboard, 0, key, WL_KEYBOARD_KEY_STATE_RELEASED);
+        zwp_virtual_keyboard_v1_modifiers(keyboard, 0, 0, 0, 0);
+        wl_display_roundtrip(display);
+    }
+    zwp_virtual_keyboard_v1_destroy(keyboard);
+    wl_display_roundtrip(display);
+    free(text);
+    xkb_keymap_unref(keymap);
+    xkb_context_unref(context);
 }
 
 /* Lock */
@@ -363,10 +467,17 @@ int main(int argc, char** argv){
         title = argv[2];
         color = strtoul(argv[3], NULL, 16);
         run_window();
+    }else if(!strcmp(argv[1], "pattern") && argc == 3){
+        title = argv[2];
+        wants_pattern = true;
+        run_window();
     }else if(!strcmp(argv[1], "popup") && argc == 4){
         title = argv[2];
         color = strtoul(argv[3], NULL, 16);
         run_popup();
+    }else if(!strcmp(argv[1], "frames") && argc == 3){
+        title = argv[2];
+        run_frames();
     }else if(!strcmp(argv[1], "input") && argc == 3){
         title = argv[2];
         run_input();
@@ -376,16 +487,18 @@ int main(int argc, char** argv){
         wl_display_roundtrip(display);
         wl_display_roundtrip(display);
         if(!found) die("No such window");
-        capture(ext_foreign_toplevel_image_capture_source_manager_v1_create_source(toplevel_sources, found), true);
+        capture(ext_foreign_toplevel_image_capture_source_manager_v1_create_source(toplevel_sources, found), true, NULL);
     }else if(!strcmp(argv[1], "wallpaper") && argc == 3){
         color = strtoul(argv[2], NULL, 16);
         run_wallpaper();
     }else if(!strcmp(argv[1], "launcher")){
         run_launcher();
+    }else if(!strcmp(argv[1], "press")){
+        press_keys(argc - 2, argv + 2);
     }else if(!strcmp(argv[1], "tiny")){
         run_tiny();
     }else if(!strcmp(argv[1], "capture-output")){
-        capture(ext_output_image_capture_source_manager_v1_create_source(output_sources, output), false);
+        capture(ext_output_image_capture_source_manager_v1_create_source(output_sources, output), false, argc > 2 ? argv[2] : NULL);
     }else if(!strcmp(argv[1], "lock") && argc == 3){
         color = strtoul(argv[2], NULL, 16);
         run_lock();

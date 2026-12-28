@@ -97,6 +97,8 @@ static struct json_object* describe_window(struct json_object* window){
     add_int(node, "fullscreen_mode", json_object_get_boolean(get(window, "fullscreen")));
     add_bool(node, "visible", json_object_array_length(get(window, "outputs")) > 0);
     add_string(node, "shell", x11 ? "xwayland" : "xdg_shell");
+    if(get(window, "marks")) copy(node, "marks", get(window, "marks"));
+    add_string(node, "scratchpad_state", json_object_get_boolean(get(window, "scratchpad")) ? "changed" : "none");
     copy(node, "app_id", x11 ? NULL : get(window, "app_id"));
     if(x11){
         struct json_object* properties = json_object_new_object();
@@ -205,6 +207,16 @@ static struct json_object* get_tree(struct wm_server* server){
     return root;
 }
 
+static struct json_object* get_marks(struct wm_server* server){
+    struct json_object* windows = query(server, "windows"), *names = json_object_new_array();
+    for(size_t i=0; i<json_object_array_length(windows); i++){
+        struct json_object* marks = get(json_object_array_get_idx(windows, i), "marks");
+        for(size_t j=0; j<(marks ? json_object_array_length(marks) : 0); j++) json_object_array_add(names, json_object_get(json_object_array_get_idx(marks, j)));
+    }
+    json_object_put(windows);
+    return names;
+}
+
 /*
  * Commands
  */
@@ -248,6 +260,13 @@ static bool matches_text(const char* pattern, const char* text){
     return matched;
 }
 
+static bool matches_any(const char* pattern, struct json_object* texts){
+    for(size_t i=0; i<(texts ? json_object_array_length(texts) : 0); i++){
+        if(matches_text(pattern, json_object_get_string(json_object_array_get_idx(texts, i)))) return true;
+    }
+    return false;
+}
+
 /* criteria: con_id=5, app_id=^foot$, .. */
 static bool matches(struct json_object* window, const char** criteria, size_t n){
     bool x11 = !strcmp(get_string(window, "type"), "xwayland");
@@ -262,6 +281,7 @@ static bool matches(struct json_object* window, const char** criteria, size_t n)
         else if(IS("pid")) matched = !strcmp(value, get_string(window, "pid"));
         else if(IS("app_id")) matched = !x11 && matches_text(value, get_string(window, "app_id"));
         else if(IS("class") || IS("instance")) matched = x11 && matches_text(value, get_string(window, "app_id"));
+        else if(IS("con_mark")) matched = matches_any(value, get(window, "marks"));
         else if(IS("title")) matched = matches_text(value, get_string(window, "title"));
         else matched = false;
 #undef IS
@@ -277,7 +297,37 @@ static bool run(struct wm_server* server, char** message, size_t argc, const cha
 }
 #define RUN(...) run(server, message, sizeof((const char*[]){ __VA_ARGS__ }) / sizeof(const char*), (const char*[]){ __VA_ARGS__ })
 
+/* mark [--add|--replace] [--toggle] <name> */
+static bool run_mark(struct wm_server* server, const char* window, const char** words, size_t n, char** message){
+    bool add = false, toggle = false;
+    size_t at = 1;
+    for(; at < n && !strncmp(words[at], "--", 2); at++){
+        add |= !strcmp(words[at], "--add");
+        toggle |= !strcmp(words[at], "--toggle");
+    }
+    if(at + 1 != n){
+        *message = strdup("Expected a single name");
+        return false;
+    }
+    if(!add && !toggle && !RUN("unmark", "", window)) return false;
+    return RUN(toggle ? "toggle_mark" : "mark", words[at], window);
+}
+
+static bool is_scratchpad(const char** words, size_t n, const char* command){
+    return n > 1 && !strcmp(words[0], command) && !strcmp(words[n - 1], !strcmp(command, "move") ? "scratchpad" : "show");
+}
+
+static bool is_for_windows(const char** words, size_t n){
+    static const char* const commands[] = { "focus", "kill", "fullscreen", "mark", "unmark" };
+    for(size_t i=0; i<sizeof(commands) / sizeof(commands[0]); i++) if(!strcmp(words[0], commands[i])) return true;
+    return is_scratchpad(words, n, "move") || is_scratchpad(words, n, "scratchpad");
+}
+
 static bool run_for_window(struct wm_server* server, const char* window, const char** words, size_t n, char** message){
+    if(!strcmp(words[0], "mark")) return run_mark(server, window, words, n, message);
+    if(!strcmp(words[0], "unmark")) return RUN("unmark", n > 1 ? words[1] : "", window);
+    if(!strcmp(words[0], "move")) return RUN("move_to_scratchpad", window);
+    if(!strcmp(words[0], "scratchpad")) return RUN("toggle_scratchpad", window);
     if(!strcmp(words[0], "focus")) return RUN("window", window, "focus");
     if(!strcmp(words[0], "kill")) return RUN("window", window, "close");
     const char* mode = n > 1 ? words[1] : "toggle";
@@ -311,8 +361,20 @@ static bool run_for_outputs(struct wm_server* server, const char** words, size_t
 }
 
 static bool run_words(struct wm_server* server, const char** criteria, size_t n_criteria, const char** words, size_t n, char** message){
+    if(n_criteria && is_for_windows(words, n)) return run_for_windows(server, criteria, n_criteria, words, n, message);
+    if(!strcmp(words[0], "mark") || is_scratchpad(words, n, "move")){
+        char window[24];
+        struct json_object* focused = query(server, "active-window");
+        snprintf(window, sizeof(window), "%s", get_string(focused, "id"));
+        json_object_put(focused);
+        if(*window) return run_for_window(server, window, words, n, message);
+        *message = strdup("There is no focused window");
+        return false;
+    }
+    if(is_scratchpad(words, n, "scratchpad")) return RUN("toggle_scratchpad");
+    if(n == 1 && !strcmp(words[0], "unmark")) return run_for_windows(server, (const char*[]){ "title=" }, 1, words, n, message);
+    if(n == 2 && !strcmp(words[0], "pin")) return RUN("pin_focused_view", !strcmp(words[1], "end") ? "right" : "left");
     if(!strcmp(words[0], "focus") || !strcmp(words[0], "kill") || !strcmp(words[0], "fullscreen")){
-        if(n_criteria) return run_for_windows(server, criteria, n_criteria, words, n, message);
         if(n == 1 || !strcmp(words[0], "fullscreen")) return run_for_window(server, "active", words, n, message);
     }
     if(!strcmp(words[0], "output")) return run_for_outputs(server, words, n, message);
@@ -414,7 +476,7 @@ struct json_object* wm_ipc_sway_request(struct wm_server* server, uint32_t type,
     case SUBSCRIBE: return subscribe(payload, subscribed);
     case GET_OUTPUTS: return get_outputs(server);
     case GET_TREE: return get_tree(server);
-    case GET_MARKS:
+    case GET_MARKS: return get_marks(server);
     case GET_BAR_CONFIG: return json_object_new_array();
     case GET_VERSION: return get_version();
     case GET_BINDING_MODES:

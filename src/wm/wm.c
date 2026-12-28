@@ -3,6 +3,7 @@
 #include "wm/wm.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -43,12 +44,22 @@ void wm_destroy() {
     wm.server = 0;
 }
 
+/* Like sway: Programs without WAYLAND_DISPLAY use wayland-0, and those started from another compositor with the same name keep working */
+static const char* add_socket(struct wl_display* display){
+    static char name[16];
+    for(int i=1; i<=32; i++){
+        snprintf(name, sizeof(name), "wayland-%d", i);
+        if(!wl_display_add_socket(display, name)) return name;
+    }
+    return NULL;
+}
+
 void *run() {
     if (!wm.server || !wm.server->wl_display)
         return NULL;
 
     /* Setup socket and set env */
-    const char *socket = wl_display_add_socket_auto(wm.server->wl_display);
+    const char *socket = add_socket(wm.server->wl_display);
     if (!socket) {
         wlr_log_errno(WLR_ERROR, "Unable to open wayland socket");
         return NULL;
@@ -386,6 +397,11 @@ bool wm_callback_command(size_t argc, const char** argv, char** message) {
 
     *message = strdup("Unknown command");
     return false;
+}
+
+void wm_callback_describe_view(struct wm_view* view, struct json_object* description) {
+    if (wm.callback_describe_view)
+        (*wm.callback_describe_view)(view, description);
 }
 
 char* wm_callback_query(const char* name) {

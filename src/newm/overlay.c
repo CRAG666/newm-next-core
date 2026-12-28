@@ -11,7 +11,7 @@
 /*
  * Overlays take over the input: While they are active the state is changed directly, frame by frame, instead of by animations.
  */
-enum type { MOVE_RESIZE, MOVE_FLOATING, SWIPE, ZOOM, LAUNCHER };
+enum type { MOVE_RESIZE, MOVE_FLOATING, SWIPE, ZOOM, LAUNCHER, JUMP };
 
 struct transition {
     bool active;
@@ -36,6 +36,8 @@ struct newm_overlay {
 
     /* MOVE_RESIZE */
     double di, dj; // Since the workspace has been changed
+    bool resized;
+    struct newm_view_state before; // Being resized
     struct newm_hysteresis hyst_w, hyst_h;
     struct transition position, extent, viewpoint;
 
@@ -53,6 +55,9 @@ struct newm_overlay {
 
     /* LAUNCHER */
     bool opened;
+
+    /* JUMP */
+    struct newm_jump* jump;
 };
 
 static const char* binding(const struct newm_value* conf_value, size_t index, const char* fallback){
@@ -85,7 +90,14 @@ static struct newm_overlay* create(enum type type, int ws, uint64_t view, struct
 }
 
 void newm_overlay_free(struct newm_overlay* overlay){
+    newm_jump_free(overlay->jump);
     free(overlay);
+}
+
+struct newm_overlay* newm_overlay_jump(struct newm_layout* layout, struct newm_jump* jump){
+    struct newm_overlay* overlay = create(JUMP, newm_layout_active_workspace(layout)->handle, 0, NULL);
+    overlay->jump = jump;
+    return overlay;
 }
 
 struct newm_overlay* newm_overlay_launcher(struct newm_layout* layout){
@@ -102,6 +114,10 @@ bool newm_overlay_is_launcher(const struct newm_overlay* overlay){
 
 bool newm_overlay_ready(struct newm_layout* layout){
     return layout->overlay && layout->overlay->ready;
+}
+
+bool newm_overlay_waits(const struct newm_overlay* overlay){
+    return overlay->type == JUMP;
 }
 
 /*
@@ -125,6 +141,8 @@ static void begin_move_resize(struct newm_layout* layout, struct newm_overlay* o
     if(resize) overlay->extent.active = false;
     overlay->ws = s->ws;
     overlay->size = newm_state_workspace(layout->state, s->ws)->size;
+    if(resize && !overlay->resized) overlay->before = *s;
+    overlay->resized = resize;
     overlay->i = s->i;
     overlay->j = s->j;
     overlay->w = s->w;
@@ -256,8 +274,9 @@ static void frame_move_resize(struct newm_layout* layout, struct newm_overlay* o
         in_progress |= advance(&overlay->viewpoint, layout->now, &ws->i, &ws->j);
     }else if(overlay->mode != NOTHING){
         /* Keep it visible */
+        struct newm_covered covered = newm_state_covered(layout->state, ws);
         double i = rint(s->i), j = rint(s->j);
-        double to_i = min(max(ws->i, i + rint(s->w) - ws->size), i), to_j = min(max(ws->j, j + rint(s->h) - ws->size), j);
+        double to_i = min(max(ws->i, i + rint(s->w) + covered.right - ws->size), i - covered.left), to_j = min(max(ws->j, j + rint(s->h) - ws->size), j);
         overlay->viewpoint = begin_transition(ws->i, ws->j, to_i, to_j, layout->now, conf.anim_time);
     }
     newm_layout_damage(layout);
@@ -275,6 +294,7 @@ static struct newm_state* exit_move_resize(struct newm_layout* layout, struct ne
     s->w = max(1., rint(s->w));
     s->h = max(1., rint(s->h));
     s->scaling = s->moving = false;
+    if(overlay->resized) newm_blocks_fit(layout, state, newm_view_find(layout, overlay->view), &overlay->before);
     newm_state_focus(state, overlay->view);
     newm_state_validate_stacks(state, s->ws, overlay->view);
     *duration = conf.anim_time;
@@ -356,7 +376,7 @@ static void start_swipe(struct newm_layout* layout, struct newm_overlay* overlay
     overlay->i = overlay->w = ws->i;
     overlay->j = overlay->h = ws->j;
 
-    struct newm_extent extent = newm_state_extent(layout->state, overlay->ws);
+    struct newm_extent extent = newm_state_reach(layout->state, overlay->ws);
     int min_i = rint(extent.min_i), min_j = rint(extent.min_j);
     int max_i = rint(extent.max_i) - rint(ws->size) + 1, max_j = rint(extent.max_j) - rint(ws->size) + 1;
     overlay->fixed_i = max_i < min_i;
@@ -421,12 +441,13 @@ static void start_zoom(struct newm_layout* layout, struct newm_overlay* overlay)
     const struct newm_view_state* s = view ? newm_state_view(layout->state, view->id) : NULL;
     double min_size = 1.;
     if(s){
-        double extent = rint(max(s->w, s->h));
+        struct newm_covered covered = newm_state_covered(layout->state, ws);
+        double extent = rint(max(s->w + covered.left + covered.right, s->h));
         min_size = extent > 0. && extent < overlay->initial_size ? extent : overlay->initial_size;
         if(!s->is_tiled) min_size = 1.;
-        if(s->is_tiled && ws->i + ws->size > s->i + s->w - .1 && ws->j + ws->size > s->j + s->h - .1){
+        if(s->is_tiled && ws->i + ws->size - covered.right > s->i + s->w - .1 && ws->j + ws->size > s->j + s->h - .1){
             overlay->has_corner = true;
-            overlay->corner_i = s->i + s->w;
+            overlay->corner_i = s->i + s->w + covered.right;
             overlay->corner_j = s->j + s->h;
         }
     }
@@ -506,6 +527,9 @@ void newm_overlay_start(struct newm_layout* layout, struct newm_overlay* overlay
             newm_animate_to(layout, state, conf.anim_time, handle_entered);
         }
         return;
+    case JUMP:
+        newm_jump_start(layout, overlay->jump);
+        return;
     }
 
     /* Too late */
@@ -517,7 +541,7 @@ bool newm_overlay_enter(struct newm_layout* layout, struct newm_overlay* overlay
     bool occupied = layout->overlay;
     wl_list_for_each(change, &layout->changes, link) occupied |= change->overlay != NULL;
     if(occupied){
-        free(overlay);
+        newm_overlay_free(overlay);
         return false;
     }
     change = calloc(1, sizeof(struct newm_change));
@@ -555,6 +579,11 @@ void newm_overlay_exit(struct newm_layout* layout){
         state->launcher_perc = 0.;
         duration = conf.anim_time;
         break;
+    case JUMP:
+        /* The keys belong to the window again right away */
+        newm_jump_finish(layout, overlay->jump);
+        handle_exited(layout);
+        return;
     }
     if(state) newm_animate_to(layout, state, duration, handle_exited);
     else handle_exited(layout);
@@ -599,6 +628,7 @@ void newm_overlay_frame(struct newm_layout* layout){
             apply_zoom(layout, overlay);
             break;
         case LAUNCHER: update_launcher(layout, overlay); break;
+        case JUMP: break;
         }
     }
     if(overlay->type == MOVE_RESIZE) frame_move_resize(layout, overlay);
@@ -694,6 +724,10 @@ void newm_gesture_end(struct newm_layout* layout, struct newm_gesture* gesture){
 }
 
 bool newm_overlay_key(struct newm_layout* layout, bool pressed, const char* keysym){
+    if(layout->overlay->type == JUMP){
+        if(pressed && newm_jump_key(layout, layout->overlay->jump, keysym)) newm_overlay_exit(layout);
+        return true;
+    }
     if(layout->overlay->type != LAUNCHER) return true;
     if(strcmp(keysym, "Escape")) return false;
     if(!pressed) newm_overlay_exit(layout);
@@ -702,6 +736,7 @@ bool newm_overlay_key(struct newm_layout* layout, bool pressed, const char* keys
 
 bool newm_overlay_modifiers(struct newm_layout* layout, uint32_t modifiers, uint32_t last){
     struct newm_overlay* overlay = layout->overlay;
+    if(overlay->type == JUMP) return true;
     if(overlay->type != MOVE_RESIZE && overlay->type != MOVE_FLOATING) return false;
     if(!has_move_modifier(last & ~modifiers)) return false;
     if(!overlay->gesture && !overlay->follows_cursor){
@@ -719,6 +754,10 @@ void newm_overlay_motion(struct newm_layout* layout, double dx, double dy){
 }
 
 bool newm_overlay_button(struct newm_layout* layout){
+    if(layout->overlay->type == JUMP && newm_jump_button(layout, layout->overlay->jump)){
+        newm_overlay_exit(layout);
+        return true;
+    }
     if(layout->overlay->type != MOVE_FLOATING || !layout->overlay->follows_cursor) return false;
     newm_overlay_exit(layout);
     return true;

@@ -60,6 +60,9 @@
 #include "wm/wm_drag.h"
 
 #define TRIM_DELAY_MS 10000
+/* There is always something blinking or ticking: With only a few frames, it is done once a minute as well */
+#define TRIM_CALM_FRAMES 50
+#define TRIM_CALM_INTERVAL 6 // Delays
 
 
 /*
@@ -340,15 +343,17 @@ static int callback_timer_handler(void* data){
     struct wm_server* server = data;
 
     if(server->constant_damage_mode == -1){
-        wm_layout_damage_whole(server->wm_layout);
+        wm_layout_schedule_frame(server->wm_layout);
         server->constant_damage_mode = 1;
     }else{
         DEBUG_PERFORMANCE(py_start, 0);
         wm_layout_start_update(server->wm_layout);
         wm_callback_update();
         if(server->constant_damage_mode == 1 && wm_layout_get_refresh_output(server->wm_layout) < 0){
-            wm_layout_damage_whole(server->wm_layout);
+            wm_layout_schedule_frame(server->wm_layout);
         }
+        /* Something is moving, unlike if only a client has drawn */
+        server->updating = wm_layout_get_refresh_output(server->wm_layout) >= 0;
         DEBUG_PERFORMANCE(py_finish, 0);
     }
 
@@ -357,22 +362,22 @@ static int callback_timer_handler(void* data){
 
 static int handle_trim(void* data){
     struct wm_server* server = data;
-    server->trim_pending = server->drawn && server->trimmed;
-    if(server->trim_pending){
-        server->drawn = false;
-        wl_event_source_timer_update(server->trim_timer, TRIM_DELAY_MS);
-    }else{
+    bool calm = server->drawn <= TRIM_CALM_FRAMES && server->untrimmed >= TRIM_CALM_INTERVAL;
+    if(!server->drawn || calm || !server->untrimmed){
         wm_memory_trim();
-        server->trimmed = true;
+        server->untrimmed = 0;
     }
+    server->untrimmed++;
+    server->trim_pending = wm_view_suspend_hidden(server) || server->drawn;
+    server->drawn = 0;
+    if(server->trim_pending) wl_event_source_timer_update(server->trim_timer, TRIM_DELAY_MS);
     return 0;
 }
 
 void wm_server_note_drawn(struct wm_server* server){
-    server->drawn = true;
+    server->drawn++;
     if(server->trim_pending) return;
     server->trim_pending = true;
-    server->drawn = false;
     wl_event_source_timer_update(server->trim_timer, TRIM_DELAY_MS);
 }
 
@@ -465,7 +470,7 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->wlr_data_device_manager = wlr_data_device_manager_create(server->wl_display);
     assert(server->wlr_data_device_manager);
 
-    server->wlr_xdg_shell = wlr_xdg_shell_create(server->wl_display, 5);
+    server->wlr_xdg_shell = wlr_xdg_shell_create(server->wl_display, 6);
     assert(server->wlr_xdg_shell);
 
     server->wlr_layer_shell = wlr_layer_shell_v1_create(server->wl_display, 4);
@@ -591,7 +596,8 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
         server->wl_event_loop, callback_timer_handler, server);
 
     server->trim_timer = wl_event_loop_add_timer(server->wl_event_loop, handle_trim, server);
-    server->trim_pending = server->drawn = server->trimmed = false;
+    server->trim_pending = false;
+    server->drawn = server->untrimmed = 0;
 
     atomic_init(&server->damage_mode_requested, -1);
     atomic_init(&server->damage_update_requested, false);
@@ -786,7 +792,7 @@ void wm_server_close_virtual_output(struct wm_server* server, const char* name){
 }
 
 void wm_server_schedule_update(struct wm_server* server, struct wm_output* from_output){
-    if(from_output->key == wm_layout_get_refresh_output(server->wm_layout)){
+    if(server->updating && from_output->key == wm_layout_get_refresh_output(server->wm_layout)){
         wl_event_source_timer_update(server->callback_timer, 1);
     }
 }

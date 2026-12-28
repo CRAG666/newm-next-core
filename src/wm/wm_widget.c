@@ -89,13 +89,30 @@ static bool is_recolored_border(struct wm_widget* widget, const char* name, int 
         (!reactive || params_float[REACTIVE_BORDER_MARGIN] == old[REACTIVE_BORDER_MARGIN]);
 }
 
-static void damage_border(struct wm_widget* widget){
-    struct wm_content* content = &widget->super;
-    struct wm_layout* layout = content->wm_server->wm_layout;
+static bool is_border(const struct wm_widget* widget){
+    return widget->primitive.name && ((!strcmp(widget->primitive.name, "rounded_corners_border") && widget->primitive.n_params_float == BORDER_N_PARAMS) ||
+        (!strcmp(widget->primitive.name, "reactive_border") && widget->primitive.n_params_float == REACTIVE_BORDER_N_PARAMS));
+}
+
+/* Nothing is drawn within, box is in pixels of the output */
+static void subtract_inside(const struct wm_widget* widget, const struct wlr_box* box, pixman_region32_t* region){
     float margin = widget->primitive.n_params_float == REACTIVE_BORDER_N_PARAMS ? widget->primitive.params_float[REACTIVE_BORDER_MARGIN] : 0.;
     int width = ceil(margin + widget->primitive.params_float[BORDER_WIDTH]) + 2;
     int radius = ceil(margin + widget->primitive.params_float[BORDER_RADIUS]) + 2;
     if(radius < width) radius = width;
+    if(box->width <= 2*radius || box->height <= 2*radius) return;
+
+    pixman_region32_t inner;
+    pixman_region32_init(&inner);
+    pixman_region32_union_rect(&inner, &inner, box->x + radius, box->y + width, box->width - 2*radius, box->height - 2*width);
+    pixman_region32_union_rect(&inner, &inner, box->x + width, box->y + radius, box->width - 2*width, box->height - 2*radius);
+    pixman_region32_subtract(region, region, &inner);
+    pixman_region32_fini(&inner);
+}
+
+static void damage_border(struct wm_widget* widget){
+    struct wm_content* content = &widget->super;
+    struct wm_layout* layout = content->wm_server->wm_layout;
 
     struct wm_output* output;
     wl_list_for_each(output, &layout->wm_outputs, link){
@@ -107,14 +124,10 @@ static void damage_border(struct wm_widget* widget){
         int x0 = floor((x - output->layout_x) * scale), y0 = floor((y - output->layout_y) * scale);
         int x1 = ceil((x - output->layout_x + w) * scale), y1 = ceil((y - output->layout_y + h) * scale);
 
-        pixman_region32_t region, inner;
-        pixman_region32_init_rect(&region, x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0);
-        pixman_region32_init(&inner);
-        if(x1 - x0 > 2*radius && y1 - y0 > 2*radius){
-            pixman_region32_union_rect(&inner, &inner, x0 + radius, y0 + width, x1 - x0 - 2*radius, y1 - y0 - 2*width);
-            pixman_region32_union_rect(&inner, &inner, x0 + width, y0 + radius, x1 - x0 - 2*width, y1 - y0 - 2*radius);
-            pixman_region32_subtract(&region, &region, &inner);
-        }
+        struct wlr_box box = { x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0 };
+        pixman_region32_t region;
+        pixman_region32_init_rect(&region, box.x, box.y, box.width, box.height);
+        subtract_inside(widget, &box, &region);
         if(wm_content_has_workspace(content)){
             wm_content_get_workspace(content, &x, &y, &w, &h);
             x0 = floor((x - output->layout_x) * scale);
@@ -123,7 +136,6 @@ static void damage_border(struct wm_widget* widget){
                     ceil((x - output->layout_x + w) * scale) - x0, ceil((y - output->layout_y + h) * scale) - y0);
         }
         wm_layout_damage_output(layout, output, &region, content);
-        pixman_region32_fini(&inner);
         pixman_region32_fini(&region);
     }
 }
@@ -196,9 +208,8 @@ static void wm_widget_render(struct wm_content* super, struct wm_output* output,
         if(!wm_renderer_check_primitive_params(output->wm_server->wm_renderer, widget->primitive.n_params_int, widget->primitive.n_params_float)){
             return;
         }
-        /* Without the custom renderer primitives are plain rectangles, better no shadow at all then */
-        if(output->wm_server->wm_renderer->mode == WM_RENDERER_WLR && !strcmp(widget->primitive.name, "shadow")) return;
-
+        /* Usually a window is all there is within */
+        if(is_border(widget)) subtract_inside(widget, &box, output_damage);
         wm_renderer_render_primitive(output->wm_server->wm_renderer, output_damage, &box,
                 wm_content_get_opacity(super) * (1. - (super->lock_enabled ? 0.0 : super->wm_server->lock_perc)),
                 wm_content_get_corner_radius(super) * output->wlr_output->scale,

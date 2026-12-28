@@ -35,6 +35,9 @@ void newm_keys_reset(struct newm_keys* keys); // Something else is happening
 bool newm_keys_key(struct newm_keys* keys, bool pressed, const char* keysym, uint32_t modifiers, bool locked);
 void newm_keys_modifiers(struct newm_keys* keys, uint32_t modifiers, uint32_t last, bool locked);
 
+/* As if these keys of a binding had been pressed. False if there is none */
+bool newm_keys_run(struct newm_keys* keys, const char* text);
+
 struct json_object* newm_keys_describe(const struct newm_keys* keys);
 
 /* Those relevant for bindings */

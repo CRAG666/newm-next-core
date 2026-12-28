@@ -24,10 +24,9 @@ struct wm_renderer_texture_shader {
     GLint pos_attrib;
     GLint tex_attrib;
 
-    GLint offset_x;
-    GLint offset_y;
-    GLint scale_x;
-    GLint scale_y;
+    GLint bounds;
+    GLint taps;
+    GLint tap_step;
     GLint width;
     GLint height;
 
@@ -87,9 +86,9 @@ struct wm_renderer_buffers {
     int downsample_buffers_height[WM_RENDERER_DOWNSAMPLE_BUFFERS];
 };
 
-void wm_renderer_buffers_init(struct wm_renderer_buffers* buffers, struct wm_renderer* renderer, int width, int height);
+bool wm_renderer_buffers_init(struct wm_renderer_buffers* buffers, struct wm_renderer* renderer, int width, int height);
 void wm_renderer_buffers_destroy(struct wm_renderer_buffers* buffers);
-void wm_renderer_buffers_ensure(struct wm_renderer* renderer, struct wm_output* output);
+bool wm_renderer_buffers_ensure(struct wm_renderer* renderer, struct wm_output* output);
 
 #endif
 
@@ -109,6 +108,8 @@ struct wm_renderer {
     struct wm_output* current;
     struct wlr_render_pass* pass;
 
+    struct wlr_linux_dmabuf_v1* linux_dmabuf; // NULL if not supported
+
     /*
      * Explicit synchronization, NULL if not supported. NVIDIA has no other one: Without, buffers of clients are
      * drawn and outputs display ours before the GPU is done with them. Every pass signals the next point
@@ -118,6 +119,7 @@ struct wm_renderer {
     struct wl_array sampled; // struct wlr_linux_drm_syncobj_surface_v1_state*, by the current pass
 
     enum wm_renderer_mode mode;
+    bool custom_failed; // Shaders or buffers are not usable, stay with WM_RENDERER_WLR
 
 #ifdef WM_CUSTOM_RENDERER
     int n_texture_shaders;
@@ -129,6 +131,13 @@ struct wm_renderer {
         GLint pos_attrib;
         GLint tex_attrib;
     } quad_shader;
+    struct {
+        GLuint shader; // 0 as long as no output needs it
+        GLint tex;
+        GLint lut;
+        GLint pos_attrib;
+        GLint tex_attrib;
+    } icc_shader;
     struct {
         GLuint shader;
         GLint tex;
@@ -160,12 +169,14 @@ struct wm_renderer {
     struct wm_renderer_primitive_shader* primitive_shaders;
 
     struct wm_renderer_texture_shaders* texture_shaders_selected;
+    struct wm_renderer_texture_shaders* texture_shaders_plain; // Without corners
     struct wm_renderer_primitive_shader* primitive_shader_selected;
 
     unsigned int selected_buffer;
 
     /* For current output - set by begin */
     GLuint output_frame_buffer;
+    GLuint lut; // Colors of the output, 0 for sRGB
     float projection[9]; // buffer -> GL
     float output_matrix[9]; // output -> buffer
 #endif
@@ -180,14 +191,14 @@ int wm_renderer_init_output(struct wm_renderer* renderer, struct wm_output* outp
 #ifdef WM_CUSTOM_RENDERER
 
 void wm_renderer_init_texture_shaders(struct wm_renderer* renderer, int n_shaders);
-void wm_renderer_add_texture_shaders(struct wm_renderer* renderer, const char* name,
+bool wm_renderer_add_texture_shaders(struct wm_renderer* renderer, const char* name,
         const GLchar* vert_src,
         const GLchar* frag_src_rgba,
         const GLchar* frag_src_rgbx,
         const GLchar* frag_src_ext);
 
 void wm_renderer_init_primitive_shaders(struct wm_renderer* renderer, int n_shaders);
-void wm_renderer_add_primitive_shader(struct wm_renderer* renderer, const char* name,
+bool wm_renderer_add_primitive_shader(struct wm_renderer* renderer, const char* name,
         const GLchar* vert_src, const GLchar* frag_src, int n_params_int, int n_params_float);
 
 #endif
@@ -197,14 +208,20 @@ void wm_renderer_select_primitive_shader(struct wm_renderer* renderer, const cha
 bool wm_renderer_check_primitive_params(struct wm_renderer* renderer, int n_int, int n_float);
 
 void wm_renderer_to_buffer(struct wm_renderer* renderer, unsigned int buffer);
+/* Where to draw if nothing is blurred: Colors are corrected on the way from buffer 1 to the output */
+unsigned int wm_renderer_first_buffer(const struct wm_renderer* renderer);
+
+/* NULL for sRGB */
+void wm_renderer_load_icc(struct wm_renderer* renderer, struct wm_output* output, const char* path);
+void wm_renderer_finish_output(struct wm_renderer* renderer, struct wm_output* output);
 
 /* Synchronized with the clients, given that every surface is passed to wm_renderer_sync_surface before it is drawn */
 struct wlr_render_pass* wm_renderer_begin_pass(struct wm_renderer* renderer, struct wlr_buffer* buffer);
 void wm_renderer_sync_surface(struct wm_renderer* renderer, struct wlr_surface* surface, struct wlr_render_texture_options* options);
 bool wm_renderer_submit_pass(struct wm_renderer* renderer, struct wlr_render_pass* pass);
 
-/* Start rendering to buffer - end needs to be called iff this returns true */
-bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer);
+/* Start rendering to buffer - end needs to be called iff this returns true. Pictures of the screen are not to be in the colors of the panel */
+bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer, bool displayed);
 bool wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
                      struct wm_output *output);
 void wm_renderer_render_texture_at(struct wm_renderer *renderer,
@@ -214,6 +231,9 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
                                    struct wlr_box *box, double opacity,
                                    struct wlr_box *mask,
                                    double corner_radius, double lock_perc);
+
+/* Squares of this size */
+void wm_subtract_corners(pixman_region32_t* region, const struct wlr_box* box, int size);
 
 void wm_renderer_render_primitive(struct wm_renderer* renderer,
                                   pixman_region32_t* damage,

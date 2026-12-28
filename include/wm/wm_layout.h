@@ -58,6 +58,7 @@ struct wm_output* wm_layout_find_output(struct wm_layout* layout, int key, struc
 
 /* Damage whole output layout */
 void wm_layout_damage_whole(struct wm_layout* layout);
+void wm_layout_schedule_frame(struct wm_layout* layout);
 
 /* Calls wm_content_damage_output, expects calls to wm_layout_damage_output */
 void wm_layout_damage_from(struct wm_layout* layout, struct wm_content* content, struct wlr_surface* origin);

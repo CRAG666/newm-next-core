@@ -64,7 +64,7 @@ static void handle_change(struct wl_listener* listener, void* data){
             output->layout_y = o->y;
         }
         wlr_output_transformed_resolution(output->wlr_output, &output->layout_width, &output->layout_height);
-        output->layout_scale = output->wlr_output->scale;
+        output->layout_scale = wm_output_client_scale(output);
     }
 
     if(layout->paused) return;
@@ -255,7 +255,7 @@ static bool has_changed(struct wm_layout* layout){
 
         if(output->key < 0 || !o || o->x != output->layout_x || o->y != output->layout_y ||
                 width != output->layout_width || height != output->layout_height ||
-                output->wlr_output->scale != output->layout_scale) return true;
+                (float)wm_output_client_scale(output) != output->layout_scale) return true;
     }
     return false;
 }
@@ -312,6 +312,16 @@ void wm_layout_damage_whole(struct wm_layout* layout){
 }
 
 
+/* Continue with updates, even if there is nothing to be drawn */
+void wm_layout_schedule_frame(struct wm_layout* layout){
+    struct wm_output* output;
+    wl_list_for_each(output, &layout->wm_outputs, link){
+        if(!output->wlr_output->enabled || (layout->refresh_scheduled >= 0 && output->key != layout->refresh_master_output)) continue;
+        layout->refresh_scheduled = output->key;
+    }
+    wl_list_for_each(output, &layout->wm_outputs, link) if(output->key == layout->refresh_scheduled) wlr_output_schedule_frame(output->wlr_output);
+}
+
 void wm_layout_damage_from(struct wm_layout* layout, struct wm_content* content, struct wlr_surface* origin){
     if(wm_content_is_view(content)){
         wm_view_track_surfaces(wm_cast(wm_view, content));
@@ -332,7 +342,7 @@ void wm_layout_damage_from(struct wm_layout* layout, struct wm_content* content,
 }
 
 void wm_layout_damage_output(struct wm_layout* layout, struct wm_output* output, pixman_region32_t* damage, struct wm_content* from){
-    wm_output_damage(output, damage);
+    if(!wm_output_damage(output, damage)) return;
 
     wm_composites_propagate_damage(layout->wm_server, output, from, damage);
 
@@ -377,7 +387,7 @@ void wm_layout_announce_scale(struct wm_layout* layout, struct wm_content* conte
     double scale = 0.;
     struct wm_output* output;
     wl_list_for_each(output, &layout->wm_outputs, link){
-        if(wm_content_is_on_output(content, output) && output->wlr_output->scale > scale) scale = output->wlr_output->scale;
+        if(wm_content_is_on_output(content, output)) scale = fmax(scale, wm_output_client_scale(output));
     }
     if(scale <= 0.) scale = active ? active->scale : 1.;
     send_scale(surface, scale);
@@ -394,7 +404,7 @@ void wm_layout_update_content_outputs(struct wm_layout* layout, struct wm_conten
     wl_list_for_each(output, &layout->wm_outputs, link){
         bool on_output = wm_content_is_on_output(content, output);
         signature = signature * 31 + (on_output ? 2 : 1);
-        if(on_output && output->wlr_output->scale > scale) scale = output->wlr_output->scale;
+        if(on_output) scale = fmax(scale, wm_output_client_scale(output));
     }
     if(signature == content->outputs_signature) return;
     content->outputs_signature = signature;

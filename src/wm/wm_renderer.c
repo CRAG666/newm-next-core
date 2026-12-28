@@ -16,12 +16,14 @@
 #include <wlr/render/gles2.h>
 #include <wlr/render/pixman.h>
 #include <wlr/render/wlr_renderer.h>
+#include <wlr/types/wlr_linux_dmabuf_v1.h>
 #include <wlr/types/wlr_linux_drm_syncobj_v1.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
 
 #include "wm/wm_output.h"
+#include "wm/wm_icc.h"
 #include "wm/wm_renderer.h"
 #include "wm/wm_server.h"
 #include "wm/wm_shader_cache.h"
@@ -81,6 +83,9 @@ static GLuint compile_shader(struct wlr_gles2_renderer *renderer, GLuint type,
     GLint ok;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
     if (ok == GL_FALSE) {
+        char message[512] = "";
+        glGetShaderInfoLog(shader, sizeof(message), NULL, message);
+        wlr_log(WLR_ERROR, "Could not compile a shader: %s", message);
         glDeleteShader(shader);
         shader = 0;
     }
@@ -122,6 +127,9 @@ static GLuint wm_renderer_link_program(struct wm_renderer *renderer,
     GLint ok;
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
     if (ok == GL_FALSE) {
+        char message[512] = "";
+        glGetProgramInfoLog(prog, sizeof(message), NULL, message);
+        wlr_log(WLR_ERROR, "Could not link a shader: %s", message);
         glDeleteProgram(prog);
         goto error;
     }
@@ -130,14 +138,15 @@ static GLuint wm_renderer_link_program(struct wm_renderer *renderer,
     return prog;
 
 error:
+    pop_gles2_debug(gles2_renderer);
     return 0;
 }
 
-static void wm_renderer_init_quad_shaders(struct wm_renderer* renderer){
+static bool init_quad_shaders(struct wm_renderer* renderer){
     wlr_log(WLR_DEBUG, "Setting up quad shaders");
     /* Quad shader */
     renderer->quad_shader.shader = wm_renderer_link_program(renderer, quad_vertex_src, quad_fragment_src);
-    assert(renderer->quad_shader.shader);
+    if(!renderer->quad_shader.shader) return false;
 
     renderer->quad_shader.tex = glGetUniformLocation(renderer->quad_shader.shader, "tex");
     renderer->quad_shader.pos_attrib = glGetAttribLocation(renderer->quad_shader.shader, "pos");
@@ -145,7 +154,7 @@ static void wm_renderer_init_quad_shaders(struct wm_renderer* renderer){
 
     /* Downsample shader */
     renderer->downsample_shader.shader = wm_renderer_link_program(renderer, quad_vertex_src, quad_fragment_downsample_src);
-    assert(renderer->downsample_shader.shader);
+    if(!renderer->downsample_shader.shader) return false;
 
     renderer->downsample_shader.tex = glGetUniformLocation(renderer->downsample_shader.shader, "tex");
     renderer->downsample_shader.pos_attrib = glGetAttribLocation(renderer->downsample_shader.shader, "pos");
@@ -156,7 +165,7 @@ static void wm_renderer_init_quad_shaders(struct wm_renderer* renderer){
 
     /* Upsample shader */
     renderer->upsample_shader.shader = wm_renderer_link_program(renderer, quad_vertex_src, quad_fragment_upsample_src);
-    assert(renderer->upsample_shader.shader);
+    if(!renderer->upsample_shader.shader) return false;
 
     renderer->upsample_shader.tex = glGetUniformLocation(renderer->upsample_shader.shader, "tex");
     renderer->upsample_shader.pos_attrib = glGetAttribLocation(renderer->upsample_shader.shader, "pos");
@@ -171,23 +180,22 @@ static void wm_renderer_init_quad_shaders(struct wm_renderer* renderer){
     renderer->upsample_shader.padding_r = glGetUniformLocation(renderer->upsample_shader.shader, "padding_r");
     renderer->upsample_shader.padding_b = glGetUniformLocation(renderer->upsample_shader.shader, "padding_b");
     renderer->upsample_shader.cornerradius = glGetUniformLocation(renderer->upsample_shader.shader, "cornerradius");
-
+    return true;
 }
 
-static void wm_renderer_link_texture_shader(struct wm_renderer *renderer,
+static bool wm_renderer_link_texture_shader(struct wm_renderer *renderer,
                                      struct wm_renderer_texture_shader *shader,
                                      const GLchar *vert_src,
                                      const GLchar *frag_src) {
     shader->shader = wm_renderer_link_program(renderer, vert_src, frag_src);
-    assert(shader->shader);
+    if(!shader->shader) return false;
 
     shader->proj = glGetUniformLocation(shader->shader, "proj");
     shader->tex = glGetUniformLocation(shader->shader, "tex");
     shader->alpha = glGetUniformLocation(shader->shader, "alpha");
-    shader->offset_x = glGetUniformLocation(shader->shader, "offset_x");
-    shader->offset_y = glGetUniformLocation(shader->shader, "offset_y");
-    shader->scale_x = glGetUniformLocation(shader->shader, "scale_x");
-    shader->scale_y = glGetUniformLocation(shader->shader, "scale_y");
+    shader->bounds = glGetUniformLocation(shader->shader, "bounds");
+    shader->taps = glGetUniformLocation(shader->shader, "taps");
+    shader->tap_step = glGetUniformLocation(shader->shader, "tap_step");
     shader->width = glGetUniformLocation(shader->shader, "width");
     shader->height = glGetUniformLocation(shader->shader, "height");
     shader->padding_l = glGetUniformLocation(shader->shader, "padding_l");
@@ -199,6 +207,7 @@ static void wm_renderer_link_texture_shader(struct wm_renderer *renderer,
 
     shader->pos_attrib = glGetAttribLocation(shader->shader, "pos");
     shader->tex_attrib = glGetAttribLocation(shader->shader, "texcoord");
+    return true;
 }
 
 void wm_renderer_init_texture_shaders(struct wm_renderer* renderer, int n_shaders){
@@ -206,7 +215,7 @@ void wm_renderer_init_texture_shaders(struct wm_renderer* renderer, int n_shader
     renderer->n_texture_shaders = n_shaders;
 }
 
-void wm_renderer_add_texture_shaders(
+bool wm_renderer_add_texture_shaders(
     struct wm_renderer *renderer, const char *name, const GLchar *vert_src,
     const GLchar *frag_src_rgba, const GLchar *frag_src_rgbx,
     const GLchar *frag_src_ext) {
@@ -223,17 +232,10 @@ void wm_renderer_add_texture_shaders(
 
     renderer->texture_shaders[i].name = strdup(name);
 
-    wm_renderer_link_texture_shader(
-        renderer, &renderer->texture_shaders[i].rgba, vert_src, frag_src_rgba);
-
-    wm_renderer_link_texture_shader(
-        renderer, &renderer->texture_shaders[i].rgbx, vert_src, frag_src_rgbx);
-
-    if (gles2_renderer->exts.OES_egl_image_external) {
-        wm_renderer_link_texture_shader(renderer,
-                                        &renderer->texture_shaders[i].ext,
-                                        vert_src, frag_src_ext);
-    }
+    return wm_renderer_link_texture_shader(renderer, &renderer->texture_shaders[i].rgba, vert_src, frag_src_rgba) &&
+        wm_renderer_link_texture_shader(renderer, &renderer->texture_shaders[i].rgbx, vert_src, frag_src_rgbx) &&
+        (!gles2_renderer->exts.OES_egl_image_external ||
+            wm_renderer_link_texture_shader(renderer, &renderer->texture_shaders[i].ext, vert_src, frag_src_ext));
 }
 
 void wm_renderer_init_primitive_shaders(struct wm_renderer* renderer, int n_shaders){
@@ -241,7 +243,7 @@ void wm_renderer_init_primitive_shaders(struct wm_renderer* renderer, int n_shad
     renderer->n_primitive_shaders = n_shaders;
 }
 
-void wm_renderer_add_primitive_shader(struct wm_renderer *renderer,
+bool wm_renderer_add_primitive_shader(struct wm_renderer *renderer,
                                       const char *name, const GLchar *vert_src,
                                       const GLchar *frag_src, int n_params_int, int n_params_float) {
 
@@ -259,7 +261,7 @@ void wm_renderer_add_primitive_shader(struct wm_renderer *renderer,
     renderer->primitive_shaders[i].n_params_int = n_params_int;
 
     renderer->primitive_shaders[i].shader = wm_renderer_link_program(renderer, vert_src, frag_src);
-    assert(renderer->primitive_shaders[i].shader);
+    if(!renderer->primitive_shaders[i].shader) return false;
 
     renderer->primitive_shaders[i].proj = glGetUniformLocation(renderer->primitive_shaders[i].shader, "proj");
     renderer->primitive_shaders[i].alpha = glGetUniformLocation(renderer->primitive_shaders[i].shader, "alpha");
@@ -276,7 +278,7 @@ void wm_renderer_add_primitive_shader(struct wm_renderer *renderer,
     if(n_params_int){
         renderer->primitive_shaders[i].params_int = glGetUniformLocation(renderer->primitive_shaders[i].shader, "params_int");
     }
-
+    return true;
 }
 
 #endif
@@ -333,11 +335,61 @@ bool wm_renderer_check_primitive_params(struct wm_renderer* renderer, int n_int,
     return true;
 }
 
+/* Transformed output coordinates -> buffer coordinates */
+static void region_to_buffer(struct wm_renderer* renderer, pixman_region32_t* dst, pixman_region32_t* src){
+    int width, height;
+    wlr_output_transformed_resolution(renderer->current->wlr_output, &width, &height);
+    wlr_region_transform(dst, src,
+            wlr_output_transform_invert(renderer->current->wlr_output->transform), width, height);
+}
+
+/* What is damaged of the box, in buffer coordinates */
+static void init_clip(struct wm_renderer* renderer, pixman_region32_t* clip, pixman_region32_t* damage, struct wlr_box* box){
+    pixman_region32_init(clip);
+    pixman_region32_intersect_rect(clip, damage, box->x, box->y, box->width, box->height);
+    region_to_buffer(renderer, clip, clip);
+}
+
 #ifdef WM_CUSTOM_RENDERER
 
+#define MAX_TAPS 8 // As in generate_texture_shaders.py
+
+/*
+ * Linear filtering takes into account two texels in each direction, further away windows need more. The bigger the reduction the
+ * fewer pixels there are, so altogether this is never more than the size of the texture
+ */
+struct reduction {
+    float taps;
+    float step; // In texels
+};
+
+static struct reduction reduce(double texels, double pixels){
+    double ratio = texels / pixels;
+    if(ratio < 1.001) return (struct reduction){ 1., 0. };
+    /* In between 1 and 2 pixels do not begin where texels do, at exactly 2 a single one is their average */
+    double taps = ratio < 1.999 ? 2. : fmin(MAX_TAPS, ceil(ratio / 2. - .001));
+    return (struct reduction){ taps, ratio < 2. ? ratio - 1. : ratio / taps };
+}
+
+/* The state is set once, no matter how many parts there are to be drawn */
+static void draw_quad(pixman_region32_t* clip){
+    int n;
+    const pixman_box32_t* rects = pixman_region32_rectangles(clip, &n);
+    glEnable(GL_SCISSOR_TEST);
+    for(int i=0; i<n; i++){
+        glScissor(rects[i].x1, rects[i].y1, rects[i].x2 - rects[i].x1, rects[i].y2 - rects[i].y1);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+}
+
+static bool is_whole(double texels, double pixels){
+    double magnify = pixels / texels;
+    return fabs(magnify - round(magnify)) * texels < 1.;
+}
+
 static bool render_subtexture_with_matrix(
-    struct wm_renderer *renderer, struct wlr_texture *wlr_texture,
-    const struct wlr_fbox *box, const float matrix[static 9], float alpha,
+    struct wm_renderer *renderer, const struct wm_renderer_texture_shaders* shaders, pixman_region32_t* clip, bool blend, struct wlr_texture *wlr_texture,
+    const struct wlr_fbox *box, enum wl_output_transform transform, const float matrix[static 9], float alpha,
     const struct wlr_box *display_box, double padding_l, double padding_t,
     double padding_r, double padding_b, float corner_radius, double lock_perc) {
 
@@ -345,18 +397,18 @@ static bool render_subtexture_with_matrix(
         gles2_get_renderer(renderer->wlr_renderer);
     struct wlr_gles2_texture *texture = gles2_get_texture(wlr_texture);
 
-    struct wm_renderer_texture_shader *shader = NULL;
+    const struct wm_renderer_texture_shader *shader = NULL;
 
     switch (texture->target) {
     case GL_TEXTURE_2D:
         if (texture->has_alpha) {
-            shader = &renderer->texture_shaders_selected->rgba;
+            shader = &shaders->rgba;
         } else {
-            shader = &renderer->texture_shaders_selected->rgbx;
+            shader = &shaders->rgbx;
         }
         break;
     case GL_TEXTURE_EXTERNAL_OES:
-        shader = &renderer->texture_shaders_selected->ext;
+        shader = &shaders->ext;
 
         if (!gles2_renderer->exts.OES_egl_image_external) {
             wlr_log(WLR_ERROR, "Failed to render texture: "
@@ -377,31 +429,32 @@ static bool render_subtexture_with_matrix(
 
     push_gles2_debug(gles2_renderer);
 
-    /* Corners are blended */
-    if (!texture->has_alpha && alpha == 1.0 && corner_radius <= 0.) {
-        glDisable(GL_BLEND);
-    } else {
-        glEnable(GL_BLEND);
-    }
+    if(blend) glEnable(GL_BLEND);
+    else glDisable(GL_BLEND);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(texture->target, texture->tex);
 
-    glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    /* Crisp on HiDPI outputs, smooth while animating */
-    double magnify = display_box->width / box->width;
-    glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER,
-            fabs(magnify - round(magnify)) * box->width < 1. ? GL_NEAREST : GL_LINEAR);
+    /* The quad covers what is displayed, the texture might be rotated */
+    bool rotated = transform & WL_OUTPUT_TRANSFORM_90;
+    double width = rotated ? display_box->height : display_box->width, height = rotated ? display_box->width : display_box->height;
+    struct reduction u = reduce(box->width, width);
+    struct reduction v = reduce(box->height, height);
+
+    /* Crisp on HiDPI outputs, smooth while animating. Pixels stay exactly the same, no matter how precise the GPU is */
+    GLint filter = is_whole(box->width, width) && is_whole(box->height, height) && lock_perc <= 0. ? GL_NEAREST : GL_LINEAR;
+    glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER, filter);
 
     glUseProgram(shader->shader);
 
     glUniformMatrix3fv(shader->proj, 1, GL_FALSE, gl_matrix);
     glUniform1i(shader->tex, 0);
     glUniform1f(shader->alpha, alpha);
-    glUniform1f(shader->offset_x, box->x / wlr_texture->width);
-    glUniform1f(shader->offset_y, box->y / wlr_texture->height);
-    glUniform1f(shader->scale_x, display_box->width / (box->width / wlr_texture->width));
-    glUniform1f(shader->scale_y, display_box->height / (box->height / wlr_texture->height));
+    glUniform4f(shader->bounds, (box->x + .5) / wlr_texture->width, (box->y + .5) / wlr_texture->height,
+            (box->x + box->width - .5) / wlr_texture->width, (box->y + box->height - .5) / wlr_texture->height);
+    glUniform2f(shader->taps, u.taps, v.taps);
+    glUniform2f(shader->tap_step, u.step / wlr_texture->width, v.step / wlr_texture->height);
     glUniform1f(shader->width, display_box->width);
     glUniform1f(shader->height, display_box->height);
     glUniform1f(shader->padding_l, padding_l);
@@ -411,16 +464,13 @@ static bool render_subtexture_with_matrix(
     glUniform1f(shader->cornerradius, corner_radius);
     glUniform1f(shader->lock_perc, lock_perc);
 
-    const GLfloat x1 = box->x / wlr_texture->width;
-    const GLfloat y1 = box->y / wlr_texture->height;
-    const GLfloat x2 = (box->x + box->width) / wlr_texture->width;
-    const GLfloat y2 = (box->y + box->height) / wlr_texture->height;
-    const GLfloat texcoord[] = {
-        x2, y1, // top right
-        x1, y1, // top left
-        x2, y2, // bottom right
-        x1, y2, // bottom left
-    };
+    GLfloat texcoord[8];
+    for(int i=0; i<4; i++){
+        struct wlr_fbox corner = { .x = verts[2*i], .y = verts[2*i + 1] };
+        wlr_fbox_transform(&corner, &corner, transform, 1., 1.);
+        texcoord[2*i] = (box->x + corner.x * box->width) / wlr_texture->width;
+        texcoord[2*i + 1] = (box->y + corner.y * box->height) / wlr_texture->height;
+    }
 
     glVertexAttribPointer(shader->pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, verts);
     glVertexAttribPointer(shader->tex_attrib, 2, GL_FLOAT, GL_FALSE, 0,
@@ -429,7 +479,7 @@ static bool render_subtexture_with_matrix(
     glEnableVertexAttribArray(shader->pos_attrib);
     glEnableVertexAttribArray(shader->tex_attrib);
 
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    draw_quad(clip);
 
     glDisableVertexAttribArray(shader->pos_attrib);
     glDisableVertexAttribArray(shader->tex_attrib);
@@ -441,7 +491,7 @@ static bool render_subtexture_with_matrix(
 }
 
 static void render_primitive_with_matrix(
-    struct wm_renderer *renderer,
+    struct wm_renderer *renderer, pixman_region32_t* clip,
     const struct wlr_fbox *box, const float matrix[static 9], float alpha, float corner_radius, float scale, const GLint* params_int, const GLfloat* params_float){
 
     struct wlr_gles2_renderer *gles2_renderer =
@@ -481,7 +531,7 @@ static void render_primitive_with_matrix(
     glEnableVertexAttribArray(renderer->primitive_shader_selected->pos_attrib);
     if(has_texcoord) glEnableVertexAttribArray(renderer->primitive_shader_selected->tex_attrib);
 
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    draw_quad(clip);
 
     glDisableVertexAttribArray(renderer->primitive_shader_selected->pos_attrib);
     if(has_texcoord) glDisableVertexAttribArray(renderer->primitive_shader_selected->tex_attrib);
@@ -530,15 +580,14 @@ static void unset_nvidia_env(const bool set[N_NVIDIA_ENV]){
 }
 
 #ifdef WM_CUSTOM_RENDERER
-static void compile_shaders(struct wm_renderer* renderer){
+static bool compile_shaders(struct wm_renderer* renderer){
     struct wlr_gles2_renderer *gles2_renderer = gles2_get_renderer(renderer->wlr_renderer);
     struct wlr_egl_context prev_ctx;
     bool current = wlr_egl_make_current(gles2_renderer->egl, &prev_ctx);
-    assert(current);
-    wm_texture_shaders_init(renderer);
-    wm_primitive_shaders_init(renderer);
-    wm_renderer_init_quad_shaders(renderer);
+    if(!current) return false;
+    bool success = wm_texture_shaders_init(renderer) && wm_primitive_shaders_init(renderer) && init_quad_shaders(renderer);
     wlr_egl_restore_context(&prev_ctx);
+    return success;
 }
 #endif
 
@@ -558,7 +607,7 @@ static void fill_shader_cache(struct wm_renderer* renderer, struct wm_server* se
     renderer->wlr_renderer = wlr_renderer_autocreate(server->wlr_backend);
     if(!renderer->wlr_renderer || !wlr_renderer_is_gles2(renderer->wlr_renderer)) _exit(1);
 #ifdef WM_CUSTOM_RENDERER
-    compile_shaders(renderer);
+    if(!compile_shaders(renderer)) _exit(1);
 #endif
     wm_shader_cache_save();
     _exit(0);
@@ -581,9 +630,11 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     }
     assert(renderer->wlr_renderer);
 
-    wlr_renderer_init_wl_display(renderer->wlr_renderer, server->wl_display);
-
     int drm_fd = wlr_renderer_get_drm_fd(renderer->wlr_renderer);
+    wlr_renderer_init_wl_shm(renderer->wlr_renderer, server->wl_display);
+    if(drm_fd >= 0 && wlr_renderer_get_texture_formats(renderer->wlr_renderer, WLR_BUFFER_CAP_DMABUF)){
+        renderer->linux_dmabuf = wlr_linux_dmabuf_v1_create_with_renderer(server->wl_display, 4, renderer->wlr_renderer);
+    }
     if(drm_fd >= 0 && renderer->wlr_renderer->features.timeline && server->wlr_backend->features.timeline){
         renderer->timeline = wlr_drm_syncobj_timeline_create(drm_fd);
     }
@@ -600,12 +651,19 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     renderer->primitive_shaders = NULL;
     renderer->texture_shaders = NULL;
     renderer->texture_shaders_selected = NULL;
+    renderer->texture_shaders_plain = NULL;
     renderer->primitive_shader_selected = NULL;
 
     if(wlr_renderer_is_gles2(renderer->wlr_renderer)){
-        compile_shaders(renderer);
+        renderer->custom_failed = !compile_shaders(renderer);
+        if(renderer->custom_failed){
+            wlr_log(WLR_ERROR, "Shaders do not work with this driver - neither rounded corners nor blur");
+            renderer->mode = WM_RENDERER_WLR;
+        }
         renderer->selected_buffer = 0;
 
+        wm_renderer_select_texture_shaders(renderer, "noeffect");
+        renderer->texture_shaders_plain = renderer->texture_shaders_selected;
         wm_renderer_select_texture_shaders(renderer, server->wm_config->texture_shaders);
         renderer->primitive_shader_selected = renderer->primitive_shaders;
     }else{
@@ -629,13 +687,38 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
 
 #ifdef WM_CUSTOM_RENDERER
 /* For the bound texture. Immutable if possible: Otherwise NVIDIA's driver keeps up to 20 MB mapped */
-static void allocate_texture(GLenum sized, GLenum format, int width, int height){
+static bool allocate_texture(GLenum sized, GLenum format, GLenum type, int width, int height){
     int version = 0;
     sscanf((const char*)glGetString(GL_VERSION), "OpenGL ES %d", &version);
     while(glGetError() != GL_NO_ERROR);
     if(version >= 3) glTexStorage2D(GL_TEXTURE_2D, 1, sized, width, height);
-    if(version >= 3 && glGetError() == GL_NO_ERROR) return;
-    glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, NULL);
+    if(version >= 3 && glGetError() == GL_NO_ERROR) return true;
+    glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, type, NULL);
+    return glGetError() == GL_NO_ERROR;
+}
+
+static bool create_target(GLuint* framebuffer, GLuint* texture, GLenum sized, GLenum format, GLenum type, int width, int height){
+    glGenFramebuffers(1, framebuffer);
+    glGenTextures(1, texture);
+    glBindTexture(GL_TEXTURE_2D, *texture);
+    bool complete = allocate_texture(sized, format, type, width, height);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, *framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *texture, 0);
+    complete = complete && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if(!complete){
+        glDeleteFramebuffers(1, framebuffer);
+        glDeleteTextures(1, texture);
+        *framebuffer = *texture = 0;
+    }
+    return complete;
+}
+
+/* 10 bits are as large as 8 bits of a texture without alpha, and do not leave steps in smooth areas */
+static bool create_smooth_target(GLuint* framebuffer, GLuint* texture, int width, int height){
+    return create_target(framebuffer, texture, GL_RGB10_A2, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, width, height) ||
+        create_target(framebuffer, texture, GL_RGB8, GL_RGB, GL_UNSIGNED_BYTE, width, height);
 }
 #endif
 
@@ -654,7 +737,7 @@ int wm_renderer_max_texture_size(struct wm_renderer* renderer){
 }
 
 #ifdef WM_CUSTOM_RENDERER
-void wm_renderer_buffers_init(struct wm_renderer_buffers* buffers, struct wm_renderer* renderer, int width, int height){
+bool wm_renderer_buffers_init(struct wm_renderer_buffers* buffers, struct wm_renderer* renderer, int width, int height){
     buffers->width = width;
     buffers->height = height;
     buffers->parent = renderer;
@@ -665,41 +748,17 @@ void wm_renderer_buffers_init(struct wm_renderer_buffers* buffers, struct wm_ren
     bool current = wlr_egl_make_current(gles2_renderer->egl, &prev_ctx);
     assert(current);
 
-    glGenFramebuffers(1, &buffers->frame_buffer);
-    glGenTextures(1, &buffers->frame_buffer_tex);
-
-    glBindTexture(GL_TEXTURE_2D, buffers->frame_buffer_tex);
-    allocate_texture(GL_RGB8, GL_RGB, width, height);
-    glBindTexture(GL_TEXTURE_2D, 0);
-
-    glBindFramebuffer(GL_FRAMEBUFFER, buffers->frame_buffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, buffers->frame_buffer_tex, 0);
-
-    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-    int ds_width = width;
-    int ds_height = height;
+    bool success = create_smooth_target(&buffers->frame_buffer, &buffers->frame_buffer_tex, width, height);
     for(int i=0; i<WM_RENDERER_DOWNSAMPLE_BUFFERS; i++){
-        ds_width /= 2;
-        ds_height /= 2;
-        buffers->downsample_buffers_width[i] = ds_width;
-        buffers->downsample_buffers_height[i] = ds_height;
-        glGenFramebuffers(1, &buffers->downsample_buffers[i]);
-        glGenTextures(1, &buffers->downsample_buffers_tex[i]);
-
-        glBindTexture(GL_TEXTURE_2D, buffers->downsample_buffers_tex[i]);
-        allocate_texture(GL_RGB8, GL_RGB, ds_width, ds_height);
-        glBindTexture(GL_TEXTURE_2D, 0);
-
-        glBindFramebuffer(GL_FRAMEBUFFER, buffers->downsample_buffers[i]);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, buffers->downsample_buffers_tex[i], 0);
-
-        assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        width = fmax(1, width / 2);
+        height = fmax(1, height / 2);
+        buffers->downsample_buffers_width[i] = width;
+        buffers->downsample_buffers_height[i] = height;
+        success = create_smooth_target(&buffers->downsample_buffers[i], &buffers->downsample_buffers_tex[i], width, height) && success;
     }
 
     wlr_egl_restore_context(&prev_ctx);
+    return success;
 }
 
 void wm_renderer_buffers_destroy(struct wm_renderer_buffers* buffers){
@@ -723,9 +782,9 @@ void wm_renderer_buffers_destroy(struct wm_renderer_buffers* buffers){
     wlr_egl_restore_context(&prev_ctx);
 }
 
-void wm_renderer_buffers_ensure(struct wm_renderer* renderer, struct wm_output* output){
+bool wm_renderer_buffers_ensure(struct wm_renderer* renderer, struct wm_output* output){
     if(output->renderer_buffers && output->renderer_buffers->width == output->wlr_output->width && output->renderer_buffers->height == output->wlr_output->height){
-        return;
+        return true;
     }
 
     if(!output->renderer_buffers){
@@ -733,10 +792,70 @@ void wm_renderer_buffers_ensure(struct wm_renderer* renderer, struct wm_output* 
     }else{
         wm_renderer_buffers_destroy(output->renderer_buffers);
     }
-    wm_renderer_buffers_init(output->renderer_buffers, renderer, output->wlr_output->width, output->wlr_output->height);
+    return wm_renderer_buffers_init(output->renderer_buffers, renderer, output->wlr_output->width, output->wlr_output->height);
 }
 
 #endif
+
+unsigned int wm_renderer_first_buffer(const struct wm_renderer* renderer){
+#ifdef WM_CUSTOM_RENDERER
+    return renderer->mode == WM_RENDERER_CUSTOM && renderer->lut;
+#else
+    return 0;
+#endif
+}
+
+#ifdef WM_CUSTOM_RENDERER
+static bool init_icc_shader(struct wm_renderer* renderer){
+    if(renderer->icc_shader.shader) return true;
+    GLuint shader = wm_renderer_link_program(renderer, quad_vertex_icc_src, quad_fragment_icc_src);
+    if(!shader) return false;
+    renderer->icc_shader.shader = shader;
+    renderer->icc_shader.tex = glGetUniformLocation(shader, "tex");
+    renderer->icc_shader.lut = glGetUniformLocation(shader, "lut");
+    renderer->icc_shader.pos_attrib = glGetAttribLocation(shader, "pos");
+    renderer->icc_shader.tex_attrib = glGetAttribLocation(shader, "texcoord");
+    return true;
+}
+#endif
+
+void wm_renderer_load_icc(struct wm_renderer* renderer, struct wm_output* output, const char* path){
+#ifdef WM_CUSTOM_RENDERER
+    bool usable = wlr_renderer_is_gles2(renderer->wlr_renderer) && !renderer->custom_failed;
+    if(path && !usable){
+        wlr_log(WLR_ERROR, "Color profiles need the shaders of newm, %s is not used", path);
+        path = NULL;
+    }
+    struct wlr_egl_context prev_ctx;
+    if((!path && !output->lut) || !wlr_egl_make_current(gles2_get_renderer(renderer->wlr_renderer)->egl, &prev_ctx)) return;
+
+    glDeleteTextures(1, &output->lut);
+    output->lut = 0;
+    uint32_t* colors = path ? wm_icc_load(path) : NULL;
+    if(colors && init_icc_shader(renderer)){
+        glGenTextures(1, &output->lut);
+        glBindTexture(GL_TEXTURE_3D, output->lut);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGB10_A2, WM_ICC_SIZE, WM_ICC_SIZE, WM_ICC_SIZE, 0, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, colors);
+        glBindTexture(GL_TEXTURE_3D, 0);
+    }
+    free(colors);
+    wlr_egl_restore_context(&prev_ctx);
+#endif
+}
+
+void wm_renderer_finish_output(struct wm_renderer* renderer, struct wm_output* output){
+    wm_renderer_load_icc(renderer, output, NULL);
+#ifdef WM_CUSTOM_RENDERER
+    wm_renderer_buffers_destroy(output->renderer_buffers);
+    free(output->renderer_buffers);
+    output->renderer_buffers = NULL;
+#endif
+}
 
 int wm_renderer_init_output(struct wm_renderer* renderer, struct wm_output* output){
     return wlr_output_init_render(output->wlr_output, renderer->wm_server->wlr_allocator,
@@ -769,10 +888,16 @@ static void wm_renderer_scissor(struct wm_renderer* renderer, struct wlr_box* bo
 void wm_renderer_to_buffer(struct wm_renderer* renderer, unsigned int buffer){
 #ifdef WM_CUSTOM_RENDERER
     if(renderer->mode == WM_RENDERER_CUSTOM){
+        if(buffer != 0 && !wm_renderer_buffers_ensure(renderer, renderer->current)){
+            wlr_log(WLR_ERROR, "Could not allocate buffers of %dx%d - neither rounded corners nor blur", renderer->current->wlr_output->width, renderer->current->wlr_output->height);
+            renderer->custom_failed = true;
+            renderer->mode = WM_RENDERER_WLR;
+            glBindFramebuffer(GL_FRAMEBUFFER, renderer->output_frame_buffer);
+            return;
+        }
         if(buffer == 0){
             glBindFramebuffer(GL_FRAMEBUFFER, renderer->output_frame_buffer);
         }else{
-            wm_renderer_buffers_ensure(renderer, renderer->current);
             glBindFramebuffer(GL_FRAMEBUFFER, renderer->current->renderer_buffers->frame_buffer);
         }
         renderer->selected_buffer = buffer;
@@ -846,7 +971,7 @@ static void wait_for_client(struct wm_renderer* renderer, struct wlr_surface* su
 }
 #endif
 
-bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer) {
+bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer, bool displayed) {
     /* If using GLES2, this makes the context current until submit */
     renderer->pass = wm_renderer_begin_pass(renderer, buffer);
     if(!renderer->pass) return false;
@@ -858,6 +983,7 @@ bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, s
         renderer->output_frame_buffer = wlr_gles2_renderer_get_buffer_fbo(renderer->wlr_renderer, buffer);
         matrix_projection(renderer->projection, buffer->width, buffer->height, WL_OUTPUT_TRANSFORM_FLIPPED_180);
         output_matrix(renderer->output_matrix, output->wlr_output);
+        renderer->lut = displayed ? output->lut : 0;
     }
     wm_renderer_to_buffer(renderer, 0);
 #endif
@@ -867,7 +993,19 @@ bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, s
 
 #ifdef WM_CUSTOM_RENDERER
 static void blit_framebuffer(struct wm_renderer* renderer, pixman_region32_t* damage){
-    glUseProgram(renderer->quad_shader.shader);
+    GLint pos_attrib = renderer->quad_shader.pos_attrib, tex_attrib = renderer->quad_shader.tex_attrib;
+    if(renderer->lut){
+        pos_attrib = renderer->icc_shader.pos_attrib;
+        tex_attrib = renderer->icc_shader.tex_attrib;
+        glUseProgram(renderer->icc_shader.shader);
+        glUniform1i(renderer->icc_shader.tex, 0);
+        glUniform1i(renderer->icc_shader.lut, 1);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_3D, renderer->lut);
+    }else{
+        glUseProgram(renderer->quad_shader.shader);
+        glUniform1i(renderer->quad_shader.tex, 0);
+    }
     glDisable(GL_BLEND);
 
     wm_renderer_to_buffer(renderer, 0);
@@ -876,13 +1014,12 @@ static void blit_framebuffer(struct wm_renderer* renderer, pixman_region32_t* da
     glBindTexture(GL_TEXTURE_2D, renderer->current->renderer_buffers->frame_buffer_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glUniform1i(renderer->quad_shader.tex, 0);
 
-    glVertexAttribPointer(renderer->quad_shader.pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
-    glVertexAttribPointer(renderer->quad_shader.tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
+    glVertexAttribPointer(pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
+    glVertexAttribPointer(tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
 
-    glEnableVertexAttribArray(renderer->quad_shader.pos_attrib);
-    glEnableVertexAttribArray(renderer->quad_shader.tex_attrib);
+    glEnableVertexAttribArray(pos_attrib);
+    glEnableVertexAttribArray(tex_attrib);
 
     int ow, oh;
     wlr_output_transformed_resolution(renderer->current->wlr_output, &ow, &oh);
@@ -909,22 +1046,14 @@ static void blit_framebuffer(struct wm_renderer* renderer, pixman_region32_t* da
         }
     }
 
-    glDisableVertexAttribArray(renderer->quad_shader.pos_attrib);
-    glDisableVertexAttribArray(renderer->quad_shader.tex_attrib);
+    glDisableVertexAttribArray(pos_attrib);
+    glDisableVertexAttribArray(tex_attrib);
 
     glBindTexture(GL_TEXTURE_2D, 0);
 
 }
 
 #endif
-
-/* Transformed output coordinates -> buffer coordinates */
-static void region_to_buffer(struct wm_renderer* renderer, pixman_region32_t* dst, pixman_region32_t* src){
-    int width, height;
-    wlr_output_transformed_resolution(renderer->current->wlr_output, &width, &height);
-    wlr_region_transform(dst, src,
-            wlr_output_transform_invert(renderer->current->wlr_output->transform), width, height);
-}
 
 bool wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
                      struct wm_output *output) {
@@ -953,13 +1082,6 @@ bool wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
     return success;
 }
 
-/* Clip region in buffer coordinates */
-static void init_clip(struct wm_renderer* renderer, pixman_region32_t* clip, pixman_region32_t* damage, struct wlr_box* box){
-    pixman_region32_init(clip);
-    pixman_region32_intersect_rect(clip, damage, box->x, box->y, box->width, box->height);
-    region_to_buffer(renderer, clip, clip);
-}
-
 static void pass_add_texture(struct wm_renderer* renderer, pixman_region32_t* damage, struct wlr_surface* surface, struct wlr_texture* texture,
         struct wlr_fbox* src, struct wlr_box* box, double opacity){
     pixman_region32_t clip;
@@ -974,7 +1096,8 @@ static void pass_add_texture(struct wm_renderer* renderer, pixman_region32_t* da
         .src_box = *src,
         .alpha = &alpha,
         .clip = &clip,
-        .transform = renderer->current->wlr_output->transform,
+        .transform = wlr_output_transform_compose(
+            wlr_output_transform_invert(surface ? surface->current.transform : WL_OUTPUT_TRANSFORM_NORMAL), renderer->current->wlr_output->transform),
     };
     wlr_box_transform(&options.dst_box, box,
             wlr_output_transform_invert(renderer->current->wlr_output->transform), width, height);
@@ -1004,6 +1127,24 @@ static void pass_add_rect(struct wm_renderer* renderer, pixman_region32_t* damag
     pixman_region32_fini(&clip);
 }
 
+void wm_subtract_corners(pixman_region32_t* region, const struct wlr_box* box, int size){
+    pixman_region32_t corners;
+    pixman_region32_init(&corners);
+    for(int i=0; i<4; i++) pixman_region32_union_rect(&corners, &corners,
+            i & 1 ? box->x + box->width - size : box->x, i & 2 ? box->y + box->height - size : box->y, size, size);
+    pixman_region32_subtract(region, region, &corners);
+    pixman_region32_fini(&corners);
+}
+
+#ifdef WM_CUSTOM_RENDERER
+/* Clients also tell this about buffers with an alpha channel */
+static bool is_opaque(struct wlr_surface* surface, struct wlr_texture* texture){
+    if(!surface) return !gles2_get_texture(texture)->has_alpha;
+    pixman_box32_t whole = { 0, 0, surface->current.width, surface->current.height };
+    return pixman_region32_contains_rectangle(&surface->opaque_region, &whole) == PIXMAN_REGION_IN;
+}
+#endif
+
 void wm_renderer_render_texture_at(struct wm_renderer *renderer,
                                    pixman_region32_t *damage,
                                    struct wlr_surface* surface,
@@ -1011,10 +1152,13 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
                                    struct wlr_box *box, double opacity,
                                    struct wlr_box *mask, double corner_radius,
                                    double lock_perc) {
+    if(!pixman_region32_not_empty(damage)) return;
 
     struct wlr_fbox fbox;
+    enum wl_output_transform surface_transform = WL_OUTPUT_TRANSFORM_NORMAL;
     if(surface){
         wlr_surface_get_buffer_source_box(surface, &fbox);
+        surface_transform = surface->current.transform;
     }else{
         fbox.x = 0;
         fbox.y = 0;
@@ -1028,38 +1172,37 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
     }
 
 #ifdef WM_CUSTOM_RENDERER
-    int ow, oh;
-    wlr_output_transformed_resolution(renderer->current->wlr_output, &ow, &oh);
-
-    enum wl_output_transform transform =
-        wlr_output_transform_invert(renderer->current->wlr_output->transform);
-
-    float matrix[9];
-    wlr_matrix_project_box(matrix, box, WL_OUTPUT_TRANSFORM_NORMAL, renderer->output_matrix);
-
-    int nrects;
-    pixman_box32_t *rects = pixman_region32_rectangles(damage, &nrects);
-    for (int i = 0; i < nrects; i++) {
-        struct wlr_box damage_box = {.x = rects[i].x1,
-                                     .y = rects[i].y1,
-                                     .width = rects[i].x2 - rects[i].x1,
-                                     .height = rects[i].y2 - rects[i].y1};
-        struct wlr_box inters;
-        wlr_box_intersection(&inters, box, &damage_box);
-        if (wlr_box_empty(&inters))
-            continue;
-
-        wlr_box_transform(&inters, &inters, transform, ow, oh);
-        wm_renderer_scissor(renderer, &inters);
-
+    pixman_region32_t clip;
+    init_clip(renderer, &clip, damage, box);
+    if(pixman_region32_not_empty(&clip)){
+        float matrix[9];
+        wlr_matrix_project_box(matrix, box, WL_OUTPUT_TRANSFORM_NORMAL, renderer->output_matrix);
         if(surface) wait_for_client(renderer, surface);
-        surface = NULL;
-        render_subtexture_with_matrix(
-            renderer, texture, &fbox, matrix, opacity, box, mask->x - box->x,
+
+        /* Most of it is nothing but a copy. Only the corners have to be looked at closely */
+        struct wlr_box visible;
+        pixman_region32_t inner;
+        pixman_region32_init(&inner);
+        if(lock_perc <= 0. && wlr_box_intersection(&visible, box, mask)){
+            pixman_region32_union_rect(&inner, &inner, visible.x, visible.y, visible.width, visible.height);
+            int size = ceil(corner_radius);
+            if(size > 0) wm_subtract_corners(&inner, mask, size);
+            region_to_buffer(renderer, &inner, &inner);
+            pixman_region32_intersect(&inner, &inner, &clip);
+            pixman_region32_subtract(&clip, &clip, &inner);
+            if(pixman_region32_not_empty(&inner)) render_subtexture_with_matrix(
+                renderer, renderer->texture_shaders_plain, &inner, !is_opaque(surface, texture) || opacity < 1., texture, &fbox, surface_transform, matrix, opacity,
+                box, 0., 0., 0., 0., 0., 0.);
+        }
+        pixman_region32_fini(&inner);
+
+        if(pixman_region32_not_empty(&clip)) render_subtexture_with_matrix(
+            renderer, renderer->texture_shaders_selected, &clip, true, texture, &fbox, surface_transform, matrix, opacity, box, mask->x - box->x,
             mask->y - box->y, box->x + box->width - mask->x - mask->width,
             box->y + box->height - mask->y - mask->height, corner_radius,
             lock_perc);
     }
+    pixman_region32_fini(&clip);
 #endif
 }
 
@@ -1068,46 +1211,20 @@ void wm_renderer_render_primitive(struct wm_renderer* renderer,
                                   struct wlr_box* box,
                                   double opacity, double corner_radius, int* params_int, float* params_float){
 
-    if(renderer->mode == WM_RENDERER_WLR){
-        pass_add_rect(renderer, damage, box, (float[]){0.0, 0.0, 0.0, 0.2}, WLR_RENDER_BLEND_MODE_PREMULTIPLIED);
-        return;
-    }
+    /* Only decorations: Better none at all than in the wrong shape */
+    if(renderer->mode == WM_RENDERER_WLR) return;
 
 #ifdef WM_CUSTOM_RENDERER
-    int ow, oh;
-    wlr_output_transformed_resolution(renderer->current->wlr_output, &ow, &oh);
-
-    enum wl_output_transform transform =
-        wlr_output_transform_invert(renderer->current->wlr_output->transform);
-
-    float matrix[9];
-    wlr_matrix_project_box(matrix, box, WL_OUTPUT_TRANSFORM_NORMAL, renderer->output_matrix);
-
-    struct wlr_fbox fbox = {
-        .x = 0,
-        .y = 0,
-        .width = box->width,
-        .height = box->height,
-    };
-
-    int nrects;
-    pixman_box32_t *rects = pixman_region32_rectangles(damage, &nrects);
-    for (int i = 0; i < nrects; i++) {
-        struct wlr_box damage_box = {.x = rects[i].x1,
-                                     .y = rects[i].y1,
-                                     .width = rects[i].x2 - rects[i].x1,
-                                     .height = rects[i].y2 - rects[i].y1};
-        struct wlr_box inters;
-        wlr_box_intersection(&inters, box, &damage_box);
-        if (wlr_box_empty(&inters))
-            continue;
-
-        wlr_box_transform(&inters, &inters, transform, ow, oh);
-        wm_renderer_scissor(renderer, &inters);
-
+    pixman_region32_t clip;
+    init_clip(renderer, &clip, damage, box);
+    if(pixman_region32_not_empty(&clip)){
+        float matrix[9];
+        wlr_matrix_project_box(matrix, box, WL_OUTPUT_TRANSFORM_NORMAL, renderer->output_matrix);
+        struct wlr_fbox fbox = { .width = box->width, .height = box->height };
         render_primitive_with_matrix(
-            renderer, &fbox, matrix, opacity, corner_radius, renderer->current->wlr_output->scale, params_int, params_float);
+            renderer, &clip, &fbox, matrix, opacity, corner_radius, renderer->current->wlr_output->scale, params_int, params_float);
     }
+    pixman_region32_fini(&clip);
 #endif
 }
 
@@ -1360,11 +1477,11 @@ void wm_renderer_ensure_mode(struct wm_renderer* renderer, enum wm_renderer_mode
         renderer->mode = WM_RENDERER_WLR;
     }else{
 #ifdef WM_CUSTOM_RENDERER
-        if(wlr_renderer_is_gles2(renderer->wlr_renderer)){
+        if(wlr_renderer_is_gles2(renderer->wlr_renderer) && !renderer->custom_failed){
             wlr_log(WLR_INFO, "Enabling custom renderer");
             renderer->mode = mode;
         }else{
-            wlr_log(WLR_INFO, "Not using GLES2 - custom renderer disabled");
+            wlr_log(WLR_INFO, "Not usable - custom renderer disabled");
             renderer->mode = WM_RENDERER_WLR;
         }
 #else

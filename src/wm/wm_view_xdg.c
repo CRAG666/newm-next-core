@@ -798,6 +798,14 @@ static void wm_view_xdg_set_maximized(struct wm_view* super, bool maximized){
     schedule_configure(view);
 }
 
+static void wm_view_xdg_set_suspended(struct wm_view* super, bool suspended){
+    struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
+    if(view->wlr_xdg_surface->client->shell->version < XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION ||
+            wl_resource_get_version(view->wlr_xdg_surface->toplevel->resource) < XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION) return;
+    view->wlr_xdg_surface->toplevel->scheduled.suspended = suspended;
+    schedule_configure(view);
+}
+
 static void wm_view_xdg_set_activated(struct wm_view* super, bool activated){
     struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
 
@@ -996,6 +1004,7 @@ struct wm_view_vtable wm_view_xdg_vtable = {
     .set_fullscreen = wm_view_xdg_set_fullscreen,
     .set_maximized = wm_view_xdg_set_maximized,
     .set_activated = wm_view_xdg_set_activated,
+    .set_suspended = wm_view_xdg_set_suspended,
     .surface_at = wm_view_xdg_surface_at,
     .for_each_surface = wm_view_xdg_for_each_surface,
     .set_floating = wm_view_xdg_set_floating,

@@ -1,4 +1,3 @@
-#include <cairo.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -285,6 +284,75 @@ static int distance_to(const struct newm_unit* a, const struct newm_unit* b, int
     if(di != 0 && a->y0 < b->y1 && b->y0 < a->y1) return di > 0 ? b->x0 - a->x1 : a->x0 - b->x1;
     if(dj != 0 && a->x0 < b->x1 && b->x0 < a->x1) return dj > 0 ? b->y0 - a->y1 : a->y0 - b->y1;
     return -1;
+}
+
+/*
+ * Resized windows. Those which have already been stacked stay it
+ */
+struct tile {
+    struct newm_view_state* view;
+    struct newm_unit before, now;
+    bool pulled;
+};
+
+static void push(struct tile* tiles, size_t n, const struct tile* by, int di, int dj){
+    for(size_t t=0; t<n; t++){
+        struct tile* tile = &tiles[t];
+        if(tile == by || !overlap(&tile->now, &by->now) || overlap(&tile->before, &by->before)) continue;
+        int within = -distance_to(&by->now, &tile->now, di, dj);
+        shift(&tile->now, di * within, dj * within);
+        push(tiles, n, tile, di, dj);
+    }
+}
+
+static bool is_free(const struct tile* tiles, size_t n, const struct tile* tile, const struct newm_unit* place){
+    for(size_t t=0; t<n; t++){
+        if(&tiles[t] != tile && overlap(&tiles[t].now, place) && !overlap(&tiles[t].before, &tile->before)) return false;
+    }
+    return true;
+}
+
+/* Whatever has been next to it follows, unless there is something in its way */
+static void pull(struct tile* tiles, size_t n, const struct tile* by, int di, int dj, int distance){
+    for(size_t t=0; t<n; t++){
+        struct tile* tile = &tiles[t];
+        if(tile == by || tile->pulled || distance_to(&by->before, &tile->before, di, dj) != 0) continue;
+        struct newm_unit place = tile->now;
+        shift(&place, -di * distance, -dj * distance);
+        if(!is_free(tiles, n, tile, &place)) continue;
+        tile->now = place;
+        tile->pulled = true;
+        pull(tiles, n, tile, di, dj, distance);
+    }
+}
+
+void newm_blocks_fit(struct newm_layout* layout, struct newm_state* state, const struct newm_view* view, const struct newm_view_state* before){
+    struct tile* tiles = calloc(state->n_views, sizeof(struct tile));
+    if(!tiles) abort();
+    int ws = newm_state_view(state, view->id)->ws;
+    struct tile* this = NULL;
+    size_t n = 0;
+    for(size_t v=0; v<state->n_views; v++){
+        struct newm_view_state* s = &state->views[v];
+        const struct newm_view* other = newm_view_find(layout, s->id);
+        if(s->ws != ws || !s->is_tiled || s->swallowed || !other || other->block != view->block) continue;
+        if(other == view) this = &tiles[n];
+        tiles[n++] = (struct tile){ .view = s, .before = unit_of(other == view ? before : s), .now = unit_of(s) };
+    }
+    if(this){
+        if(this->now.x1 > this->before.x1) push(tiles, n, this, 1, 0);
+        if(this->now.x0 < this->before.x0) push(tiles, n, this, -1, 0);
+        if(this->now.y1 > this->before.y1) push(tiles, n, this, 0, 1);
+        if(this->now.y0 < this->before.y0) push(tiles, n, this, 0, -1);
+        if(this->now.x1 < this->before.x1) pull(tiles, n, this, 1, 0, this->before.x1 - this->now.x1);
+        for(size_t t=0; t<n; t++) tiles[t].pulled = false;
+        if(this->now.y1 < this->before.y1) pull(tiles, n, this, 0, 1, this->before.y1 - this->now.y1);
+    }
+    for(size_t t=0; t<n; t++){
+        tiles[t].view->i += tiles[t].now.di;
+        tiles[t].view->j += tiles[t].now.dj;
+    }
+    free(tiles);
 }
 
 /* Changes places with the next one in this direction, or moves on by one tile if there is none */
@@ -597,7 +665,7 @@ static bool reduce_block(struct newm_widget* widget, const struct newm_state* st
     if(appearance->dimmed && !(current && current->block == widget->block.block)) down->opacity *= min(1., max(0., conf.blocks_inactive));
     down->opacity *= state->background_opacity;
     down->has_workspace = true;
-    down->workspace = (struct newm_box){ ws->x, ws->y, ws->width, ws->height };
+    down->workspace = newm_tiles_area(state, ws, s);
     return true;
 }
 
@@ -622,46 +690,6 @@ static bool reduce_label(struct newm_widget* widget, const struct newm_state* st
     return true;
 }
 
-static void set_font(cairo_t* ctx, double size){
-    cairo_select_font_face(ctx, conf.blocks_font, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-    cairo_set_font_size(ctx, size);
-}
-
-static void render_label(struct newm_widget* widget, double scale){
-    const struct newm_block* block = widget->block.block;
-    double size = conf.blocks_font_size * scale;
-    cairo_text_extents_t extents;
-    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
-    cairo_t* ctx = cairo_create(surface);
-    set_font(ctx, size);
-    cairo_text_extents(ctx, block->name, &extents);
-    cairo_destroy(ctx);
-    cairo_surface_destroy(surface);
-
-    int width = max(1., ceil(extents.x_advance + 1.8 * size)), height = max(1., ceil(2. * size));
-    widget->block.width = width / scale;
-    widget->block.height = height / scale;
-
-    surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-    ctx = cairo_create(surface);
-    double r = height / 2.;
-    cairo_arc(ctx, r, r, r, .5 * M_PI, 1.5 * M_PI);
-    cairo_arc(ctx, width - r, r, r, 1.5 * M_PI, .5 * M_PI);
-    cairo_close_path(ctx);
-    struct newm_color color = newm_color(NULL, block->color);
-    cairo_set_source_rgb(ctx, color.r, color.g, color.b);
-    cairo_fill(ctx);
-
-    if(.3 * color.r + .6 * color.g + .1 * color.b > .5) cairo_set_source_rgb(ctx, .06, .08, .1);
-    else cairo_set_source_rgb(ctx, 1., 1., 1.);
-    set_font(ctx, size);
-    cairo_move_to(ctx, (width - extents.x_advance) / 2., height / 2. + .36 * size);
-    cairo_show_text(ctx, block->name);
-    newm_widget_surface(widget, surface);
-    cairo_destroy(ctx);
-    cairo_surface_destroy(surface);
-}
-
 static void finish_widget(struct newm_widget* widget){
     newm_block_unref(widget->block.block);
 }
@@ -676,14 +704,7 @@ static struct newm_widget* create_widget(struct newm_layout* layout, int ws, str
 }
 
 static void create_widgets(struct newm_layout* layout, const struct newm_workspace* ws, struct newm_block* block){
-    double scale = 1.;
-    for(size_t o=0; o<layout->n_outputs; o++){
-        const struct newm_output* output = &layout->outputs[o];
-        if(newm_layout_workspace_at(layout, output->x, output->y) != ws) continue;
-        scale = output->scale;
-        break;
-    }
-
+    double scale = newm_layout_scale(layout, ws);
     struct newm_color c = newm_color(NULL, block->color);
     if(conf.blocks_width > 0.){
         newm_widget_primitive(create_widget(layout, ws->handle, block, reduce_frame), "rounded_corners_border", 0, NULL, 11,
@@ -694,7 +715,10 @@ static void create_widgets(struct newm_layout* layout, const struct newm_workspa
         newm_widget_primitive(create_widget(layout, ws->handle, block, reduce_fill), "rounded_corners_rect", 0, NULL, 5,
                 (float[]){ c.r * tint, c.g * tint, c.b * tint, conf.blocks_fill, max(0., conf.blocks_radius - 1.) * scale });
     }
-    if(block->name && *block->name) render_label(create_widget(layout, ws->handle, block, reduce_label), scale);
+    if(block->name && *block->name){
+        struct newm_widget* label = create_widget(layout, ws->handle, block, reduce_label);
+        newm_widget_label(label, block->name, conf.blocks_font, conf.blocks_font_size, c, scale, &label->block.width, &label->block.height);
+    }
 }
 
 static void validate_widgets(struct newm_layout* layout){

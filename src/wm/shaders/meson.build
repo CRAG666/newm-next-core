@@ -20,16 +20,13 @@ quad_shader_files = [
   'quad/fragment.glsl',
   'quad/fragment_downsample.glsl',
   'quad/fragment_upsample.glsl',
+  'quad/vertex_icc.glsl',
+  'quad/fragment_icc.glsl',
 ]
 
-texture_shader_files = []
+texture_shader_files = ['texture/vertex.glsl', 'texture/common.glsl']
 foreach s : texture_shaders
-  texture_shader_files += [
-    './texture/' + s + '/vertex.glsl',
-    './texture/' + s + '/fragment_rgba.glsl',
-    './texture/' + s + '/fragment_rgbx.glsl',
-    './texture/' + s + '/fragment_ext.glsl',
-  ]
+  texture_shader_files += 'texture/' + s + '.glsl'
 endforeach
 
 primitive_shader_files = []
@@ -44,7 +41,7 @@ texture_shaders_c = custom_target(
     'texture_shaders.c',
     output : 'texture_shaders.c',
     input : ['generate_texture_shaders.py'] + texture_shader_files,
-    command : [prog_python, '@INPUT0@', '@OUTPUT@']
+    command : [prog_python, '@INPUT0@', '@OUTPUT@'] + texture_shaders
 )
 
 primitive_shaders_c = custom_target(

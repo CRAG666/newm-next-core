@@ -21,6 +21,8 @@ Windows are given by their id, or by what `views` and `find_focused_view` return
 | `go_to_next_block(delta)`                | Next block                                                                    |
 | `move_workspace(delta)`                  | Next workspace, i.e. output                                                   |
 | `focus_view(window)`                     |                                                                               |
+| `focus_mark(name)`                       | The window with this mark, see [below](#marks)                                |
+| `jump(which, everywhere)`                | Type the label of a window, see [below](#jump)                                |
 
 ## The focused window
 
@@ -33,6 +35,7 @@ Windows are given by their id, or by what `views` and `find_focused_view` return
 | `change_focused_view_workspace(delta)`   | To the next output                                                            |
 | `swallow_focused_view()`                 | Replace it by the terminal it has been started from                           |
 | `close_focused_view()`                   |                                                                               |
+| `pin_focused_view(side)`                 | `"left"` or `"right"`, see [below](#pinned-windows)                           |
 | `group_focused_view()`                   | Into a block of its own                                                       |
 | `dissolve_focused_block()`               |                                                                               |
 | `merge_focused_block(di, dj)`            | With the next one in this direction                                           |
@@ -47,6 +50,46 @@ Windows are given by their id, or by what `views` and `find_focused_view` return
 | `basic_move(di, dj)`                     | Move around without changing the focus                                        |
 | `enter_launcher_overlay()`               | Launcher                                                                      |
 | `start_panel(name, cmd)`                 | Start `"lock"`, `"launcher"`, `"bar"`, `"top_bar"` or `"bottom_bar"` whatever is configured, by default that of newm. See [components](./components.md) |
+
+## Marks
+
+A mark is a name for a window. There is only one window with it, marking another one moves it there.
+
+| Action                                   |                                                                               |
+|------------------------------------------|-------------------------------------------------------------------------------|
+| `mark(name, window)`                     | Without a window it is the focused one, here and below                        |
+| `toggle_mark(name, window)`              |                                                                               |
+| `unmark(name)`, `unmark(nil, window)`    | Remove a mark, or all those of a window                                       |
+| `focus_mark(name)`                       | Wherever it is, also in the scratchpad                                        |
+
+## Scratchpad
+
+Windows in the scratchpad are hidden until they are needed. They are shown above the others, on whatever screen you are, and go back with the same key. Focusing a hidden one in any other way shows it as well.
+
+| Action                                   |                                                                               |
+|------------------------------------------|-------------------------------------------------------------------------------|
+| `move_to_scratchpad(window)`             | Hide it. `scratchpad.w` and `scratchpad.h` are the size of those which have not been floating |
+| `toggle_scratchpad(window)`              | Without a window: hide the one which is shown and focused, or show the next one |
+
+`toggle_focused_view_floating` puts a window back onto the wall for good. With `scratchpad.minimize` it is also where windows minimizing themselves go.
+
+## Pinned windows
+
+`pin_focused_view("left")` keeps a window at the left edge of the screen while the others move past next to it, there is one for each output. `resize_focused_view` changes its width. The same action once more puts it back onto the wall, next to what is visible. It makes way for fullscreen windows, and in the overview.
+
+## Jump
+
+`jump()` shows a label on each window, typing it focuses the window. Clicking on the window works as well, any other key cancels.
+
+| `which`                                  |                                                                               |
+|------------------------------------------|-------------------------------------------------------------------------------|
+| nothing                                  | What is on the screens                                                        |
+| `"all"`                                  | Everything but hidden windows, in an overview                                 |
+| `"tiled"`, `"floating"`                  | Only those                                                                    |
+| `"scratchpad"`                           | The whole scratchpad, next to each other                                      |
+| list of windows                          | E.g. those of [`views`](#information) you are interested in                   |
+
+With `everywhere` set to false it is only the workspace with the cursor. The keys are `jump.keys`, see [configuration](./config.md).
 
 ## Events, time and programs
 
@@ -71,6 +114,7 @@ See [scripting](./scripting.md) for what to do with them. All but `exec` are pos
 | `set(options)`                           | Change options until the configuration is loaded again, e.g. `newm.set { view = { padding = 0 } }` |
 | `arrange(windows)`                       | Move and resize any number of windows at once, see [scripting](./scripting.md#layouts) |
 | `update_config()`                        | Load the configuration again                                                  |
+| `press_binding(keys)`                    | What this key binding does, e.g. `newmctl press_binding "L-y r"`. The keys are those of `newmctl binds` |
 | `emit(name, argument)`                   | Tell the desktop shell, returns whether there is one                          |
 | `open_virtual_output(name)`, `close_virtual_output(name)` |                                                              |
 | `terminate()`                            |                                                                               |
@@ -79,7 +123,7 @@ See [scripting](./scripting.md) for what to do with them. All but `exec` are pos
 
 | Action                                   |                                                                               |
 |------------------------------------------|-------------------------------------------------------------------------------|
-| `views(workspace)`                       | Windows, each with `id`, `title`, `app_id`, `pid`, `focused`, `tiled`, `workspace`, `block` (its number, the oldest one is 1), `i`, `j`, `w`, `h` (position and size in tiles, size in pixels if floating) |
+| `views(workspace)`                       | Windows, each with `id`, `title`, `app_id`, `pid`, `focused`, `tiled`, `workspace`, `block` (its number, the oldest one is 1), `block_name`, `i`, `j`, `w`, `h` (position and size in tiles, size in pixels if floating), `marks` (list of names), `scratchpad` (belongs to it), `hidden` (in there right now), `pinned` (`"left"`, `"right"` or nothing) |
 | `tiles(workspace)`, `floats(workspace)`, `panels(workspace)` |                                                           |
 | `find_focused_view()`                    |                                                                               |
 | `workspaces()`                           | Each with `id`, `outputs`, `windows`, `active`, `i`, `j`, `size` (the part which is visible), `overview`, `fullscreen` |

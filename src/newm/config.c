@@ -133,9 +133,11 @@ static void add_output(struct wm_config* config, const struct newm_value* value)
 #define NUMBER(key, fallback) newm_to_number(newm_get(value, key), fallback)
     struct wm_config_output output = { .scale = NUMBER("scale", 0.), .width = NUMBER("width", 0.), .height = NUMBER("height", 0.), .mHz = NUMBER("mHz", 0.),
         .pos_x = NUMBER("pos_x", WM_CONFIG_POS_MIN - 1.), .pos_y = NUMBER("pos_y", WM_CONFIG_POS_MIN - 1.), .transform = NUMBER("transform", 0.),
-        .disabled = !newm_to_bool(newm_get(value, "enabled"), true), .adaptive_sync = newm_to_bool(newm_get(value, "adaptive_sync"), false) };
+        .disabled = !newm_to_bool(newm_get(value, "enabled"), true), .adaptive_sync = newm_to_bool(newm_get(value, "adaptive_sync"), false),
+        .low_latency = newm_to_bool(newm_get(value, "low_latency"), false), .supersample = NUMBER("supersample", 1.) };
 #undef NUMBER
     snprintf(output.name, sizeof(output.name), "%s", newm_to_string(newm_get(value, "name"), ""));
+    snprintf(output.icc, sizeof(output.icc), "%s", newm_to_string(newm_get(value, "icc"), ""));
     const char* mode = newm_to_string(newm_get(value, "mode"), NULL);
     if(mode && !wm_config_parse_mode(mode, &output)) wlr_log(WLR_ERROR, "Config: Expected a mode like 1920x1080@60Hz instead of '%s'", mode);
     wm_config_add_output(config, &output);

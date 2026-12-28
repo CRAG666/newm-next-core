@@ -88,8 +88,10 @@ static void handle_session_lock(bool locked){
     newm_layout_session_lock(&layout, locked);
 }
 
-/* The words following the command are its argument */
+/* Commands and spawn have a single argument, which are all of the words */
 static bool handle_command(size_t argc, const char** argv, char** message){
+    if(newm_has_action(argv[0]) && strcmp(argv[0], "spawn")) return newm_layout_run_action(argv[0], argc - 1, argv + 1, message);
+
     size_t size = 1;
     for(size_t i=1; i<argc; i++) size += strlen(argv[i]) + 1;
     char* argument = calloc(size, 1), *end = argument;
@@ -110,6 +112,15 @@ static char* handle_query(const char* name){
     char* text = json ? strdup(json_object_to_json_string(json)) : NULL;
     json_object_put(json);
     return text;
+}
+
+static void handle_describe_view(struct wm_view* wm_view, struct json_object* description){
+    const struct newm_view* view = wm_view->data;
+    if(!view || newm_view_is_layer(view)) return;
+    struct newm_value* values = newm_view_describe(view);
+    static const char* const keys[] = { "marks", "hidden", "scratchpad", "pinned" };
+    for(size_t i=0; i<sizeof(keys) / sizeof(keys[0]); i++) json_object_object_add(description, keys[i], newm_to_json(newm_get(values, keys[i])));
+    newm_unref(values);
 }
 
 static void set_callbacks(void){
@@ -133,6 +144,7 @@ static void set_callbacks(void){
     wm->callback_update = handle_update;
     wm->callback_command = handle_command;
     wm->callback_query = handle_query;
+    wm->callback_describe_view = handle_describe_view;
 }
 
 static void clear_callbacks(void){

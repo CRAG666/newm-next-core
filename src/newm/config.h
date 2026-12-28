@@ -81,6 +81,13 @@
     STRING(blocks_label, "blocks.label", "center") \
     STRING(blocks_font, "blocks.font", "Inter") \
     NUMBER(blocks_font_size, "blocks.font_size", 17.) \
+    NUMBER(scratchpad_w, "scratchpad.w", .6) \
+    NUMBER(scratchpad_h, "scratchpad.h", .7) \
+    BOOL(scratchpad_minimize, "scratchpad.minimize", false) \
+    STRING(jump_keys, "jump.keys", "asdfghjkl") \
+    VALUE(jump_color, "jump.color") \
+    STRING(jump_font, "jump.font", "Inter") \
+    NUMBER(jump_font_size, "jump.font_size", 28.) \
     NUMBER(lp_freq, "gestures.lp_freq", 60.) \
     NUMBER(lp_inertia, "gestures.lp_inertia", .8) \
     BOOL(gestures_c, "gestures.c.enabled", true) \

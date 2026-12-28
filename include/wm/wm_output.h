@@ -6,6 +6,7 @@
 #include <wlr/types/wlr_damage_ring.h>
 
 #include "wm/wm_config.h"
+#include "wm/wm_late.h"
 
 struct wm_layout;
 struct wm_renderer_buffers;
@@ -49,8 +50,31 @@ struct wm_output {
     bool expecting_frame;
     struct timespec last_frame;
 
-#if WM_CUSTOM_RENDERER
+    double supersample; // See wm_config_output
+
+    /* The buffer of a client is displayed as it is, there is nothing to be drawn. Surfaces are only for comparison, might not exist anymore */
+    struct {
+        bool active;
+        const struct wlr_surface* surface;
+        uint32_t seq;
+        const struct wlr_surface* refused; // The display is not able to
+        struct timespec refused_at;
+    } scanout;
+
+    char icc[WM_OUTPUT_STRLEN]; // The profile which is loaded
+
+    /* See wm_config_output::low_latency */
+    struct wm_late late;
+    bool low_latency;
+    struct wl_event_source* late_timer;
+    bool late_waiting; // To draw the next frame
+    int late_fence; // Signalled once the last one is drawn, -1 if there is none
+    double late_begun; // When drawing it began, in ms
+    bool tearing; // The last one did not wait to be displayed
+
+#ifdef WM_CUSTOM_RENDERER
     struct wm_renderer_buffers* renderer_buffers;
+    unsigned int lut; // Texture, see wm_renderer_load_icc
 #endif
 };
 
@@ -63,6 +87,15 @@ void wm_output_reconfigure(struct wm_output* output);
 /* Rates are displayed rounded, and nobody knows them by heart: The closest, or the highest one if there is none given */
 struct wlr_output_mode* wm_output_find_mode(struct wlr_output* output, const struct wm_config_output* config);
 
+/* By the size of its pixels, physical one in mm. Logical sizes are whole numbers if possible */
+double wm_output_automatic_scale(int width, int height, int physical_width, int physical_height);
+
+/* What clients are supposed to draw for */
+double wm_output_client_scale(const struct wm_output* output);
+
+/* Tells the views which can be seen on it, not those which are covered */
+void wm_output_find_in_sight(struct wm_output* output);
+
 /* What would be displayed now, as large as the output */
 bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer);
 
@@ -70,7 +103,8 @@ bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer);
 void wm_output_set_power(struct wm_output* output, bool on);
 
 /* Add damage and schedule a frame - region is in (transformed) output coordinates */
-void wm_output_damage(struct wm_output* output, const pixman_region32_t* region);
+/* False if it is out of sight */
+bool wm_output_damage(struct wm_output* output, const pixman_region32_t* region);
 void wm_output_damage_whole(struct wm_output* output);
 
 

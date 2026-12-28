@@ -20,6 +20,7 @@
 #include "wm/wm_output.h"
 #include "wm/wm_renderer.h"
 #include "wm/wm_server.h"
+#include "wm/wm_session_lock.h"
 #include "wm/wm_layout.h"
 #include "wm/wm_config.h"
 #include "wm/wm.h"
@@ -158,6 +159,8 @@ void wm_view_base_init(struct wm_view* view, struct wm_server* server){
     wl_array_init(&view->surfaces_next);
     view->foreign_toplevel = NULL;
     view->snapshot.texture = NULL;
+    view->suspended = false;
+    view->awake_until_msec = 0.;
 }
 
 static void wm_view_base_destroy(struct wm_content* super){
@@ -208,64 +211,107 @@ struct render_data {
 };
 
 
+/* Where it is in pixels of the output, false if this is somewhere else */
+static bool place_surface(const struct render_data* rdata, const struct wlr_surface* surface, int sx, int sy, bool constrained, struct wlr_box* box, struct wlr_box* mask){
+    const struct wm_output* output = rdata->output;
+    double scale = output->wlr_output->scale;
+    *box = (struct wlr_box){
+        .x = round((rdata->x + sx * rdata->x_scale) * scale),
+        .y = round((rdata->y + sy * rdata->y_scale) * scale),
+        .width = round(surface->current.width * rdata->x_scale * scale),
+        .height = round(surface->current.height * rdata->y_scale * scale)
+    };
+    *mask = *box;
+    if(constrained) *mask = (struct wlr_box){
+        .x = round(rdata->mask_x * scale),
+        .y = round(rdata->mask_y * scale),
+        .width = round(rdata->mask_w * scale),
+        .height = round(rdata->mask_h * scale)
+    };
+
+    struct wlr_box screen = { 0 }, visible;
+    wlr_output_transformed_resolution(output->wlr_output, &screen.width, &screen.height);
+    return wlr_box_intersection(&visible, box, &screen) && wlr_box_intersection(&visible, &visible, mask);
+}
+
 static void render_surface(struct wlr_surface *surface, int sx, int sy,
         bool constrained, void *data) {
     struct render_data *rdata = data;
     struct wm_output *output = rdata->output;
 
     struct wlr_texture *texture = wlr_surface_get_texture(surface);
-    if (!texture) {
-        return;
-    }
-
-    struct wlr_box box = {
-        .x = round((rdata->x + sx * rdata->x_scale) * output->wlr_output->scale),
-        .y = round((rdata->y + sy * rdata->y_scale) * output->wlr_output->scale),
-        .width = round(surface->current.width * rdata->x_scale *
-                output->wlr_output->scale),
-        .height = round(surface->current.height * rdata->y_scale *
-                output->wlr_output->scale)};
-    struct wlr_box mask = {
-        .x = round(rdata->mask_x * output->wlr_output->scale),
-        .y = round(rdata->mask_y * output->wlr_output->scale),
-        .width = round(rdata->mask_w * output->wlr_output->scale),
-        .height = round(rdata->mask_h * output->wlr_output->scale)};
-
-    double corner_radius = rdata->corner_radius * output->wlr_output->scale;
-    if(!constrained){
-        mask.x = box.x;
-        mask.y = box.y;
-        mask.width = box.width;
-        mask.height = box.height;
-        corner_radius = 0;
-    }
-
-    if((box.x + box.width < 0) ||
-       (box.x > output->wlr_output->width) ||
-       (box.y + box.height < 0) ||
-       (box.y > output->wlr_output->height) ||
-       (mask.x + mask.width < 0) ||
-       (mask.x > output->wlr_output->width) ||
-       (mask.y + mask.height < 0) ||
-       (mask.y > output->wlr_output->height) ||
-       abs(box.width) < 0.1 ||
-       abs(box.height) < 0.1
-    ){
-        /* Surface is not visible */
-        return;
-    }
+    struct wlr_box box, mask;
+    if(!texture || !place_surface(rdata, surface, sx, sy, constrained, &box, &mask)) return;
 
     const struct wlr_alpha_modifier_surface_v1_state* alpha = wlr_alpha_modifier_v1_get_surface_state(surface);
     wm_renderer_render_texture_at(output->wm_server->wm_renderer, rdata->damage, surface, texture, &box,
                                   rdata->opacity * (alpha ? alpha->multiplier : 1.),
                                   &mask,
-                                  corner_radius, rdata->lock_perc);
+                                  constrained ? rdata->corner_radius * output->wlr_output->scale : 0., rdata->lock_perc);
 
     /* Notify client */
     wlr_presentation_surface_textured_on_output(surface, output->wlr_output);
     wlr_surface_send_frame_done(surface, &rdata->when);
 }
 
+/* A pixel of the client is a pixel of the output */
+static bool is_exact(struct wlr_surface* surface, const struct wlr_box* box){
+    struct wlr_fbox source;
+    wlr_surface_get_buffer_source_box(surface, &source);
+    bool rotated = surface->current.transform & WL_OUTPUT_TRANSFORM_90;
+    return (rotated ? source.height : source.width) == box->width && (rotated ? source.width : source.height) == box->height;
+}
+
+/* Everything it covers completely, damage is the region to add it to */
+static void add_opaque(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
+    const struct render_data* rdata = data;
+    const struct wlr_alpha_modifier_surface_v1_state* alpha = wlr_alpha_modifier_v1_get_surface_state(surface);
+    struct wlr_box box, mask;
+    if(!wlr_surface_get_texture(surface) || (alpha && alpha->multiplier < 1.) || pixman_region32_empty(&surface->opaque_region) ||
+            !place_surface(rdata, surface, sx, sy, constrained, &box, &mask)) return;
+
+    /* Scaled, the filter mixes in what is next to it */
+    double x_scale = box.width / (double)surface->current.width, y_scale = box.height / (double)surface->current.height;
+    bool exact = is_exact(surface, &box);
+    int soft_x = exact ? 0 : ceil(fmax(1., x_scale)), soft_y = exact ? 0 : ceil(fmax(1., y_scale));
+
+    pixman_region32_t region;
+    pixman_region32_init(&region);
+    int n;
+    const pixman_box32_t* rects = pixman_region32_rectangles(&surface->opaque_region, &n);
+    for(int i=0; i<n; i++){
+        int x0 = ceil(rects[i].x1 * x_scale) + soft_x, y0 = ceil(rects[i].y1 * y_scale) + soft_y;
+        int x1 = floor(rects[i].x2 * x_scale) - soft_x, y1 = floor(rects[i].y2 * y_scale) - soft_y;
+        if(x0 < x1 && y0 < y1) pixman_region32_union_rect(&region, &region, box.x + x0, box.y + y0, x1 - x0, y1 - y0);
+    }
+    pixman_region32_intersect_rect(&region, &region, mask.x, mask.y, mask.width, mask.height);
+
+    int radius = constrained ? ceil(rdata->corner_radius * rdata->output->wlr_output->scale) : 0;
+    if(radius > 0){
+        wm_subtract_corners(&region, &mask, radius);
+    }
+    pixman_region32_union(rdata->damage, rdata->damage, &region);
+    pixman_region32_fini(&region);
+}
+
+struct covering {
+    const struct render_data* rdata;
+    bool visible;
+    struct wlr_surface* surface; // The topmost one which is visible, if it covers the output
+};
+
+static void find_covering(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
+    struct covering* covering = data;
+    struct wlr_box box, mask, screen = { 0 };
+    if(!wlr_surface_get_texture(surface) || !place_surface(covering->rdata, surface, sx, sy, constrained, &box, &mask)) return;
+    wlr_output_transformed_resolution(covering->rdata->output->wlr_output, &screen.width, &screen.height);
+    const struct wlr_alpha_modifier_surface_v1_state* alpha = wlr_alpha_modifier_v1_get_surface_state(surface);
+    pixman_box32_t whole = { 0, 0, surface->current.width, surface->current.height };
+    bool covers = wlr_box_equal(&box, &screen) && is_exact(surface, &box) && wlr_box_contains_box(&mask, &screen) && (!alpha || alpha->multiplier >= 1.) &&
+        pixman_region32_contains_rectangle(&surface->opaque_region, &whole) == PIXMAN_REGION_IN;
+    covering->surface = covers ? surface : NULL;
+    covering->visible = true;
+}
 
 static void render_snapshot(struct wm_view* view, struct render_data* rdata, double display_width, double display_height, double opacity){
     double scale = rdata->output->wlr_output->scale;
@@ -289,13 +335,7 @@ static void render_snapshot(struct wm_view* view, struct render_data* rdata, dou
                                   rdata->opacity * opacity, &mask, rdata->corner_radius * scale, rdata->lock_perc);
 }
 
-static void wm_view_render(struct wm_content* super, struct wm_output* output, pixman_region32_t* output_damage, struct timespec now){
-    struct wm_view* view = wm_cast(wm_view, super);
-
-    if (!view->mapped) {
-        return;
-    }
-
+static struct render_data init_render_data(struct wm_view* view, struct wm_output* output, pixman_region32_t* region){
     int width, height;
     wm_view_get_size(view, &width, &height);
 
@@ -304,43 +344,120 @@ static void wm_view_render(struct wm_content* super, struct wm_output* output, p
             &display_height);
     double mask_x, mask_y, mask_w, mask_h;
     wm_content_get_mask(&view->super, &mask_x, &mask_y, &mask_w, &mask_h);
-    double corner_radius = wm_content_get_corner_radius(&view->super);
-
-    bool scaled_up = width <= 1 && (width < 1 || display_width > width);
-    double x_scale = scaled_up ? 0 : display_width / width;
-    double y_scale = scaled_up ? 0 : display_height / height;
 
     // Firefox starts off as a 1x1 view which causes subsurfaces to be scaled up,
     // that's why we require at least size 2x2 for the root surface
-    struct render_data rdata = {
+    bool scaled_up = width <= 1 && (width < 1 || display_width > width);
+    return (struct render_data){
         .output = output,
-        .when = now,
-        .damage = output_damage,
+        .damage = region,
         .x = display_x - output->layout_x,
         .y = display_y - output->layout_y,
         .opacity = wm_content_get_opacity(&view->super),
-        .x_scale = x_scale,
-        .y_scale = y_scale,
-        .corner_radius = corner_radius,
+        .x_scale = scaled_up ? 0 : display_width / width,
+        .y_scale = scaled_up ? 0 : display_height / height,
+        .corner_radius = wm_content_get_corner_radius(&view->super),
         .lock_perc = view->super.lock_enabled ? 0.0 : view->super.wm_server->lock_perc,
         .mask_x = display_x - output->layout_x + mask_x,
         .mask_y = display_y - output->layout_y + mask_y,
         .mask_w = mask_w,
         .mask_h = mask_h
     };
+}
 
+/*
+ * Clients which are out of sight stop to draw, and to use the battery
+ */
+#define AWAKE_MSEC 10000.
 
+static void set_suspended(struct wm_view* view, bool suspended){
+    if(view->suspended == suspended || !view->vtable->set_suspended) return;
+    view->suspended = suspended;
+    (*view->vtable->set_suspended)(view, suspended);
+}
+
+void wm_view_wake(struct wm_view* view){
+    view->awake_until_msec = now_msec() + AWAKE_MSEC;
+    set_suspended(view, false);
+    wm_server_note_drawn(view->super.wm_server);
+}
+
+bool wm_view_suspend_hidden(struct wm_server* server){
+    bool pending = false;
+    struct wm_content* content;
+    wl_list_for_each(content, &server->wm_contents, link) if(wm_content_is_view(content)) wm_cast(wm_view, content)->in_sight = false;
+    struct wm_output* output;
+    wl_list_for_each(output, &server->wm_layout->wm_outputs, link) wm_output_find_in_sight(output);
+    wl_list_for_each(content, &server->wm_contents, link){
+        if(!wm_content_is_view(content)) continue;
+        struct wm_view* view = wm_cast(wm_view, content);
+        if(!view->mapped || view->suspended || wm_foreign_toplevel_is_captured(view) || view->in_sight) continue;
+        if(now_msec() < view->awake_until_msec) pending = true;
+        else set_suspended(view, true);
+    }
+    return pending;
+}
+
+static void wm_view_render(struct wm_content* super, struct wm_output* output, pixman_region32_t* output_damage, struct timespec now){
+    struct wm_view* view = wm_cast(wm_view, super);
+
+    if (!view->mapped) {
+        return;
+    }
+
+    if(view->suspended) set_suspended(view, false);
+
+    struct render_data rdata = init_render_data(view, output, output_damage);
+    rdata.when = now;
     wm_view_for_each_surface(view, render_surface, &rdata);
 
     double snapshot_opacity = get_snapshot_opacity(view);
     if(snapshot_opacity > 0.){
-        render_snapshot(view, &rdata, display_width, display_height, snapshot_opacity);
+        double x, y, width, height;
+        wm_content_get_box(super, &x, &y, &width, &height);
+        render_snapshot(view, &rdata, width, height, snapshot_opacity);
         wm_layout_damage_from(view->super.wm_server->wm_layout, &view->super, NULL);
     }else{
         clear_snapshot(view);
     }
 }
 
+static void wm_view_add_opaque(struct wm_content* super, struct wm_output* output, pixman_region32_t* region){
+    struct wm_view* view = wm_cast(wm_view, super);
+    struct render_data rdata = init_render_data(view, output, region);
+    if(view->mapped && rdata.opacity >= 1. && rdata.lock_perc <= 0.) wm_view_for_each_surface(view, add_opaque, &rdata);
+}
+
+bool wm_view_is_visible(struct wm_view* view, struct wm_output* output, struct wlr_surface** covering){
+    struct render_data rdata = init_render_data(view, output, NULL);
+    struct covering found = { .rdata = &rdata };
+    if(view->mapped) wm_view_for_each_surface(view, find_covering, &found);
+    bool plain = rdata.opacity >= 1. && rdata.lock_perc <= 0. && rdata.corner_radius <= 0. && get_snapshot_opacity(view) <= 0.;
+    *covering = plain ? found.surface : NULL;
+    return found.visible;
+}
+
+struct cover_data {
+    const struct render_data* rdata;
+    pixman_region32_t* seen;
+    bool visible;
+};
+
+static void find_uncovered(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
+    struct cover_data* cover = data;
+    struct wlr_box box, mask;
+    if(cover->visible || !wlr_surface_get_texture(surface) || !place_surface(cover->rdata, surface, sx, sy, constrained, &box, &mask)) return;
+    wlr_box_intersection(&box, &box, &mask);
+    pixman_box32_t extents = { box.x, box.y, box.x + box.width, box.y + box.height };
+    cover->visible = pixman_region32_contains_rectangle(cover->seen, &extents) != PIXMAN_REGION_OUT;
+}
+
+bool wm_view_is_uncovered(struct wm_view* view, struct wm_output* output, pixman_region32_t* seen){
+    struct render_data rdata = init_render_data(view, output, NULL);
+    struct cover_data cover = { .rdata = &rdata, .seen = seen };
+    if(view->mapped) wm_view_for_each_surface(view, find_uncovered, &cover);
+    return cover.visible;
+}
 
 struct damage_data {
     struct wm_content *owner;
@@ -431,12 +548,22 @@ static void damage_box(struct damage_data* ddata, struct wm_view_surface* surfac
     pixman_region32_fini(&region);
 }
 
+#define CHANGES_CONTENTS (WLR_SURFACE_STATE_BUFFER | WLR_SURFACE_STATE_SURFACE_DAMAGE | WLR_SURFACE_STATE_BUFFER_DAMAGE | WLR_SURFACE_STATE_OPAQUE_REGION | \
+        WLR_SURFACE_STATE_TRANSFORM | WLR_SURFACE_STATE_SCALE | WLR_SURFACE_STATE_VIEWPORT | WLR_SURFACE_STATE_OFFSET)
+
 static void damage_surface(struct wlr_surface *surface, int sx, int sy,
         bool constrained, void *data) {
     struct damage_data *ddata = data;
     struct wm_output *output = ddata->output;
 
     if(ddata->origin && ddata->origin != surface) return;
+
+    /* Nothing new, it only wants to know when to draw the next one */
+    if(ddata->origin && !(surface->current.committed & CHANGES_CONTENTS)){
+        struct wlr_surface* covering;
+        if(!wl_list_empty(&surface->current.frame_callback_list) && wm_view_is_visible(wm_cast(wm_view, ddata->owner), output, &covering)) wlr_output_schedule_frame(output->wlr_output);
+        return;
+    }
 
     double x = (ddata->x + sx * ddata->x_scale) * output->wlr_output->scale;
     double y = (ddata->y + sy * ddata->y_scale) * output->wlr_output->scale;
@@ -488,6 +615,9 @@ static void damage_surface(struct wlr_surface *surface, int sx, int sy,
                             ddata->y_scale * output->wlr_output->scale);
 
         pixman_region32_translate(&region, box.x, box.y);
+        /* It is drawn at round(x), and filters mix in what is next to it */
+        if(x != box.x || y != box.y || width != box.width || height != box.height ||
+                ddata->x_scale != 1. || ddata->y_scale != 1.) wlr_region_expand(&region, &region, 1);
 
         if(ws_w > 0.){
             pixman_region32_intersect_rect(&region, &region,
@@ -578,6 +708,7 @@ static void wm_view_printf(FILE* file, struct wm_content* super){
 struct wm_content_vtable wm_view_vtable = {
     .destroy = &wm_view_base_destroy,
     .render = &wm_view_render,
+    .add_opaque = &wm_view_add_opaque,
     .damage_output = &wm_view_damage_output,
     .printf = &wm_view_printf
 };

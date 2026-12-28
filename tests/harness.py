@@ -23,7 +23,11 @@ class Test(unittest.TestCase):
         self.log = open(os.path.join(self.runtime.name, "log"), "w+")
         self.addCleanup(self.log.close)
         self.children: list[subprocess.Popen[bytes]] = []
-        self.host = subprocess.Popen([HOST, *self.arguments], env=self.env, stderr=self.log)
+        self.start()
+
+    def start(self, **env: str) -> None:
+        self.env.pop("WAYLAND_DISPLAY", None)
+        self.host = subprocess.Popen([HOST, *self.arguments], env=self.env | env, stderr=self.log)
         self.addCleanup(self.stop)
         self.wait_for(lambda: self.ctl("version", check=False).returncode == 0)
         self.env["WAYLAND_DISPLAY"] = self.query("version")["wayland_display"]
@@ -91,3 +95,11 @@ class Test(unittest.TestCase):
         res = subprocess.run([CLIENT, *args], env=self.env, capture_output=True, text=True, timeout=TIMEOUT)
         self.assertEqual(res.returncode, 0, res.stderr)
         return res.stdout.strip()
+
+    def mcp(self, *requests: tuple[str, dict]) -> list[dict]:
+        lines = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(requests))
+        res = subprocess.run([CTL, "mcp"], env=self.env, input=lines, capture_output=True, text=True, timeout=2 * TIMEOUT)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        replies = [json.loads(line) for line in res.stdout.splitlines()]
+        self.assertEqual([r["id"] for r in replies], list(range(len(requests))))
+        return replies

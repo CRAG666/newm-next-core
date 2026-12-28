@@ -171,6 +171,18 @@ void newm_keys_modifiers(struct newm_keys* keys, uint32_t modifiers, uint32_t la
     process(keys, &(struct event){ .modifiers = modifiers, .last = last }, locked);
 }
 
+bool newm_keys_run(struct newm_keys* keys, const char* text){
+    for(size_t i=0; i<keys->n; i++){
+        if(strcmp(keys->bindings[i].keys, text)) continue;
+        /* Possibly replaces the bindings */
+        struct newm_value* action = newm_ref(keys->bindings[i].action);
+        newm_unref(newm_call(action, 0, NULL));
+        newm_unref(action);
+        return true;
+    }
+    return false;
+}
+
 struct json_object* newm_keys_describe(const struct newm_keys* keys){
     struct json_object* list = json_object_new_array();
     for(size_t i=0; i<keys->n; i++){
