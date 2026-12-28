@@ -114,12 +114,26 @@ static void popup_unconstrain(struct wm_popup_layer* popup){
     wlr_xdg_popup_unconstrain_from_box(popup->wlr_xdg_popup, &box);
 }
 
+static void popup_handle_reposition(struct wl_listener* listener, void* data){
+    struct wm_popup_layer* popup = wl_container_of(listener, popup, reposition);
+    popup_unconstrain(popup);
+}
+
 static void popup_handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_popup_layer* popup = wl_container_of(listener, popup, surface_commit);
 
     if(popup->wlr_xdg_popup->base->initial_commit){
+        struct wm_content* content = &popup->root->super.super;
+        wm_layout_announce_scale(content->wm_server->wm_layout, content, popup->wlr_xdg_popup->base->surface);
         /* Also sends the initial configure */
         popup_unconstrain(popup);
+    }
+
+    /* What it covered so far has to be drawn again */
+    struct wlr_box* geometry = &popup->wlr_xdg_popup->current.geometry;
+    if(!wlr_box_equal(geometry, &popup->geometry)){
+        popup->geometry = *geometry;
+        wm_layout_damage_whole(popup->root->super.super.wm_server->wm_layout);
     }
 
     wm_layout_damage_from(
@@ -179,6 +193,9 @@ static void handle_new_subsurface(struct wl_listener* listener, void* data){
 static void handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_view_layer* view = wl_container_of(listener, view, surface_commit);
 
+    if(view->wlr_layer_surface->initial_commit){
+        wm_layout_announce_scale(view->super.super.wm_server->wm_layout, &view->super.super, view->wlr_layer_surface->surface);
+    }
     if(view->wlr_layer_surface->initial_commit && !view->configured && view->configure_width > 0 && view->configure_height > 0){
         /* Client is about to map again - it is waiting for this */
         wm_view_layer_request_size(&view->super, view->configure_width, view->configure_height);
@@ -293,6 +310,9 @@ void wm_popup_layer_init(struct wm_popup_layer* popup, struct wm_view_layer* roo
     popup->surface_commit.notify = &popup_handle_surface_commit;
     wl_signal_add(&wlr_xdg_popup->base->surface->events.commit, &popup->surface_commit);
 
+    popup->reposition.notify = &popup_handle_reposition;
+    wl_signal_add(&wlr_xdg_popup->events.reposition, &popup->reposition);
+
     struct wlr_subsurface* ss;
     wl_list_for_each(ss, &wlr_xdg_popup->base->surface->current.subsurfaces_below, current.link){
         wlr_log(WLR_DEBUG, "Popup: Adding \"old\" subsurface (below)");
@@ -315,6 +335,7 @@ void wm_popup_layer_destroy(struct wm_popup_layer* popup){
     wl_list_remove(&popup->new_popup.link);
     wl_list_remove(&popup->new_subsurface.link);
     wl_list_remove(&popup->surface_commit.link);
+    wl_list_remove(&popup->reposition.link);
 }
 
 /*

@@ -10,7 +10,7 @@ Nothing around the windows is tied to a certain program. For each part there are
 | Volume and brightness | none                                      | any function, see [actions](./actions.md)            | leave it out                      |
 | Idle                  | Dim, lock, suspend                        | `swayidle` or the like                               | `energy.idle_times = []`          |
 | Suspend               | `systemctl suspend`                       | `energy.suspend_command`                             | `energy.suspend_command = False`  |
-| Wallpaper             | The one coming with newm                  | `background.path`, or `swaybg` and the like          | `background.path = False`         |
+| Wallpaper             | The one coming with newm                  | `background.path`, or `awww`, `swaybg` and the like  | `background.path = False`         |
 
 In Lua it is `false` and `{}`. A change takes effect with `newmctl update-config`, which also replaces the program.
 
@@ -37,6 +37,20 @@ The one of newm is still there if it is not configured. Started by hand it is us
 newmctl start-panel lock && newmctl lock
 newmctl start-panel bar waybar     # also: launcher, top_bar, bottom_bar
 ```
+
+## Wallpaper
+
+`awww`, `swaybg` and everything else drawing on the background layer works. Turn off the one of newm, it would be painted below for nothing:
+
+```lua
+background = { path = false }
+on_startup = function()
+    newm.spawn("awww-daemon")
+    newm.spawn("sleep .5; awww img ~/Pictures/wallpaper.jpg")
+end
+```
+
+`background.depth` and `background.anim` are about the one of newm, others stay where they are.
 
 ## Quickshell
 
@@ -95,7 +109,7 @@ A bar started by `panels.bar.cmd` instead is hidden in fullscreen, see `panels.b
 
 ## Programs made for sway
 
-newm understands the protocol of sway and i3 and exports `SWAYSOCK` and `I3SOCK`, so `swaymsg`, `Quickshell.I3`, waybar and scripts work as
+newm understands the protocol of sway and i3 and exports `SWAYSOCK`, `I3SOCK` and `SCROLLSOCK`, so `swaymsg`, `scrollmsg`, `Quickshell.I3`, waybar and scripts work as
 far as there is something similar in newm:
 
 - All queries (`get_tree`, `get_workspaces`, `get_outputs`, `get_inputs`, `get_seats`, ..) and the events `workspace`, `output`, `window`, `input`, `shutdown`

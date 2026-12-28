@@ -5,6 +5,8 @@
 #include <assert.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
+#include <wlr/types/wlr_cursor_shape_v1.h>
+#include <string.h>
 #include "wm/wm_cursor.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_layout.h"
@@ -326,6 +328,41 @@ void wm_cursor_init(struct wm_cursor* cursor, struct wm_seat* seat, struct wm_la
     cursor->cursor_visible = 0;
 }
 
+struct xcursor_images {
+    int n_images;
+    struct xcursor_image** images;
+    char* name;
+};
+typedef void (*take_cursor_t)(struct xcursor_images* images, void* theme);
+void xcursor_images_destroy(struct xcursor_images* images);
+void __real_xcursor_load_theme(const char* name, int size, take_cursor_t take, void* theme);
+
+#define LAST_SHAPE WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ZOOM_OUT
+
+struct cursor_filter {
+    take_cursor_t take;
+    void* theme;
+    uint64_t found; // Bit of each shape
+};
+
+static void take_shape(struct xcursor_images* images, void* data){
+    struct cursor_filter* filter = data;
+    for(int shape=1; shape<=LAST_SHAPE; shape++){
+        if(strcmp(images->name, wlr_cursor_shape_v1_name(shape))) continue;
+        filter->found |= UINT64_C(1) << shape;
+        filter->take(images, filter->theme);
+        return;
+    }
+    xcursor_images_destroy(images);
+}
+
+/* Half of a theme are the same cursors by their old names, which wlroots would keep once more. They only matter if there are no others */
+void __wrap_xcursor_load_theme(const char* name, int size, take_cursor_t take, void* theme){
+    struct cursor_filter filter = { .take = take, .theme = theme };
+    __real_xcursor_load_theme(name, size, take_shape, &filter);
+    if(filter.found != (UINT64_C(2) << LAST_SHAPE) - 2) __real_xcursor_load_theme(name, size, take, theme);
+}
+
 void wm_cursor_ensure_loaded_for_scale(struct wm_cursor* cursor, double scale){
     wlr_xcursor_manager_load(cursor->wlr_xcursor_manager, scale);
 }
@@ -449,7 +486,6 @@ void wm_cursor_reconfigure(struct wm_cursor* cursor){
     cursor->wlr_xcursor_manager = wlr_xcursor_manager_create(
             cursor->wm_seat->wm_server->wm_config->xcursor_theme,
             cursor->wm_seat->wm_server->wm_config->xcursor_size);
-    wlr_xcursor_manager_load(cursor->wlr_xcursor_manager, 1.);
 
     if(previous){
         /* wlr_cursor references the manager - switch to the new one before destroying */

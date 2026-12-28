@@ -14,11 +14,26 @@
 
 struct wm_content_vtable wm_widget_vtable;
 
+struct wm_image* wm_image_create(struct wm_server* server, uint32_t format, uint32_t stride, uint32_t width, uint32_t height, const void* data){
+    struct wlr_texture* texture = wlr_texture_from_pixels(server->wm_renderer->wlr_renderer, format, stride, width, height, data);
+    if(!texture) return NULL;
+    struct wm_image* image = malloc(sizeof(struct wm_image));
+    if(!image) abort();
+    *image = (struct wm_image){ .wlr_texture = texture, .n_users = 1 };
+    return image;
+}
+
+void wm_image_release(struct wm_image* image){
+    if(!image || --image->n_users) return;
+    wlr_texture_destroy(image->wlr_texture);
+    free(image);
+}
+
 void wm_widget_init(struct wm_widget* widget, struct wm_server* server){
     wm_content_init(&widget->super, server);
     widget->super.vtable = &wm_widget_vtable;
 
-    widget->wlr_texture = NULL;
+    widget->image = NULL;
 
     widget->primitive.name = NULL;
     widget->primitive.params_int = NULL;
@@ -27,7 +42,7 @@ void wm_widget_init(struct wm_widget* widget, struct wm_server* server){
 
 static void wm_widget_destroy(struct wm_content* super){
     struct wm_widget* widget = wm_cast(wm_widget, super);
-    wlr_texture_destroy(widget->wlr_texture);
+    wm_image_release(widget->image);
 
     free(widget->primitive.name);
     free(widget->primitive.params_int);
@@ -37,9 +52,15 @@ static void wm_widget_destroy(struct wm_content* super){
 }
 
 void wm_widget_set_pixels(struct wm_widget* widget, uint32_t format, uint32_t stride, uint32_t width, uint32_t height, const void* data){
-    wlr_texture_destroy(widget->wlr_texture);
-    widget->wlr_texture = wlr_texture_from_pixels(widget->super.wm_server->wm_renderer->wlr_renderer,
-            format, stride, width, height, data);
+    struct wm_image* image = wm_image_create(widget->super.wm_server, format, stride, width, height, data);
+    wm_widget_set_image(widget, image);
+    wm_image_release(image);
+}
+
+void wm_widget_set_image(struct wm_widget* widget, struct wm_image* image){
+    if(image) image->n_users++;
+    wm_image_release(widget->image);
+    widget->image = image;
     wm_widget_set_primitive(widget, NULL, 0, NULL, 0, NULL);
 
     wm_layout_damage_from(widget->super.wm_server->wm_layout, &widget->super, NULL);
@@ -125,9 +146,9 @@ void wm_widget_set_primitive(struct wm_widget* widget, char* name, int n_params_
     widget->primitive.n_params_int = n_params_int;
     widget->primitive.n_params_float = n_params_float;
 
-    if(name && widget->wlr_texture){
-        wlr_texture_destroy(widget->wlr_texture);
-        widget->wlr_texture = NULL;
+    if(name){
+        wm_image_release(widget->image);
+        widget->image = NULL;
     }
 
     if(recolored){
@@ -150,7 +171,7 @@ static void wm_widget_render(struct wm_content* super, struct wm_output* output,
         .width = round(display_w * output->wlr_output->scale),
         .height = round(display_h * output->wlr_output->scale)};
 
-    if (widget->wlr_texture){
+    if (widget->image){
 
         double mask_x, mask_y, mask_w, mask_h;
         wm_content_get_mask(&widget->super, &mask_x, &mask_y, &mask_w, &mask_h);
@@ -166,7 +187,7 @@ static void wm_widget_render(struct wm_content* super, struct wm_output* output,
 
         wm_renderer_render_texture_at(
                 output->wm_server->wm_renderer, output_damage,
-                NULL, widget->wlr_texture, &box,
+                NULL, widget->image->wlr_texture, &box,
                 wm_content_get_opacity(super), &mask, corner_radius,
                 super->lock_enabled ? 0.0 : super->wm_server->lock_perc);
     }else if(widget->primitive.name){

@@ -77,11 +77,9 @@ struct wm_renderer_buffers {
     struct wm_renderer* parent;
 
     GLuint frame_buffer;
-    GLuint frame_buffer_rbo;
     GLuint frame_buffer_tex;
 
     GLuint downsample_buffers[WM_RENDERER_DOWNSAMPLE_BUFFERS];
-    GLuint downsample_buffers_rbo[WM_RENDERER_DOWNSAMPLE_BUFFERS];
     GLuint downsample_buffers_tex[WM_RENDERER_DOWNSAMPLE_BUFFERS];
 
     int downsample_buffers_width[WM_RENDERER_DOWNSAMPLE_BUFFERS];
@@ -166,6 +164,8 @@ struct wm_renderer {
 
 void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server);
 void wm_renderer_destroy(struct wm_renderer *renderer);
+/* Longest side */
+int wm_renderer_max_texture_size(struct wm_renderer* renderer);
 int wm_renderer_init_output(struct wm_renderer* renderer, struct wm_output* output);
 
 #ifdef WM_CUSTOM_RENDERER

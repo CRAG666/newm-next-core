@@ -45,6 +45,9 @@ struct wm_popup_xdg {
     struct wl_listener new_popup;
     struct wl_listener new_subsurface;
     struct wl_listener surface_commit;
+    struct wl_listener reposition;
+
+    struct wlr_box geometry;
 };
 
 void wm_popup_xdg_init(struct wm_popup_xdg* popup, struct wm_view_xdg* toplevel, struct wlr_xdg_popup* wlr_xdg_popup);

@@ -99,7 +99,21 @@ void wm_layout_init(struct wm_layout* layout, struct wm_server* server){
     wl_signal_add(&layout->wlr_output_layout->events.change, &layout->change);
 }
 
+void wm_layout_free_output(struct wm_layout* layout, struct wm_output* output){
+    struct wm_content* content;
+    wl_list_for_each(content, &layout->wm_server->wm_contents, link) if(content->fixed_output == output) content->fixed_output = NULL;
+    free(output->paused_name);
+    free(output);
+}
+
+static void free_paused(struct wm_layout* layout){
+    struct wm_output* output, *tmp;
+    wl_list_for_each_safe(output, tmp, &layout->wm_outputs_paused, link) wm_layout_free_output(layout, output);
+    wl_list_init(&layout->wm_outputs_paused);
+}
+
 void wm_layout_destroy(struct wm_layout* layout) {
+    free_paused(layout);
     if(layout->update_disabled) wl_event_source_remove(layout->update_disabled);
     wl_list_remove(&layout->change.link);
 }
@@ -189,7 +203,10 @@ void wm_layout_add_output(struct wm_layout* layout, struct wlr_output* out){
     }
 
     output->disabled = should_disable(layout, out->name);
-    if(!wm_output_init(output, layout->wm_server, layout, out)) return;
+    if(!wm_output_init(output, layout->wm_server, layout, out)){
+        wm_layout_free_output(layout, output);
+        return;
+    }
     if(output->disabled){
         wl_list_insert(&layout->wm_outputs_disabled, &output->link);
         return;
@@ -250,8 +267,7 @@ void wm_layout_resume(struct wm_layout* layout){
         wlr_log(WLR_DEBUG, "Layout: Outputs have changed while session was inactive");
 
         /* These are actually gone */
-        wl_list_remove(&layout->wm_outputs_paused);
-        wl_list_init(&layout->wm_outputs_paused);
+        free_paused(layout);
         handle_change(&layout->change, NULL);
     }
 
@@ -345,10 +361,25 @@ static void send_enter_leave_it(struct wlr_surface *surface, int sx, int sy, boo
     }
 }
 
-static void send_scale_it(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
-    double scale = *(double*)data;
+static void send_scale(struct wlr_surface* surface, double scale){
     wlr_fractional_scale_v1_notify_scale(surface, scale);
     wlr_surface_set_preferred_buffer_scale(surface, ceil(scale));
+}
+
+static void send_scale_it(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
+    send_scale(surface, *(double*)data);
+}
+
+void wm_layout_announce_scale(struct wm_layout* layout, struct wm_content* content, struct wlr_surface* surface){
+    const struct wlr_cursor* cursor = layout->wm_server->wm_seat->wm_cursor->wlr_cursor;
+    const struct wlr_output* active = wlr_output_layout_output_at(layout->wlr_output_layout, cursor->x, cursor->y);
+    double scale = 0.;
+    struct wm_output* output;
+    wl_list_for_each(output, &layout->wm_outputs, link){
+        if(wm_content_is_on_output(content, output) && output->wlr_output->scale > scale) scale = output->wlr_output->scale;
+    }
+    if(scale <= 0.) scale = active ? active->scale : 1.;
+    send_scale(surface, scale);
 }
 
 void wm_layout_update_content_outputs(struct wm_layout* layout, struct wm_content* content){

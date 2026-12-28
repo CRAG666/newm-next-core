@@ -15,6 +15,9 @@ struct newm_frontend {
 
     /* Runs the file and returns a table, or NULL and an error to be freed by the caller */
     struct newm_value* (*load)(const char* path, char** error);
+
+    /* Runs code in the configuration in use, for newmctl eval. Possibly NULL */
+    struct newm_value* (*eval)(const char* code, char** error);
 };
 
 int newm_main(int argc, char** argv, const struct newm_frontend* frontend);

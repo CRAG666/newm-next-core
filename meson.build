@@ -41,7 +41,7 @@ xwayland       = dependency('xwayland', required: false)
 pthread        = meson.get_compiler('c').find_library('pthread')
 math           = meson.get_compiler('c').find_library('m')
 cairo          = dependency('cairo')
-gdk_pixbuf     = dependency('gdk-pixbuf-2.0')
+gdk_pixbuf     = dependency('gdk-pixbuf-2.0').partial_dependency(compile_args: true, includes: true) # See decode_image
 libsystemd     = dependency('libsystemd')
 pam            = dependency('pam')
 
@@ -80,12 +80,14 @@ deps = [
 sources = [
     'src/wm/wm.c',
     'src/wm/wm_server.c',
+    'src/wm/wm_remote.c',
     'src/wm/wm_renderer.c',
     'src/wm/wm_seat.c',
     'src/wm/wm_keyboard.c',
     'src/wm/wm_pointer.c',
     'src/wm/wm_cursor.c',
     'src/wm/wm_layout.c',
+    'src/wm/wm_memory.c',
     'src/wm/wm_output.c',
     'src/wm/wm_content.c',
     'src/wm/wm_view.c',
@@ -102,7 +104,9 @@ sources = [
     'src/wm/wm_ipc_sway.c',
     'src/wm/wm_protocols.c',
     'src/wm/wm_session_lock.c',
+    'src/wm/wm_shader_cache.c',
     'src/wm/wm_tablet.c',
+    'src/wm/wm_upload.c',
 ]
 
 if get_option('custom_renderer').enabled()
@@ -129,6 +133,7 @@ newm_core = shared_library(
     include_directories: incs,
     dependencies: deps,
     c_args: '-DNEWM_CORE_VERSION="@0@"'.format(meson.project_version()),
+    link_args: '-Wl,--wrap=glCompileShader,--wrap=glGetShaderiv,--wrap=glLinkProgram,--wrap=glTexImage2D,--wrap=glTexSubImage2D,--wrap=glGetIntegerv,--wrap=xcursor_load_theme',
     install: true,
 )
 
@@ -167,6 +172,7 @@ newm = shared_library(
         'src/newm/main.c',
         'src/newm/overlay.c',
         'src/newm/panels.c',
+        'src/newm/script.c',
         'src/newm/state.c',
         'src/newm/value.c',
         'src/newm/view.c',

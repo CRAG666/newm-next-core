@@ -46,6 +46,7 @@ void wm_layout_destroy(struct wm_layout* layout);
 
 void wm_layout_add_output(struct wm_layout* layout, struct wlr_output* output);
 void wm_layout_remove_output(struct wm_layout* layout, struct wm_output* output);
+void wm_layout_free_output(struct wm_layout* layout, struct wm_output* output);
 
 void wm_layout_reconfigure(struct wm_layout* layout);
 
@@ -65,6 +66,8 @@ void wm_layout_damage_output(struct wm_layout* layout, struct wm_output* output,
 void wm_layout_start_update(struct wm_layout* layout);
 int wm_layout_get_refresh_output(struct wm_layout* layout);
 
+/* Together with the first size, clients need both to draw. New windows appear at the cursor */
+void wm_layout_announce_scale(struct wm_layout* layout, struct wm_content* content, struct wlr_surface* surface);
 void wm_layout_update_content_outputs(struct wm_layout* layout, struct wm_content* content);
 /* To be used when the surfaces of the content or the outputs themselves have changed */
 void wm_layout_refresh_content_outputs(struct wm_layout* layout, struct wm_content* content);

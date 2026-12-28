@@ -3,6 +3,8 @@
 A block is a part of the wall with several windows in it, which you handle as one thing. It is what workspaces are elsewhere, except that you still
 see all of them on the same wall, next to each other, and arrange them however you like.
 
+![Two blocks in the overview](./images/blocks.jpg)
+
 - **It is solid**: No other window gets in between its windows, and everything else makes room for it.
 - **It moves as a whole**: The windows in it keep their arrangement.
 - **It grows with its windows**: Whatever you open in a block belongs to it. It is gone once its last window is closed.

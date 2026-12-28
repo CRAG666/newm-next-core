@@ -104,37 +104,17 @@ static void apply_tearing(struct wm_output* output, struct wlr_output_state* sta
 static bool render_contents(struct wm_output* output, pixman_region32_t* damage, struct timespec now){
     struct wm_renderer* renderer = output->wm_server->wm_renderer;
 
-    /* 
-     * This does not catch all cases, where clearing is necessary - specifically, if only the texture contains transparency,
-     * but compositor opacaity is set to 1, needs_clear will be false.
-     *
-     * In the end the assumption is there's always a background and this catches a fading out background */
-    bool needs_clear = false;
-    struct wm_content *r;
-    wl_list_for_each_reverse(r, &output->wm_server->wm_contents, link) {
-        if(wm_content_get_opacity(r) < 1. - 0.0001){
-            needs_clear=true;
-            break;
-        }
-    }
-
     struct wm_compose_chain* chain = wm_compose_chain_from_damage(output->wm_server, output, damage);
 
     struct wm_compose_chain* last = chain;
     while(last->lower) last = last->lower;
 
-    if(needs_clear){
-        wm_renderer_to_buffer(renderer, 0);
-        wm_renderer_clear(renderer, damage, (float[]){ 0., 0., 0., 1.});
-
-        if(last != chain){
-            wm_renderer_to_buffer(renderer, 1);
-            wm_renderer_clear(renderer, &last->damage, (float[]){ 0., 0., 0., 1.});
-        }
-    }
+    wm_renderer_to_buffer(renderer, 0);
+    wm_renderer_clear(renderer, damage, (float[]){ 0., 0., 0., 1.});
 
     if(last != chain){
         wm_renderer_to_buffer(renderer, 1);
+        wm_renderer_clear(renderer, &last->damage, (float[]){ 0., 0., 0., 1.});
     }
 
     /* Do render */
@@ -143,7 +123,7 @@ static bool render_contents(struct wm_output* output, pixman_region32_t* damage,
     for(struct wm_compose_chain* at=last; at; at=at->higher){
         struct wl_list* end = at->composite ? &at->composite->super.link : contents;
         for(; cursor != end; cursor = cursor->prev){
-            r = wl_container_of(cursor, r, link);
+            struct wm_content* r = wl_container_of(cursor, r, link);
             if(wm_content_get_opacity(r) < 0.0001) continue;
             wm_content_render(r, output, &at->damage, now);
         }
@@ -158,6 +138,27 @@ static bool render_contents(struct wm_output* output, pixman_region32_t* damage,
 
     bool success = wm_renderer_end(renderer, &chain->damage, output);
     wm_compose_chain_free(chain);
+    return success;
+}
+
+static bool render_everything(struct wm_output* output, pixman_region32_t* damage, struct timespec now){
+    struct wm_session_lock* session_lock = output->wm_server->wm_session_lock;
+    if(!session_lock->active) return render_contents(output, damage, now);
+    wm_session_lock_render(session_lock, output, damage, now);
+    return wm_renderer_end(output->wm_server->wm_renderer, damage, output);
+}
+
+bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer){
+    if(!wm_renderer_begin(output->wm_server->wm_renderer, output, buffer)) return false;
+
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int width, height;
+    wlr_output_transformed_resolution(output->wlr_output, &width, &height);
+    pixman_region32_t everything;
+    pixman_region32_init_rect(&everything, 0, 0, width, height);
+    bool success = render_everything(output, &everything, now);
+    pixman_region32_fini(&everything);
     return success;
 }
 
@@ -211,13 +212,7 @@ static bool render(struct wm_output *output, struct timespec now) {
     pixman_region32_union_rect(&state.damage, &state.damage, 0, 0, buffer->width, buffer->height);
 #endif
 
-    bool success;
-    if(output->wm_server->wm_session_lock->active){
-        wm_session_lock_render(output->wm_server->wm_session_lock, output, &damage, now);
-        success = wm_renderer_end(renderer, &damage, output);
-    }else{
-        success = render_contents(output, &damage, now);
-    }
+    bool success = render_everything(output, &damage, now);
     pixman_region32_fini(&damage);
 
     /* Commit */
@@ -263,6 +258,7 @@ static void handle_frame(struct wl_listener *listener, void *data) {
                 .width = output->wlr_output->width, .height = output->wlr_output->height });
             wl_event_source_timer_update(output->retry_timer, 16);
         }
+        wm_server_note_drawn(output->wm_server);
         TIMER_STOP(render);
         TIMER_PRINT(render);
 
@@ -498,4 +494,6 @@ void wm_output_destroy(struct wm_output *output) {
     wm_renderer_buffers_destroy(output->renderer_buffers);
     free(output->renderer_buffers);
 #endif
+    /* Continues with the next output of this name, once the session is active again */
+    if(!output->paused_name) wm_layout_free_output(output->wm_layout, output);
 }

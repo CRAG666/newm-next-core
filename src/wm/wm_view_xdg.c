@@ -142,6 +142,12 @@ static void popup_unconstrain(struct wm_popup_xdg* popup){
         };
         wlr_xdg_popup_unconstrain_from_box(popup->wlr_xdg_popup, &box);
     }else{
+        if(popup->toplevel->super.super.display_width < 1. || popup->toplevel->super.super.display_height < 1.){
+            /* Window is still opening - there is nothing to relate to the outputs */
+            wlr_xdg_surface_schedule_configure(popup->wlr_xdg_popup->base);
+            return;
+        }
+
         struct wlr_box output_box;
         wlr_output_layout_get_box(
                 popup->toplevel->super.super.wm_server->wm_layout->wlr_output_layout, NULL, &output_box);
@@ -158,14 +164,28 @@ static void popup_unconstrain(struct wm_popup_xdg* popup){
     }
 }
 
+static void popup_handle_reposition(struct wl_listener* listener, void* data){
+    struct wm_popup_xdg* popup = wl_container_of(listener, popup, reposition);
+    if(popup->toplevel) popup_unconstrain(popup);
+}
+
 static void popup_handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_popup_xdg* popup = wl_container_of(listener, popup, surface_commit);
 
     if(!popup->toplevel) return;
 
     if(popup->wlr_xdg_popup->base->initial_commit){
+        struct wm_content* content = &popup->toplevel->super.super;
+        wm_layout_announce_scale(content->wm_server->wm_layout, content, popup->wlr_xdg_popup->base->surface);
         /* Also sends the initial configure */
         popup_unconstrain(popup);
+    }
+
+    /* What it covered so far has to be drawn again */
+    struct wlr_box* geometry = &popup->wlr_xdg_popup->current.geometry;
+    if(!wlr_box_equal(geometry, &popup->geometry)){
+        popup->geometry = *geometry;
+        wm_layout_damage_whole(popup->toplevel->super.super.wm_server->wm_layout);
     }
 
     wm_layout_damage_from(
@@ -352,6 +372,7 @@ static void handle_surface_commit(struct wl_listener* listener, void* data){
 
     if(view->wlr_xdg_surface->initial_commit){
         /* Client is waiting for this, no matter if anything has changed */
+        wm_layout_announce_scale(view->super.super.wm_server->wm_layout, &view->super.super, view->wlr_xdg_surface->surface);
         schedule_configure(view);
     }
 
@@ -507,6 +528,9 @@ void wm_popup_xdg_init(struct wm_popup_xdg* popup, struct wm_view_xdg* toplevel,
     popup->surface_commit.notify = &popup_handle_surface_commit;
     wl_signal_add(&wlr_xdg_popup->base->surface->events.commit, &popup->surface_commit);
 
+    popup->reposition.notify = &popup_handle_reposition;
+    wl_signal_add(&wlr_xdg_popup->events.reposition, &popup->reposition);
+
     struct wlr_subsurface* ss;
     wl_list_for_each(ss, &wlr_xdg_popup->base->surface->current.subsurfaces_below, current.link){
         wlr_log(WLR_DEBUG, "Popup: Adding \"old\" subsurface (below)");
@@ -529,6 +553,7 @@ void wm_popup_xdg_destroy(struct wm_popup_xdg* popup){
     wl_list_remove(&popup->new_popup.link);
     wl_list_remove(&popup->new_subsurface.link);
     wl_list_remove(&popup->surface_commit.link);
+    wl_list_remove(&popup->reposition.link);
 }
 
 

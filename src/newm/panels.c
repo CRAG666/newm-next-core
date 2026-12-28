@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/pidfd.h>
@@ -48,6 +49,15 @@ static const char* directory(enum newm_panel panel){
 
 static void start(struct panel* panel);
 
+static void end(struct panel* panel){
+    if(panel->exited) wl_event_source_remove(panel->exited);
+    panel->exited = NULL;
+    if(!panel->pid) return;
+    kill(panel->pid, SIGKILL);
+    waitpid(panel->pid, NULL, 0);
+    panel->pid = 0;
+}
+
 static int handle_exited(int fd, uint32_t mask, void* data){
     struct panel* panel = data;
     int status = 0;
@@ -65,15 +75,22 @@ static int handle_exited(int fd, uint32_t mask, void* data){
     return 0;
 }
 
-static void execute(const char* command, const char* directory){
-    char* words = strdup(command);
-    char** argv = calloc(strlen(command) + 2, sizeof(char*)), *word;
-    if(!words || !argv) _exit(NOT_FOUND);
+/* An error if it can not be executed, which is known right away: Locking without a program to unlock would be too late to notice */
+static int spawn(pid_t* pid, const char* command, const char* directory){
+    char* words = strdup(command), *rest = words, *word;
+    char** argv = calloc(strlen(command) + 2, sizeof(char*));
+    if(!words || !argv) abort();
     size_t argc = 0;
-    while((word = strsep(&words, " "))) if(*word) argv[argc++] = word;
-    if(!argc || (directory && chdir(directory))) _exit(NOT_FOUND);
-    execvp(argv[0], argv);
-    _exit(NOT_FOUND);
+    while((word = strsep(&rest, " "))) if(*word) argv[argc++] = word;
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    int error = directory ? posix_spawn_file_actions_addchdir_np(&actions, directory) : 0;
+    if(!error) error = argc ? posix_spawnp(pid, argv[0], &actions, NULL, argv, environ) : ENOENT;
+    posix_spawn_file_actions_destroy(&actions);
+    free(argv);
+    free(words);
+    return error;
 }
 
 static void start(struct panel* panel){
@@ -84,18 +101,18 @@ static void start(struct panel* panel){
     free(panel->running);
     panel->running = strdup(cmd);
     panel->started = newm_now();
-    panel->pid = fork();
-    if(panel->pid == 0){
-        execute(cmd, cwd);
-    }
-    int fd = panel->pid > 0 ? pidfd_open(panel->pid, 0) : -1;
-    if(fd < 0){
-        wlr_log_errno(WLR_ERROR, "Could not start %s", cmd);
-        if(panel->pid > 0){
-            kill(panel->pid, SIGKILL);
-            waitpid(panel->pid, NULL, 0);
-        }
+    int error = spawn(&panel->pid, cmd, cwd);
+    panel->missing = error;
+    if(error){
+        wlr_log(WLR_ERROR, "Could not run %s: %s", cmd, strerror(error));
         panel->pid = 0;
+        wl_event_source_timer_update(panel->retry, RETRY_DELAY);
+        return;
+    }
+    int fd = pidfd_open(panel->pid, 0);
+    if(fd < 0){
+        wlr_log_errno(WLR_ERROR, "Could not watch %s", cmd);
+        end(panel);
         wl_event_source_timer_update(panel->retry, RETRY_DELAY);
         return;
     }
@@ -123,8 +140,8 @@ static void restart_changed(struct panel* panel){
     }else if(!cmd || strcmp(cmd, panel->running)){
         /* Nobody could unlock without it */
         if(panel - panels == NEWM_PANEL_LOCK && newm_layout_is_locked(newm)) return;
-        panel->started = 0.;
-        kill(panel->pid, SIGTERM);
+        end(panel);
+        start(panel);
     }
 }
 
@@ -154,12 +171,8 @@ bool newm_panels_request(const char* name, const char* cmd){
 void newm_panels_stop(void){
     for(size_t i=0; i<NEWM_N_PANELS; i++){
         struct panel* panel = &panels[i];
-        if(panel->exited) wl_event_source_remove(panel->exited);
+        end(panel);
         if(panel->retry) wl_event_source_remove(panel->retry);
-        if(panel->pid){
-            kill(panel->pid, SIGKILL);
-            waitpid(panel->pid, NULL, 0);
-        }
         free(panel->running);
         free(panel->requested);
         *panel = (struct panel){ 0 };

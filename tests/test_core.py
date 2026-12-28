@@ -1,8 +1,10 @@
+import base64
 import itertools
 import json
 import os
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -112,6 +114,83 @@ class CoreTest(Test):
         self.assertEqual(self.client("capture", "red"), "300x200 ff0000")
         self.assertEqual(self.client("capture", "green"), "300x200 00ff00")
         self.assertTrue(self.client("capture-output").endswith(" ff0000"))
+
+    def mcp(self, *requests: tuple[str, dict]) -> list[dict]:
+        lines = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(requests))
+        res = subprocess.run([CTL, "mcp"], env=self.env, input=lines, capture_output=True, text=True, timeout=2 * TIMEOUT)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        replies = [json.loads(line) for line in res.stdout.splitlines()]
+        self.assertEqual([r["id"] for r in replies], list(range(len(requests))))
+        return replies
+
+    def open_input(self) -> tuple[int, subprocess.Popen[str]]:
+        child = subprocess.Popen([CLIENT, "input", "input"], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        self.children.append(child)
+        self.wait_for(lambda: self.query("windows"))
+        return self.query("windows")[0]["id"], child
+
+    def test_remote_input(self) -> None:
+        window, child = self.open_input()
+        for args in (("click", "10", "20"), ("click", "30.5", "20", "right", "2"), ("scroll", "5", "5", "2", "-1"), ("drag", "10", "10", "400", "10"),
+                     ("type", "aB\n\u00f1"), ("key", "ctrl+l", "shift+Tab", "ctrl++")):
+            self.ctl("window", str(window), *args)
+        for args in (("click", "10"), ("click", "1", "1", "nose"), ("click", "1", "1", "left", "9"), ("click", "900", "1"), ("key", "nose"),
+                     ("type", "\x07"), ("scroll", "1", "1")):
+            self.assertEqual(self.ctl("window", str(window), *args, check=False).returncode, 1, args)
+        self.ctl("window", str(window), "close")
+        lines = child.stdout.read().splitlines()
+        self.assertEqual(lines[:12], ["at 10 20", "button 110 1", "button 110 0", "at 30.5 20", *["button 111 1", "button 111 0"] * 2,
+                                      "at 5 5", "axis 0 30", "axis 1 -15", "at 10 10"])
+        self.assertEqual(lines[12], "button 110 1")
+        self.assertIn("at 400 10", lines)
+        released = lines.index("button 110 0", 12)
+        self.assertEqual(lines[released + 1:], ["key " + key for key in ("a", "Shift_L", "B", "Return", "ntilde", "Control_L", "ctrl+l",
+                                                "Shift_L", "ISO_Left_Tab", "Control_L", "ctrl+Shift_L", "ctrl+plus")])
+
+    def test_screenshot(self) -> None:
+        window = self.open_window("red", "ff0000")
+        self.open_window("green", "00ff00")
+        path = os.path.join(self.runtime.name, "shot.png")
+        sizes = {}
+        for target in ("title:red", "output:HEADLESS-1"):
+            self.ctl("screenshot", path, target)
+            with open(path, "rb") as file:
+                header = file.read(24)
+            self.assertEqual(header[:8], b"\x89PNG\r\n\x1a\n")
+            sizes[target] = struct.unpack(">II", header[16:])
+        mode = self.query("outputs")[0]["current_mode"]
+        self.assertEqual(sizes, {"title:red": (300, 200), "output:HEADLESS-1": (mode["width"], mode["height"])})
+        raw = os.path.join(self.runtime.name, "raw")
+        self.ctl("window", str(window), "capture", raw, "30")
+        with open(raw, "rb") as file:
+            self.assertEqual(file.read(), b"\x00\x00\xff\xff" * 30 * 20)
+
+        lock = self.spawn("lock", "0000ff")
+        self.wait_for(lambda: self.query("locked")["locked"])
+        for args in (("capture", raw), ("click", "1", "1"), ("type", "a")):
+            self.assertIn("locked", self.ctl("window", str(window), *args, check=False).stderr)
+        lock.send_signal(signal.SIGTERM)
+        self.wait_for(lambda: not self.query("locked")["locked"])
+
+    def test_mcp(self) -> None:
+        window, child = self.open_input()
+        modern = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}
+        call = lambda name, **arguments: ("tools/call", {"name": name, "arguments": arguments})
+        replies = self.mcp(("initialize", {"protocolVersion": "2025-06-18"}), ("server/discover", modern),
+                           ("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}}), ("tools/list", modern),
+                           ("nonsense", {}), call("nonsense"), call("windows"), call("click", window=window, x=7, y=8, screenshot=True),
+                           call("click", window=window, x="7", y=8), call("click", window=99, x=7, y=8), call("wait", text="INP"))
+        self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
+        self.assertIn("2026-07-28", replies[1]["result"]["supportedVersions"])
+        self.assertEqual([replies[i]["error"]["code"] for i in (2, 4, 5)], [-32022, -32601, -32602])
+        self.assertIn("click", [tool["name"] for tool in replies[3]["result"]["tools"]])
+        results = [r["result"] for r in replies[6:]]
+        self.assertEqual([r["isError"] for r in results], [False, False, True, True, False])
+        self.assertEqual(json.loads(results[0]["content"][0]["text"])[0]["id"], window)
+        self.assertEqual(base64.b64decode(results[1]["content"][0]["data"])[:4], b"\x89PNG")
+        self.ctl("window", str(window), "close")
+        self.assertEqual(child.stdout.read().splitlines(), ["at 7 8", "button 110 1", "button 110 0"])
 
     def test_session_lock(self) -> None:
         self.open_window("secret", "ff0000")

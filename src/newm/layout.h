@@ -175,6 +175,7 @@ struct newm_change {
     int i, j, ws;
     bool flag;
     struct newm_state* state; // Owned
+    struct newm_value* windows; // Owned
     void (*change_blocks)(struct newm_layout* layout, struct newm_change* change, struct newm_state* state, struct newm_view* view);
 
     struct newm_state* final;
@@ -188,6 +189,7 @@ struct newm_layout {
     struct wm_config core_config;
     bool debug;
     bool ready;
+    bool was_locked;
     struct wl_event_loop* loop;
 
     double now; // Of the current frame, seconds
@@ -216,6 +218,7 @@ struct newm_layout {
     struct wl_list borders; // newm_widget::group_link
     struct wl_list block_widgets; // newm_widget::group_link
     struct wl_list static_widgets; // newm_widget::group_link
+    struct wl_list wallpapers; // wallpaper::link
 
     struct wl_list blocks; // newm_block::link
     size_t n_blocks_created;
@@ -315,6 +318,8 @@ void newm_layout_restart_idle(struct newm_layout* layout); // What inhibits it h
 /* Opened by the launcher, which is closed */
 void newm_layout_launch(struct newm_layout* layout, const char* command);
 bool newm_layout_update_config(struct newm_layout* layout, char** error);
+/* On top of the configuration in use, until it is loaded again */
+void newm_layout_set_options(struct newm_layout* layout, struct newm_value* options);
 
 /* Input, returns whether clients should not get it */
 bool newm_layout_key(struct newm_layout* layout, bool pressed, const char* keysym);
@@ -348,6 +353,7 @@ bool newm_view_needs_ssd(const struct newm_view* view);
 const char* newm_view_title(const struct newm_view* view);
 const char* newm_view_app_id(const struct newm_view* view);
 pid_t newm_view_pid(const struct newm_view* view);
+struct newm_value* newm_view_describe(const struct newm_view* view); // For the configuration
 void newm_view_show_tiled(struct newm_view* view, struct newm_workspace* ws, const struct newm_state* state,
         struct newm_state** initial, struct newm_state** final);
 void newm_view_toggle_floating(struct newm_view* view, struct newm_state* state);
@@ -372,6 +378,7 @@ struct _cairo_surface;
 void newm_widget_surface(struct newm_widget* widget, struct _cairo_surface* surface);
 void newm_widget_animate(struct newm_widget* widget, const struct newm_state* from, const struct newm_state* to, double duration, const struct newm_box* margins);
 
+void newm_wallpapers_destroy(struct newm_layout* layout);
 void newm_widgets_setup(struct newm_layout* layout); // Everything which depends on nothing but outputs and configuration
 void newm_widgets_animate(struct newm_layout* layout, const struct newm_state* from, const struct newm_state* to, double duration);
 void newm_view_validate_decorations(struct newm_view* view, int floating); // -1 to look at the state
@@ -470,6 +477,23 @@ void newm_ipc_destroy(struct newm_ipc* ipc);
 bool newm_ipc_emit(struct newm_ipc* ipc, const char* name, struct json_object* argument); // Takes over argument
 void newm_ipc_auth(struct newm_ipc* ipc); // The request has changed
 void newm_ipc_changed(struct newm_ipc* ipc); // Possibly the state has
+
+/*
+ * script.c - events, timers and programs of the configuration
+ */
+/* What is added in between belongs to the new configuration, and replaces that of the one before if successful */
+void newm_script_load(void);
+void newm_script_loaded(struct newm_layout* layout, bool success);
+void newm_script_start(struct newm_layout* layout); // Timers, as soon as there is an event loop
+/* Both return the id for newm_script_cancel */
+struct newm_value* newm_script_on(struct newm_layout* layout, const char* event, struct newm_value* function);
+struct newm_value* newm_script_after(struct newm_layout* layout, double seconds, bool repeats, struct newm_value* function);
+bool newm_script_cancel(int id);
+bool newm_script_exec(struct newm_layout* layout, const char* command, struct newm_value* function); // Given output and exit status
+void newm_script_tell(struct newm_layout* layout, const char* event, const char* argument); // Possibly NULL
+void newm_script_tell_view(struct newm_view* view, const char* event);
+void newm_script_tell_closed(struct newm_view* view); // While title and app_id are still known
+void newm_script_finish(void);
 
 /*
  * bus.c - D-Bus

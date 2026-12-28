@@ -34,7 +34,7 @@ static struct newm_block* create_block(struct newm_layout* layout){
         size_t index = i < n ? i : n ? layout->n_blocks_created % n : 0;
         color = conf.blocks_colors ? newm_to_string(newm_at(conf.blocks_colors, index), "#ffffffff") : default_colors[index];
         const struct newm_block* block;
-        wl_list_for_each(block, &layout->blocks, link) if(i < n && !strcmp(block->color, color)) color = NULL;
+        wl_list_for_each(block, &layout->blocks, link) if(i < n && color && !strcmp(block->color, color)) color = NULL;
     }
     struct newm_block* block = calloc(1, sizeof(struct newm_block));
     if(!block) abort();

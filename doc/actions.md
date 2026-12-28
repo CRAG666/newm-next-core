@@ -5,10 +5,10 @@ What a configuration can do, mostly in key bindings. They have the same name eve
 | Where        |                                                              |
 |--------------|--------------------------------------------------------------|
 | Lua          | `newm.move(-1, 0)`                                           |
-| Python       | `layout.move(-1, 0)`, `layout` is given to `key_bindings`    |
+| Python       | `newm.move(-1, 0)`, or `layout.move(-1, 0)` with the `layout` given to `key_bindings` |
 | `newmctl`    | `newmctl move -1 0`                                          |
 
-They are only possible while newm is running, so not while the configuration is being loaded. Use `on_startup` for that.
+Most are only possible while newm is running, so not while the configuration is being loaded. Use `on_startup` for that.
 Windows are given by their id, or by what `views` and `find_focused_view` return.
 
 ## Focus
@@ -48,6 +48,18 @@ Windows are given by their id, or by what `views` and `find_focused_view` return
 | `enter_launcher_overlay()`               | Launcher                                                                      |
 | `start_panel(name, cmd)`                 | Start `"lock"`, `"launcher"`, `"bar"`, `"top_bar"` or `"bottom_bar"` whatever is configured, by default that of newm. See [components](./components.md) |
 
+## Events, time and programs
+
+See [scripting](./scripting.md) for what to do with them. All but `exec` are possible while the configuration is being loaded.
+
+| Action                                   |                                                                               |
+|------------------------------------------|-------------------------------------------------------------------------------|
+| `on(event, function)`                    | Call it whenever this happens, returns a number for `cancel`                  |
+| `after(seconds, function)`, `every(seconds, function)` | Call it once, or again and again. Return a number for `cancel`  |
+| `cancel(number)`                         |                                                                               |
+| `exec(command, function)`                | Run it in a shell and call the function with its output and exit status. In Lua it waits for them without a function |
+| `sleep(seconds)`                         | Only in Lua                                                                   |
+
 ## General
 
 | Action                                   |                                                                               |
@@ -55,6 +67,8 @@ Windows are given by their id, or by what `views` and `find_focused_view` return
 | `spawn(command)`                         | Run it in a shell, without waiting                                            |
 | `launch_app(command)`                    | The same, closing the launcher                                                |
 | `ensure_locked(anim, dim)`               | Lock the screen, by default with an animation and without dimming             |
+| `set(options)`                           | Change options until the configuration is loaded again, e.g. `newm.set { view = { padding = 0 } }` |
+| `arrange(windows)`                       | Move and resize any number of windows at once, see [scripting](./scripting.md#layouts) |
 | `update_config()`                        | Load the configuration again                                                  |
 | `emit(name, argument)`                   | Tell the desktop shell, returns whether there is one                          |
 | `open_virtual_output(name)`, `close_virtual_output(name)` |                                                              |
@@ -64,9 +78,11 @@ Windows are given by their id, or by what `views` and `find_focused_view` return
 
 | Action                                   |                                                                               |
 |------------------------------------------|-------------------------------------------------------------------------------|
-| `views(workspace)`                       | Windows, each with `id`, `title`, `app_id`, `pid`, `focused`, `tiled`, `workspace` |
+| `views(workspace)`                       | Windows, each with `id`, `title`, `app_id`, `pid`, `focused`, `tiled`, `workspace`, `block` (its number, the oldest one is 1), `i`, `j`, `w`, `h` (position and size in tiles, size in pixels if floating) |
 | `tiles(workspace)`, `floats(workspace)`, `panels(workspace)` |                                                           |
 | `find_focused_view()`                    |                                                                               |
+| `workspaces()`                           | Each with `id`, `outputs`, `windows`, `active`, `i`, `j`, `size` (the part which is visible), `overview`, `fullscreen` |
+| `outputs()`                              | Each with `name`, `x`, `y`, `width`, `height`, `scale`, `workspace`           |
 | `get_active_workspace()`                 | Number of the one with the cursor                                             |
 | `is_locked()`                            |                                                                               |
 

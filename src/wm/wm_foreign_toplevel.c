@@ -30,6 +30,7 @@ static void handle_set_title(struct wl_listener* listener, void* data){
     struct wm_foreign_toplevel* toplevel = wl_container_of(listener, toplevel, set_title);
     update_info(toplevel);
     wm_ipc_window_event(toplevel->view, "title");
+    wm_callback_view_event(toplevel->view, "title");
 }
 
 static void handle_set_app_id(struct wl_listener* listener, void* data){
@@ -108,6 +109,7 @@ void wm_foreign_toplevel_destroy(struct wm_view* view){
     if(!toplevel) return;
     view->foreign_toplevel = NULL;
     wm_ipc_window_event(view, "close");
+    wm_callback_view_event(view, "close");
 
     wl_list_remove(&toplevel->set_title.link);
     wl_list_remove(&toplevel->set_app_id.link);

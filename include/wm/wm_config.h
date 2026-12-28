@@ -42,6 +42,8 @@ struct wm_config {
     char xkb_layout[WM_CONFIG_STRLEN];
     char xkb_variant[WM_CONFIG_STRLEN];
     char xkb_options[WM_CONFIG_STRLEN];
+    int repeat_rate; // Per second
+    int repeat_delay; // ms
 
     char texture_shaders[WM_CONFIG_STRLEN];
     char renderer_mode[WM_CONFIG_STRLEN];

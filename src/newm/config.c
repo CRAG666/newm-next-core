@@ -154,5 +154,7 @@ void newm_config_apply_core(struct wm_config* config, bool debug){
     BOOL(debug)
 #undef BOOL
     config->debug |= debug;
+    config->repeat_rate = max(0., newm_to_number(newm_get(conf.core, "repeat_rate"), config->repeat_rate));
+    config->repeat_delay = max(0., newm_to_number(newm_get(conf.core, "repeat_delay"), config->repeat_delay));
     config->resize_blend_time = newm_to_number(newm_get(conf.core, "resize_blend_time"), config->resize_blend_time);
 }

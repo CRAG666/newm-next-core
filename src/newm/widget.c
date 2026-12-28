@@ -1,13 +1,20 @@
 #include <cairo.h>
+#include <dlfcn.h>
 #include <drm_fourcc.h>
+#include <errno.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <wlr/util/log.h>
 
 #include "wm/wm.h"
 #include "wm/wm_composite.h"
+#include "wm/wm_renderer.h"
 #include "wm/wm_server.h"
 #include "wm/wm_widget.h"
 
@@ -336,39 +343,130 @@ static int handle_bar_timer(void* data){
 /*
  * Wallpaper
  */
-struct image {
-    char* path;
+struct decoded {
     int width, height;
-    uint32_t* pixels;
+    uint32_t pixels[];
 };
 
-static bool load_image(struct image* image, const char* path){
-    if(!path) return false;
-    if(image->path && !strcmp(image->path, path)) return image->pixels;
-    free(image->path);
-    free(image->pixels);
-    *image = (struct image){ .path = strdup(path) };
+/* Kept as long as a monitor shows it, also if the configuration is loaded again */
+struct wallpaper {
+    struct wl_list link; // newm_layout::wallpapers
+    char* path;
+    struct timespec modified;
+    int width, height;
+    struct wm_image* image;
+    bool used;
+};
 
-    GError* error = NULL;
-    GdkPixbuf* pixbuf = gdk_pixbuf_new_from_file(path, &error);
-    if(!pixbuf){
-        wlr_log(WLR_ERROR, "Unable to load background: %s", error->message);
-        g_error_free(error);
+static void destroy_wallpaper(struct wallpaper* wallpaper){
+    wl_list_remove(&wallpaper->link);
+    wm_image_release(wallpaper->image);
+    free(wallpaper->path);
+    free(wallpaper);
+}
+
+void newm_wallpapers_destroy(struct newm_layout* layout){
+    struct wallpaper* wallpaper, *tmp;
+    wl_list_for_each_safe(wallpaper, tmp, &layout->wallpapers, link) destroy_wallpaper(wallpaper);
+}
+
+/* Not linked: It brings along dozens of libraries, which only this process needs */
+#define LOAD(library, function) __typeof__(function)* load_##function = (__typeof__(function)*)dlsym(library, #function)
+
+static bool decode_image(const char* path, int max_size, int fd){
+    void* library = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_NOW);
+    if(!library){
+        wlr_log(WLR_ERROR, "Unable to load background: %s", dlerror());
         return false;
     }
-    image->width = gdk_pixbuf_get_width(pixbuf);
-    image->height = gdk_pixbuf_get_height(pixbuf);
-    image->pixels = malloc((size_t)image->width * image->height * sizeof(uint32_t));
-    if(!image->pixels) abort();
-    const guint8* source = gdk_pixbuf_read_pixels(pixbuf);
-    int stride = gdk_pixbuf_get_rowstride(pixbuf), channels = gdk_pixbuf_get_n_channels(pixbuf);
-    uint32_t* target = image->pixels;
-    for(int y=0; y<image->height; y++){
-        const guint8* pixel = source + (size_t)y * stride;
-        for(int x=0; x<image->width; x++, pixel += channels) *target++ = 0xff000000u | pixel[0] << 16 | pixel[1] << 8 | pixel[2];
+    LOAD(library, gdk_pixbuf_new_from_file);
+    LOAD(library, gdk_pixbuf_get_width);
+    LOAD(library, gdk_pixbuf_get_height);
+    LOAD(library, gdk_pixbuf_scale_simple);
+    LOAD(library, gdk_pixbuf_read_pixels);
+    LOAD(library, gdk_pixbuf_get_rowstride);
+    LOAD(library, gdk_pixbuf_get_n_channels);
+
+    GError* error = NULL;
+    GdkPixbuf* pixbuf = load_gdk_pixbuf_new_from_file(path, &error);
+    if(!pixbuf){
+        wlr_log(WLR_ERROR, "Unable to load background: %s", error->message);
+        return false;
     }
-    g_object_unref(pixbuf);
+    int width = load_gdk_pixbuf_get_width(pixbuf), height = load_gdk_pixbuf_get_height(pixbuf);
+    double shrink = max_size / (double)max(width, height);
+    if(shrink < 1.){
+        width = max(1, (int)(width * shrink));
+        height = max(1, (int)(height * shrink));
+        pixbuf = load_gdk_pixbuf_scale_simple(pixbuf, width, height, GDK_INTERP_BILINEAR);
+        if(!pixbuf) return false;
+    }
+    size_t size = sizeof(struct decoded) + (size_t)width * height * sizeof(uint32_t);
+    struct decoded* decoded = ftruncate(fd, size) ? MAP_FAILED : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if(decoded == MAP_FAILED){
+        wlr_log_errno(WLR_ERROR, "Unable to load background");
+        return false;
+    }
+    decoded->width = width;
+    decoded->height = height;
+    const guint8* source = load_gdk_pixbuf_read_pixels(pixbuf);
+    int stride = load_gdk_pixbuf_get_rowstride(pixbuf), channels = load_gdk_pixbuf_get_n_channels(pixbuf);
+    uint32_t* target = decoded->pixels;
+    for(int y=0; y<height; y++){
+        const guint8* pixel = source + (size_t)y * stride;
+        for(int x=0; x<width; x++, pixel += channels) *target++ = 0xff000000u | pixel[0] << 16 | pixel[1] << 8 | pixel[2];
+    }
     return true;
+}
+
+/* Decoded in a process of its own: The threads and the memory of the image libraries end with it */
+static bool load_wallpaper(struct wallpaper* wallpaper){
+    struct wm_server* server = get_wm()->server;
+    int max_size = wm_renderer_max_texture_size(server->wm_renderer);
+    int fd = memfd_create("newm-background", MFD_CLOEXEC);
+    pid_t pid = fd < 0 ? -1 : fork();
+    if(pid == 0) _exit(decode_image(wallpaper->path, max_size, fd) ? 0 : 1);
+    int status = 1;
+    if(pid < 0) wlr_log_errno(WLR_ERROR, "Unable to load background");
+    else while(waitpid(pid, &status, 0) < 0 && errno == EINTR);
+
+    struct stat info;
+    if(status == 0 && !fstat(fd, &info)){
+        const struct decoded* decoded = mmap(NULL, info.st_size, PROT_READ, MAP_SHARED, fd, 0);
+        if(decoded == MAP_FAILED) wlr_log_errno(WLR_ERROR, "Unable to load background");
+        else{
+            wallpaper->width = decoded->width;
+            wallpaper->height = decoded->height;
+            wallpaper->image = wm_image_create(server, DRM_FORMAT_ARGB8888, 4 * decoded->width, decoded->width, decoded->height, decoded->pixels);
+            munmap((void*)decoded, info.st_size);
+        }
+    }
+    if(fd >= 0) close(fd);
+    return wallpaper->image;
+}
+
+static const struct wallpaper* find_wallpaper(struct newm_layout* layout, const char* path){
+    struct stat info;
+    if(!path) return NULL;
+    if(stat(path, &info)){
+        wlr_log_errno(WLR_ERROR, "Unable to load background %s", path);
+        return NULL;
+    }
+    struct wallpaper* wallpaper;
+    wl_list_for_each(wallpaper, &layout->wallpapers, link){
+        if(strcmp(wallpaper->path, path) || wallpaper->modified.tv_sec != info.st_mtim.tv_sec || wallpaper->modified.tv_nsec != info.st_mtim.tv_nsec) continue;
+        wallpaper->used = true;
+        return wallpaper;
+    }
+    wallpaper = calloc(1, sizeof(struct wallpaper));
+    if(!wallpaper) abort();
+    wallpaper->path = strdup(path);
+    wallpaper->modified = info.st_mtim;
+    wallpaper->used = true;
+    wl_list_insert(&layout->wallpapers, &wallpaper->link);
+    if(load_wallpaper(wallpaper)) return wallpaper;
+    destroy_wallpaper(wallpaper);
+    return NULL;
 }
 
 /* Part of the image which is visible: Moves along with the viewpoint, in between the borders of the wall */
@@ -472,7 +570,7 @@ static bool reduce_depth_background(struct newm_widget* widget, const struct new
     return true;
 }
 
-static void create_background(struct newm_layout* layout, const struct newm_output* output, const struct newm_workspace* ws, struct image* image){
+static void create_background(struct newm_layout* layout, const struct newm_output* output, const struct newm_workspace* ws){
     const char* path = conf.background_path;
     bool anim = conf.background_anim && !ws->prevent_anim;
     for(size_t i=0; i<newm_length(conf.outputs); i++){
@@ -484,18 +582,16 @@ static void create_background(struct newm_layout* layout, const struct newm_outp
         anim = anim && newm_to_bool(newm_get(background, "anim"), true);
     }
 
+    const struct wallpaper* wallpaper = find_wallpaper(layout, path);
+    if(!wallpaper) return;
+
     struct newm_widget* widget = newm_widget_create(layout, output->key, false, &layout->static_widgets,
             background_depth() > 0. ? reduce_depth_background : reduce_background);
     widget->ws = ws->handle;
     widget->background.still = !anim;
-    widget->background.width = widget->background.height = 100.;
-    if(load_image(image, path)){
-        widget->background.width = image->width;
-        widget->background.height = image->height;
-        wm_widget_set_pixels(widget->widget, DRM_FORMAT_ARGB8888, 4 * image->width, image->width, image->height, image->pixels);
-    }else{
-        newm_widget_primitive(widget, "rect", 0, NULL, 4, (float[]){ 0., 0., 0., 1. });
-    }
+    widget->background.width = wallpaper->width;
+    widget->background.height = wallpaper->height;
+    wm_widget_set_image(widget->widget, wallpaper->image);
 }
 
 /*
@@ -504,13 +600,14 @@ static void create_background(struct newm_layout* layout, const struct newm_outp
 void newm_widgets_setup(struct newm_layout* layout){
     newm_widgets_destroy(&layout->static_widgets);
 
-    struct image image = { 0 }; // Outputs usually share it
+    struct wallpaper* wallpaper, *tmp;
+    wl_list_for_each(wallpaper, &layout->wallpapers, link) wallpaper->used = false;
     for(size_t i=0; i<layout->n_outputs; i++){
         const struct newm_output* output = &layout->outputs[i];
         const struct newm_workspace* ws = newm_layout_workspace_at(layout, output->x, output->y);
         if(!ws) ws = &layout->workspaces[0];
 
-        create_background(layout, output, ws, &image);
+        create_background(layout, output, ws);
 
         float radius = rint(output->scale * conf.corner_radius);
         for(int corner=0; corner<4 && radius > 0.f; corner++){
@@ -529,8 +626,7 @@ void newm_widgets_setup(struct newm_layout* layout){
             render_bar(widget);
         }
     }
-    free(image.path);
-    free(image.pixels);
+    wl_list_for_each_safe(wallpaper, tmp, &layout->wallpapers, link) if(!wallpaper->used) destroy_wallpaper(wallpaper);
 
     if(!layout->bar_timer) layout->bar_timer = wl_event_loop_add_timer(layout->loop, handle_bar_timer, layout);
     wl_event_source_timer_update(layout->bar_timer, conf.top_bar_native || conf.bottom_bar_native ? 1000 : 0);

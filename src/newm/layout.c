@@ -217,6 +217,7 @@ void newm_layout_change(struct newm_layout* layout, struct wm_layout* wm_layout)
     if(layout->ready) newm_widgets_setup(layout);
     wl_list_for_each(view, &layout->views, link) if(view->mapped) newm_view_validate_decorations(view, -1);
     newm_layout_damage(layout);
+    newm_script_tell(layout, "outputs", NULL);
 }
 
 /*
@@ -330,6 +331,7 @@ void newm_animate_to(struct newm_layout* layout, struct newm_state* state, doubl
 static void free_change(struct newm_change* change){
     newm_state_free(change->state);
     newm_state_free(change->final);
+    newm_unref(change->windows);
     free(change);
 }
 
@@ -497,6 +499,9 @@ void newm_layout_update(struct newm_layout* layout){
     if(layout->lock_perc < .0001) layout->lock_perc = 0.;
     wm_set_locked(layout->lock_perc);
     if(layout->sleeping && layout->lock_perc >= 1.) finish_sleep(layout);
+    bool locked = newm_layout_is_locked(layout);
+    if(locked != layout->was_locked) newm_script_tell(layout, locked ? "lock" : "unlock", NULL);
+    layout->was_locked = locked;
 
     struct newm_view* view, *tmp;
     wl_list_for_each_safe(view, tmp, &layout->views, link) newm_view_update(view);
@@ -510,6 +515,7 @@ void newm_layout_update(struct newm_layout* layout){
  * Lock, fullscreen, and other changes of the state
  */
 static void call_idle_callback(const char* event){
+    newm_script_tell(newm, "idle", event);
     if(!conf.idle_callback) return;
     struct newm_value* argument = newm_string(event);
     newm_unref(newm_call(conf.idle_callback, 1, &argument));
@@ -798,13 +804,17 @@ static char* find_config(const struct newm_layout* layout){
 bool newm_layout_load_config(struct newm_layout* layout, bool fallback, char** error){
     char* path = find_config(layout);
     wlr_log(WLR_INFO, "Loading config at %s", path);
+    newm_script_load();
     struct newm_value* source = layout->frontend->load(path, error);
+    newm_script_loaded(layout, source);
     free(path);
     if(!source){
         wlr_log(WLR_ERROR, "Error loading config: %s", *error ? *error : "unknown");
         if(!fallback) return false;
         char* default_error = NULL;
+        newm_script_load();
         source = layout->frontend->load(layout->frontend->default_config, &default_error);
+        newm_script_loaded(layout, source);
         if(!source) wlr_log(WLR_ERROR, "Error loading default config: %s", default_error ? default_error : "unknown");
         free(default_error);
     }
@@ -818,12 +828,13 @@ static void reduce_same(struct newm_layout* layout, struct newm_change* change, 
     *final = newm_state_copy(layout->state);
 }
 
+static void setup_core(struct newm_layout* layout){
+    wm_config_reset_default(&layout->core_config);
+    newm_config_apply_core(&layout->core_config, layout->debug);
+    wm_config_reconfigure(&layout->core_config, get_wm()->server);
+}
+
 void newm_layout_setup(struct newm_layout* layout, bool reconfigure){
-    if(reconfigure){
-        wm_config_reset_default(&layout->core_config);
-        newm_config_apply_core(&layout->core_config, layout->debug);
-        wm_config_reconfigure(&layout->core_config, get_wm()->server);
-    }
     for(size_t i=0; i<layout->n_workspaces; i++) layout->workspaces[i].prevent_anim = false;
     for(size_t i=0; i<layout->n_outputs; i++){
         struct newm_workspace* ws = newm_layout_workspace_at(layout, layout->outputs[i].x, layout->outputs[i].y);
@@ -855,10 +866,26 @@ void newm_layout_setup(struct newm_layout* layout, bool reconfigure){
 
 bool newm_layout_update_config(struct newm_layout* layout, char** error){
     if(!newm_layout_load_config(layout, false, error)) return false;
+    setup_core(layout);
     newm_layout_setup(layout, true);
     newm_panels_reconfigure();
     if(conf.on_reconfigure) newm_unref(newm_call(conf.on_reconfigure, 0, NULL));
     return true;
+}
+
+static struct newm_value* merge(const struct newm_value* base, struct newm_value* over){
+    if(newm_type(base) != NEWM_TABLE || newm_type(over) != NEWM_TABLE) return newm_ref(over);
+    struct newm_value* table = newm_table();
+    for(size_t i=0; i<base->list.n; i++) newm_table_set(table, base->list.keys[i], newm_ref(base->list.items[i]));
+    for(size_t i=0; i<over->list.n; i++) newm_table_set(table, over->list.keys[i], merge(newm_get(base, over->list.keys[i]), over->list.items[i]));
+    return table;
+}
+
+void newm_layout_set_options(struct newm_layout* layout, struct newm_value* options){
+    newm_config_apply(merge(conf.source, options));
+    newm_easing_reset();
+    if(newm_get(options, "wm") || newm_get(options, "outputs")) setup_core(layout);
+    newm_layout_setup(layout, true);
 }
 
 /*
@@ -872,6 +899,7 @@ void newm_layout_init(struct newm_layout* layout){
     wl_list_init(&layout->borders);
     wl_list_init(&layout->block_widgets);
     wl_list_init(&layout->static_widgets);
+    wl_list_init(&layout->wallpapers);
     wl_list_init(&layout->blocks);
     wl_list_init(&layout->changes);
     layout->focused_workspace = -1;
@@ -921,6 +949,7 @@ void newm_layout_ready(struct newm_layout* layout){
     newm_panels_start(layout);
 
     wm_update_cursor(true, WM_CURSOR_MIN, WM_CURSOR_MIN);
+    newm_script_start(layout);
     if(conf.on_startup) newm_unref(newm_call(conf.on_startup, 0, NULL));
     layout->start_timer = wl_event_loop_add_timer(layout->loop, handle_start_timer, layout);
     wl_event_source_timer_update(layout->start_timer, FADE_IN_DELAY);
@@ -951,11 +980,13 @@ void newm_layout_finish(struct newm_layout* layout){
     struct newm_view* view, *tmp_view;
     wl_list_for_each_safe(view, tmp_view, &layout->views, link) newm_view_destroy(view);
     newm_widgets_destroy(&layout->static_widgets);
+    newm_wallpapers_destroy(layout);
     newm_widgets_destroy(&layout->borders);
     newm_widgets_destroy(&layout->block_widgets);
 
     struct wl_event_source* sources[] = { layout->tick_timer, layout->idle_timer, layout->bar_timer, layout->start_timer };
     for(size_t i=0; i<sizeof(sources) / sizeof(sources[0]); i++) if(sources[i]) wl_event_source_remove(sources[i]);
+    newm_script_finish();
     newm_keys_finish(&layout->keys);
     newm_state_free(layout->state);
     free_outputs(layout);
@@ -1061,6 +1092,17 @@ static struct newm_value* parse_argument(const char* word){
     return *word && !*end ? newm_number(number) : newm_string(word);
 }
 
+static void set_result(struct newm_value* result, char** message){
+    if(newm_type(result) == NEWM_STRING){
+        *message = strdup(result->string);
+    }else if(result){
+        struct json_object* json = newm_to_json(result);
+        *message = strdup(json_object_to_json_string(json));
+        json_object_put(json);
+    }
+    newm_unref(result);
+}
+
 static bool run_action(const char* name, const char* argument, char** message){
     struct newm_value* arguments = newm_list();
     char* copy = strdup(argument ? argument : ""), *rest = copy, *word;
@@ -1070,14 +1112,7 @@ static bool run_action(const char* name, const char* argument, char** message){
     struct newm_value* result = newm_action(name, arguments->list.n, arguments->list.items, message);
     newm_unref(arguments);
     if(*message) return false;
-    if(newm_type(result) == NEWM_STRING){
-        *message = strdup(result->string);
-    }else if(result){
-        struct json_object* json = newm_to_json(result);
-        *message = strdup(json_object_to_json_string(json));
-        json_object_put(json);
-    }
-    newm_unref(result);
+    set_result(result, message);
     return true;
 }
 
@@ -1110,6 +1145,11 @@ bool newm_layout_command(struct newm_layout* layout, const char* command, const 
         *message = newm_config_describe();
     }else if(!strcmp(command, "update-config")){
         return newm_layout_update_config(layout, message);
+    }else if(!strcmp(command, "eval")){
+        if(!has_argument || !layout->frontend->eval) return fail(message, has_argument ? "Not possible with this configuration" : "Expected code");
+        struct newm_value* result = layout->frontend->eval(argument, message);
+        if(*message) return false;
+        set_result(result, message);
     }else if(!strcmp(command, "debug")){
         *message = debug_string(layout);
     }else if(!strcmp(command, "inhibit-idle") || !strcmp(command, "finish-inhibit-idle")){

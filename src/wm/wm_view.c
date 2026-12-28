@@ -303,8 +303,9 @@ static void wm_view_render(struct wm_content* super, struct wm_output* output, p
     wm_content_get_mask(&view->super, &mask_x, &mask_y, &mask_w, &mask_h);
     double corner_radius = wm_content_get_corner_radius(&view->super);
 
-    double x_scale = width > 1 ? display_width / width : 0;
-    double y_scale = width > 1 ? display_height / height : 0;
+    bool scaled_up = width <= 1 && (width < 1 || display_width > width);
+    double x_scale = scaled_up ? 0 : display_width / width;
+    double y_scale = scaled_up ? 0 : display_height / height;
 
     // Firefox starts off as a 1x1 view which causes subsurfaces to be scaled up,
     // that's why we require at least size 2x2 for the root surface

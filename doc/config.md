@@ -11,11 +11,12 @@ focus = {'gradient': {'angle': 45}}  # config.py
 ```
 
 Whatever is missing has its default value. `newmctl config` shows what is in use, `newmctl update-config` loads the file again.
-If that fails the one before stays, and the error is shown.
+If that fails the one before stays, and the error is shown. Options can be changed by the configuration itself at any time, see
+[scripting](./scripting.md).
 
 ### Config: Basic
 
-Outputs, keyboard and pointer. The name `pywm` is a historical one.
+`outputs` is a list, everything about keyboard, pointer and programs is in `wm`.
 
 | Configuration key                    | Default value | Description                                                                                             |
 | ------------------------------------ | ------------- | --------------------------------------------------------------------------------------------------------|
@@ -31,37 +32,31 @@ Outputs, keyboard and pointer. The name `pywm` is a historical one.
 | `output.transform`                   | `0`           | Integer: Rotation of the screen (see Config: Transform below this section)                              |
 | `output.background.path`             |               | String: Optionally specify wallpaper for this output (overrides `background.path`)                      |
 | `output.background.anim`             | `True`        | Bool: Optionally disable movements of the background (overrides `output.anim` and `background.anim`)    |
-| `pywm`                               |               | Dictionary: see possible keys below                   |
-| `pywm.enable_xwayland`               | `False`       | Boolean: Start `XWayland`                                                                               |
-| `pywm.xkb_model`                     |               | String: Keyboard model (`xkb`)                                                                          |
-| `pywm.xkb_layout`                    |               | String: Keyboard layout (`xkb`)                                                                         |
-| `pywm.xkb_variant`                   |               | String: Keyboard variant (`xkb`)                                                                        |
-| `pywm.xkb_options`                   |               | String: Keyboard options (`xkb`)                                                                        |
-| `pywm.outputs`                       |               | List of dicts: Output configuration (see next lines)                                                    |
-| `pywm.output.name`                   | `""`          | String: Name of output to attach config to actual output                                                |
-| `pywm.output.scale`                  | `1.0`         | Number: HiDPI scale of output                                                                           |
-| `pywm.output.width`                  | `0`           | Integer: Output width (or zero to use preferred)                                                        |
-| `pywm.output.height`                 | `0`           | Integer: Output height (or zero to use preferred)                                                       |
-| `pywm.output.mHz`                    | `0`           | Integer: Output refresh rate in milli Hertz (or zero to use preferred)                                  |
-| `pywm.output.pos_x`                  | `None`        | Integer: Output position x in layout (or None to be placed automatically)                               |
-| `pywm.output.pos_y`                  | `None`        | Integer: Output position y in layout (or None to be placed automatically)                               |
-| `pywm.xcursor_theme`                 |               | String: `XCursor` theme (if not set, read from; if set, exported to `XCURSOR_THEME`)                    |
-| `pywm.xcursor_size`                  | `24`          | Integer: `XCursor` size (if not set, read from; if set, exported to `XCURSOR_SIZE`)                     |
-| `pywm.tap_to_click`                  | `True`        | Boolean: On touchpads use tap for click enter                                                           |
-| `pywm.natural_scroll`                | `True`        | Boolean: On touchpads use natural scrolling enter                                                       |
-| `pywm.focus_follows_mouse`           | `True`        | Boolean: `Focus` window upon mouse enter                                                                |
-| `pywm.contstrain_popups_to_toplevel` | `False`       | Boolean: Try to keep popups contrained within their window                                              |
-| `pywm.encourage_csd`                 | `True`        | Boolean: Encourage clients to show client-side-decorations (see `wlr_server_decoration_manager`)        |
-| `pywm.debug`                         | `False`       | Boolean: Loglevel debug plus output debug information to stdout on every F1 press                       |
-| `pywm.texture_shaders`               | `basic`       | String: Shaders to use for texture rendering (see `src/wm/shaders/texture`)                             |
-| `pywm.renderer_mode`                 | `pywm`        | String: Renderer mode, `pywm` (the one of newm, needed for blur), `wlr` (the one of wlroots) |
+| `wm`                               |               | Dictionary: see possible keys below                   |
+| `wm.enable_xwayland`               | `True`        | Boolean: X11 programs, `Xwayland` is started with the first and ends after the last one                 |
+| `wm.xkb_model`                     |               | String: Keyboard model (`xkb`)                                                                          |
+| `wm.xkb_layout`                    |               | String: Keyboard layout (`xkb`)                                                                         |
+| `wm.xkb_variant`                   |               | String: Keyboard variant (`xkb`)                                                                        |
+| `wm.xkb_options`                   |               | String: Keyboard options (`xkb`)                                                                        |
+| `wm.repeat_rate`                   | `25`          | Integer: Repetitions per second of a key held down, `0` for none                                        |
+| `wm.repeat_delay`                  | `600`         | Integer: Milliseconds until they start                                                                  |
+| `wm.xcursor_theme`                 |               | String: `XCursor` theme (if not set, read from; if set, exported to `XCURSOR_THEME`)                    |
+| `wm.xcursor_size`                  | `24`          | Integer: `XCursor` size (if not set, read from; if set, exported to `XCURSOR_SIZE`)                     |
+| `wm.tap_to_click`                  | `True`        | Boolean: On touchpads use tap for click enter                                                           |
+| `wm.natural_scroll`                | `True`        | Boolean: On touchpads use natural scrolling enter                                                       |
+| `wm.focus_follows_mouse`           | `True`        | Boolean: `Focus` window upon mouse enter                                                                |
+| `wm.constrain_popups_to_toplevel` | `False`       | Boolean: Try to keep popups contrained within their window                                              |
+| `wm.encourage_csd`                 | `True`        | Boolean: Encourage clients to show client-side-decorations (see `wlr_server_decoration_manager`)        |
+| `wm.debug`                         | `False`       | Boolean: Loglevel debug plus output debug information to stdout on every F1 press                       |
+| `wm.texture_shaders`               | `basic`       | String: Shaders to use for texture rendering (see `src/wm/shaders/texture`)                             |
+| `wm.renderer_mode`                 | `newm`        | String: Renderer mode, `newm` (the one of newm, needed for blur), `wlr` (the one of wlroots) |
 
 ### Config: Transform
 
 0 is normal, and 1, 2, 3 is by 90, 180 and 270 degrees. 4 to 7 are the same, but flipped. In Python there are names for them as well:
 
 ```python
-from pywm import PYWM_TRANSFORM_90, PYWM_TRANSFORM_FLIPPED_180
+from newm import TRANSFORM_90, TRANSFORM_FLIPPED_180
 ```
 
 ### Config: General appearance
@@ -103,7 +98,7 @@ Some basic appearence and animation related configuration:
 | `view.padding`                  | `6`           | Number: Padding around windows in normal mode (pixels)                                                                                                                             |
 | `view.fullscreen_padding`       | `0`           | Number: Padding around windows when they are in fullscreen (pixels)                                                                                                                |
 | `interpolation.size_adjustment` | `.5`          | Number: When window size adjustments of windows (slow) happen during gestures and animations, let them take place at the middle (`.5`) or closer to start / end (`.1` / `.9` e.g.) |
-| `pywm.resize_blend_time`        | `0.15`        | Number: Seconds to blend from the old into the new contents of a window when its size is adjusted during an animation (`0` to switch at once) |
+| `wm.resize_blend_time`        | `0.15`        | Number: Seconds to blend from the old into the new contents of a window when its size is adjusted during an animation (`0` to switch at once) |
 
 A very basic server-side decoration implementation is available (unicolor rounded corners border around a view). This will be displayed on views requesting SSDs and floating views.
 
@@ -129,8 +124,8 @@ Also a border highlight can be displayed around focused windows:
 |`focus.reactive`                 |`False`        | The border lights up where the cursor gets close to it, with or without a gradient |
 |`focus.reactive_distance`        |`200`          | Pixels from which on it does |
 |`focus.reactive_strength`        |`1`            | `0.5` is subtle, `2` a lot |
-|`focus.distance`                 |`4`            | Width of the border                                      |
-|`focus.width`                    |`2`            | Distance to view                                         |
+|`focus.distance`                 |`4`            | Distance to the window                                   |
+|`focus.width`                    |`2`            | Width of the border                                      |
 |`focus.animate_on_change`        |`False`        | Show an animation when focus changes                     |
 |`focus.anim_time`                |`0.3`          | Timescale of this animation                              |
 
@@ -162,7 +157,7 @@ The most important configuration options with regard to behaviour are `mod` and 
 
 The following rules can be used in `view.rules`:
 - `opacity` (e.g. `lambda view: {'opacity': 0.8 }`): Set transparency of view.
-- `blur` (e.g. `lambda view: { 'blur': { 'raidus': 5, passes: 2 }}`): Apply background Kawase blur with radius and passes.
+- `blur` (e.g. `lambda view: { 'blur': { 'radius': 5, 'passes': 2 }}`): Apply background Kawase blur with radius and passes.
 - `shadow` (e.g. `lambda view: { 'shadow': False }`): No shadow for this window.
 - `float`, `float_size` (oprional) and `float_pos` (optional), e.g. `lambda view: { 'float': True, 'float_size': (300, 300), 'float_pos': (0.5, 0.5)}`: Always open certain views floating, possibly supplying size and position.
 

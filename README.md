@@ -7,6 +7,11 @@ newm-next, a Wayland compositor which arranges windows on an endless wall, as tw
 
 A frontend only turns a configuration file into a `struct newm_value` and calls `newm_main`. There are [newm-next-py](https://github.com/CRAG666/newm-next-py) and [newm-next-lua](https://github.com/CRAG666/newm-next-lua), use the `install.sh` of one of them to install newm. `tests/newm_host.c` is a frontend for JSON.
 
+| | |
+|---|---|
+| ![Desktop with awww as wallpaper and widgets made with Quickshell](./doc/images/desktop.jpg) | ![Tiled windows](./doc/images/windows.jpg) |
+| ![Overview of the wall with two blocks of windows](./doc/images/blocks.jpg) | ![Switching windows with a launcher made with Quickshell](./doc/images/window-switcher.jpg) |
+
 ## Build
 
 Needs meson (>= 1.3), ninja, a C compiler, python (generates the shaders), json-c, cairo, gdk-pixbuf, pam, libsystemd and the [dependencies of wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/0.20.3/README.md#building), including EGL, GLESv2, libinput, libseat, hwdata, libdisplay-info and xwayland.
@@ -41,9 +46,10 @@ It prints text on a terminal and JSON otherwise. The protocol of the socket is d
 
 ## Documentation
 
-- [Configuration](./doc/config.md) and [actions](./doc/actions.md)
+- [Configuration](./doc/config.md), [actions](./doc/actions.md) and [scripting](./doc/scripting.md)
 - [Blocks](./doc/blocks.md), [look and feel](./doc/look_and_feel.md), [tips and tricks](./doc/tips_and_tricks.md)
 - [Desktop shell](./shell/README.md), or [components of your own](./doc/components.md): lock screen, launcher, bar, Quickshell
+- [Agents](./doc/agents.md): let Claude Code and others see and use the desktop, or your scripts
 - [Environment variables for Wayland](./doc/env_wayland.md), [systemd](./doc/systemd.md)
 
 ## Wayland protocols

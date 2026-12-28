@@ -1,8 +1,28 @@
-/* A frontend without a language: The configuration is JSON */
+/*
+ * A frontend without a language: The configuration is JSON. It prints the events given as "log", and evaluates
+ * [action, arguments, ..]. An argument "print" is a function
+ */
 #include <json.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "newm/newm.h"
+
+static struct newm_value* print(void* data, size_t argc, struct newm_value* const* argv){
+    struct newm_value* line = newm_list();
+    newm_list_add(line, newm_string(data));
+    for(size_t i=0; i<argc; i++) newm_list_add(line, newm_ref(argv[i]));
+    struct json_object* json = newm_to_json(line);
+    fprintf(stderr, "PRINT %s\n", json_object_to_json_string(json));
+    json_object_put(json);
+    newm_unref(line);
+    return NULL;
+}
+
+static struct newm_value* new_print(const char* name){
+    return newm_function(print, free, strdup(name));
+}
 
 static struct newm_value* load(const char* path, char** error){
     struct json_object* json = json_object_from_file(path);
@@ -12,7 +32,30 @@ static struct newm_value* load(const char* path, char** error){
     }
     struct newm_value* config = newm_from_json(json);
     json_object_put(json);
-    return config;
+    const struct newm_value* log = newm_get(config, "log");
+    for(size_t i=0; i<newm_length(log) && !*error; i++){
+        struct newm_value* arguments[] = { newm_at(log, i), new_print(newm_to_string(newm_at(log, i), "")) };
+        newm_unref(newm_action("on", 2, arguments, error));
+        newm_unref(arguments[1]);
+    }
+    if(!*error) return config;
+    newm_unref(config);
+    return NULL;
+}
+
+static struct newm_value* eval(const char* code, char** error){
+    struct json_object* json = json_tokener_parse(code);
+    struct newm_value* given = newm_from_json(json), *arguments = newm_list();
+    json_object_put(json);
+    const char* name = newm_to_string(newm_at(given, 0), "");
+    for(size_t i=1; i<newm_length(given); i++){
+        struct newm_value* item = newm_at(given, i);
+        newm_list_add(arguments, strcmp(newm_to_string(item, ""), "print") ? newm_ref(item) : new_print(name));
+    }
+    struct newm_value* result = newm_action(name, newm_length(arguments), arguments->list.items, error);
+    newm_unref(arguments);
+    newm_unref(given);
+    return result;
 }
 
 int main(int argc, char** argv){
@@ -21,7 +64,8 @@ int main(int argc, char** argv){
         .extension = "json",
         .default_config = "/nonexistent",
         .session_command = "newm-test",
-        .load = load
+        .load = load,
+        .eval = eval
     };
     return newm_main(argc, argv, &frontend);
 }

@@ -38,6 +38,7 @@
 #include "wm/wm_session_lock.h"
 #include "wm/wm_input_method.h"
 #include "wm/wm_ipc.h"
+#include "wm/wm_memory.h"
 #include "wm/wm_util.h"
 #include "wm/wm.h"
 #include "wm/wm_seat.h"
@@ -56,6 +57,8 @@
 #include "wm/wm_widget.h"
 #include "wm/wm_view.h"
 #include "wm/wm_drag.h"
+
+#define TRIM_DELAY_MS 10000
 
 
 /*
@@ -332,12 +335,6 @@ static void handle_session_active(struct wl_listener* listener, void* data){
     }
 }
 
-static void handle_ready(struct wl_listener* listener, void* data){
-    wlr_log(WLR_DEBUG, "Server: Ready");
-
-    wm_callback_ready();
-}
-
 static int callback_timer_handler(void* data){
     struct wm_server* server = data;
 
@@ -355,6 +352,27 @@ static int callback_timer_handler(void* data){
     }
 
     return 0;
+}
+
+static int handle_trim(void* data){
+    struct wm_server* server = data;
+    server->trim_pending = server->drawn && server->trimmed;
+    if(server->trim_pending){
+        server->drawn = false;
+        wl_event_source_timer_update(server->trim_timer, TRIM_DELAY_MS);
+    }else{
+        wm_memory_trim();
+        server->trimmed = true;
+    }
+    return 0;
+}
+
+void wm_server_note_drawn(struct wm_server* server){
+    server->drawn = true;
+    if(server->trim_pending) return;
+    server->trim_pending = true;
+    server->drawn = false;
+    wl_event_source_timer_update(server->trim_timer, TRIM_DELAY_MS);
 }
 
 static void apply_constant_damage_mode(struct wm_server* server, int mode){
@@ -443,7 +461,7 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->wlr_data_device_manager = wlr_data_device_manager_create(server->wl_display);
     assert(server->wlr_data_device_manager);
 
-    server->wlr_xdg_shell = wlr_xdg_shell_create(server->wl_display, 2);
+    server->wlr_xdg_shell = wlr_xdg_shell_create(server->wl_display, 5);
     assert(server->wlr_xdg_shell);
 
     server->wlr_layer_shell = wlr_layer_shell_v1_create(server->wl_display, 4);
@@ -472,8 +490,9 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
 #ifdef WM_HAS_XWAYLAND
     server->wlr_xwayland = NULL;
     if(config->enable_xwayland){
-        server->wlr_xwayland = wlr_xwayland_create(server->wl_display, server->wlr_compositor, false);
-        assert(server->wlr_xwayland);
+        /* Xwayland takes 100 MB: Only runs as long as there are X11 programs */
+        server->wlr_xwayland = wlr_xwayland_create(server->wl_display, server->wlr_compositor, true);
+        if(!server->wlr_xwayland) wlr_log(WLR_ERROR, "Cannot provide X11, only Wayland programs are going to work");
     }
 #endif
 
@@ -561,18 +580,14 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     if(server->wlr_xwayland){
         server->new_xwayland_surface.notify = handle_new_xwayland_surface;
         wl_signal_add(&server->wlr_xwayland->events.new_surface, &server->new_xwayland_surface);
-
-       /*
-        * Due to the unfortunate handling of XWayland forks via SIGUSR1, we need to be sure not
-        * to create any threads before the XWayland server is ready
-        */
-        server->xwayland_ready.notify = handle_ready;
-        wl_signal_add(&server->wlr_xwayland->events.ready, &server->xwayland_ready);
     }
 #endif
 
     server->callback_timer = wl_event_loop_add_timer(
         server->wl_event_loop, callback_timer_handler, server);
+
+    server->trim_timer = wl_event_loop_add_timer(server->wl_event_loop, handle_trim, server);
+    server->trim_pending = server->drawn = server->trimmed = false;
 
     atomic_init(&server->damage_mode_requested, -1);
     atomic_init(&server->damage_update_requested, false);
@@ -583,7 +598,6 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
 
     server->lock_perc = 0.0;
 
-    server->wlr_xcursor_manager = NULL;
     wm_server_reconfigure(server);
 
     server->constant_damage_mode = 0;
@@ -616,6 +630,7 @@ void wm_server_destroy(struct wm_server* server){
     server->wm_ipc = NULL;
 
     wl_event_source_remove(server->callback_timer);
+    wl_event_source_remove(server->trim_timer);
     wl_event_source_remove(server->damage_request_source);
     close(server->damage_request_fd);
     server->damage_request_fd = -1;
@@ -623,7 +638,6 @@ void wm_server_destroy(struct wm_server* server){
 #ifdef WM_HAS_XWAYLAND
     if(server->wlr_xwayland){
         wl_list_remove(&server->new_xwayland_surface.link);
-        wl_list_remove(&server->xwayland_ready.link);
         wlr_xwayland_destroy(server->wlr_xwayland);
     }
 #endif
@@ -647,7 +661,6 @@ void wm_server_destroy(struct wm_server* server){
     wm_layout_destroy(server->wm_layout);
     wlr_allocator_destroy(server->wlr_allocator);
     wm_renderer_destroy(server->wm_renderer);
-    wlr_xcursor_manager_destroy(server->wlr_xcursor_manager);
     wm_config_destroy(server->wm_config);
 
     free(server->wm_input_method);
@@ -814,16 +827,12 @@ void wm_server_reconfigure(struct wm_server* server){
             ? WLR_SERVER_DECORATION_MANAGER_MODE_CLIENT
             : WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
 
-    if(server->wlr_xcursor_manager){
-        wlr_xcursor_manager_destroy(server->wlr_xcursor_manager);
-    }
-    wlr_log(WLR_DEBUG, "Loading cursor theme %s", server->wm_config->xcursor_theme);
-    server->wlr_xcursor_manager = wlr_xcursor_manager_create(server->wm_config->xcursor_theme, server->wm_config->xcursor_size);
-    assert(server->wlr_xcursor_manager);
-
 #ifdef WM_HAS_XWAYLAND
-    struct wlr_xcursor* xcursor = wlr_xcursor_manager_get_xcursor(server->wlr_xcursor_manager, "left_ptr", 1);
-    if(server->wlr_xwayland && xcursor){
+    if(!server->wlr_xwayland) return;
+    struct wlr_xcursor_manager* xcursor_manager = server->wm_seat->wm_cursor->wlr_xcursor_manager;
+    wlr_xcursor_manager_load(xcursor_manager, 1.);
+    struct wlr_xcursor* xcursor = wlr_xcursor_manager_get_xcursor(xcursor_manager, WM_CURSOR_DEFAULT_IMAGE, 1.);
+    if(xcursor){
         struct wlr_xcursor_image* image = xcursor->images[0];
         wlr_xwayland_set_cursor(server->wlr_xwayland,
                 wlr_xcursor_image_get_buffer(image), image->hotspot_x, image->hotspot_y);

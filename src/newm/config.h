@@ -11,7 +11,7 @@
  */
 #define NEWM_CONFIG_KEYS(NUMBER, BOOL, TRISTATE, STRING, OPTIONAL, VALUE) \
     VALUE(outputs, "outputs") \
-    VALUE(core, "pywm") \
+    VALUE(core, "wm") \
     VALUE(key_bindings, "key_bindings") \
     VALUE(on_startup, "on_startup") \
     VALUE(on_reconfigure, "on_reconfigure") \

@@ -1,10 +1,20 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <assert.h>
+#include <drm_fourcc.h>
+#include <errno.h>
+#include <glob.h>
+#include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <wayland-server.h>
+#include <wlr/render/egl.h>
+#include <wlr/render/gles2.h>
+#include <wlr/render/pixman.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
@@ -13,11 +23,14 @@
 #include "wm/wm_output.h"
 #include "wm/wm_renderer.h"
 #include "wm/wm_server.h"
+#include "wm/wm_shader_cache.h"
+#include "wm/wm_upload.h"
 #include "wm/wm_config.h"
 
 #ifdef WM_CUSTOM_RENDERER
 
 /* Private to wlroots - the reason for linking it statically */
+#include <GLES3/gl3.h>
 #include <render/gles2.h>
 #include <util/matrix.h>
 
@@ -478,10 +491,93 @@ static void render_primitive_with_matrix(
 #endif
 
 
+static bool only_nvidia(void){
+    glob_t drivers;
+    bool only = !glob("/sys/class/drm/renderD*/device/driver", 0, NULL, &drivers);
+    for(size_t i=0; only && i<drivers.gl_pathc; i++){
+        char target[PATH_MAX];
+        ssize_t length = readlink(drivers.gl_pathv[i], target, sizeof(target) - 1);
+        target[length > 0 ? length : 0] = 0;
+        const char* name = strrchr(target, '/');
+        only = name && !strcmp(name, "/nvidia");
+    }
+    globfree(&drivers);
+    return only;
+}
+
+#define NVIDIA_EGL_VENDOR "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
+
+/* The driver keeps 14 MB for its shader cache, and 10 MB for Mesa if it gets loaded as well */
+static const struct { const char* name, *value; } nvidia_env[] = {
+    { "__GL_SHADER_DISK_CACHE", "0" },
+    { "__EGL_VENDOR_LIBRARY_FILENAMES", NVIDIA_EGL_VENDOR },
+};
+#define N_NVIDIA_ENV (sizeof(nvidia_env) / sizeof(nvidia_env[0]))
+
+static void set_nvidia_env(bool set[N_NVIDIA_ENV]){
+    bool usable = only_nvidia() && !access(NVIDIA_EGL_VENDOR, R_OK) &&
+        !getenv("__EGL_VENDOR_LIBRARY_DIRS") && !getenv("WLR_RENDERER_ALLOW_SOFTWARE");
+    for(size_t i=0; i<N_NVIDIA_ENV; i++){
+        set[i] = usable && !getenv(nvidia_env[i].name);
+        if(set[i]) setenv(nvidia_env[i].name, nvidia_env[i].value, true);
+    }
+}
+
+/* Programs started by the compositor do not inherit it */
+static void unset_nvidia_env(const bool set[N_NVIDIA_ENV]){
+    for(size_t i=0; i<N_NVIDIA_ENV; i++) if(set[i]) unsetenv(nvidia_env[i].name);
+}
+
+#ifdef WM_CUSTOM_RENDERER
+static void compile_shaders(struct wm_renderer* renderer){
+    struct wlr_gles2_renderer *gles2_renderer = gles2_get_renderer(renderer->wlr_renderer);
+    struct wlr_egl_context prev_ctx;
+    bool current = wlr_egl_make_current(gles2_renderer->egl, &prev_ctx);
+    assert(current);
+    wm_texture_shaders_init(renderer);
+    wm_primitive_shaders_init(renderer);
+    wm_renderer_init_quad_shaders(renderer);
+    wlr_egl_restore_context(&prev_ctx);
+}
+#endif
+
+/* In a process of its own, as the memory of the compiler is only returned when it ends */
+static void fill_shader_cache(struct wm_renderer* renderer, struct wm_server* server){
+    pid_t pid = fork();
+    if(pid < 0){
+        wlr_log_errno(WLR_ERROR, "Cannot fill the shader cache");
+        return;
+    }
+    if(pid){
+        while(waitpid(pid, NULL, 0) < 0 && errno == EINTR);
+        return;
+    }
+    wlr_log_init(WLR_ERROR, NULL);
+    wm_shader_cache_record();
+    renderer->wlr_renderer = wlr_renderer_autocreate(server->wlr_backend);
+    if(!renderer->wlr_renderer || !wlr_renderer_is_gles2(renderer->wlr_renderer)) _exit(1);
+#ifdef WM_CUSTOM_RENDERER
+    compile_shaders(renderer);
+#endif
+    wm_shader_cache_save();
+    _exit(0);
+}
+
 void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     renderer->wm_server = server;
 
+    bool nvidia_env_set[N_NVIDIA_ENV];
+    set_nvidia_env(nvidia_env_set);
+    const char* requested = getenv("WLR_RENDERER");
+    bool cached = only_nvidia() && (!requested || !strcmp(requested, "gles2"));
+    if(cached && !wm_shader_cache_valid()) fill_shader_cache(renderer, server);
+    if(cached && wm_shader_cache_valid()) wm_shader_cache_begin();
+
     renderer->wlr_renderer = wlr_renderer_autocreate(server->wlr_backend);
+    if(!renderer->wlr_renderer && !requested){
+        wlr_log(WLR_ERROR, "No usable OpenGL ES driver, drawing with the CPU");
+        renderer->wlr_renderer = wlr_pixman_renderer_create();
+    }
     assert(renderer->wlr_renderer);
 
     wlr_renderer_init_wl_display(renderer->wlr_renderer, server->wl_display);
@@ -500,20 +596,11 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     renderer->primitive_shader_selected = NULL;
 
     if(wlr_renderer_is_gles2(renderer->wlr_renderer)){
-
-        struct wlr_gles2_renderer *gles2_renderer = gles2_get_renderer(renderer->wlr_renderer);
-        struct wlr_egl_context prev_ctx;
-        bool current = wlr_egl_make_current(gles2_renderer->egl, &prev_ctx);
-        assert(current);
-        wm_texture_shaders_init(renderer);
-        wm_primitive_shaders_init(renderer);
-        wm_renderer_init_quad_shaders(renderer);
+        compile_shaders(renderer);
         renderer->selected_buffer = 0;
 
         wm_renderer_select_texture_shaders(renderer, server->wm_config->texture_shaders);
         renderer->primitive_shader_selected = renderer->primitive_shaders;
-
-        wlr_egl_restore_context(&prev_ctx);
     }else{
         renderer->mode = WM_RENDERER_WLR;
         wlr_log(WLR_INFO, "Not using GLES2 - custom renderer disabled");
@@ -522,6 +609,41 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     renderer->mode = WM_RENDERER_WLR;
 #endif
 
+    wm_shader_cache_end();
+    if(wlr_renderer_is_gles2(renderer->wlr_renderer)){
+        /* From now on always current: To release it, as wlroots does after every frame, takes longer than to draw one with NVIDIA */
+        struct wlr_egl* egl = wlr_gles2_renderer_get_egl(renderer->wlr_renderer);
+        bool current = eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, wlr_egl_get_context(egl));
+        assert(current);
+        wm_upload_init();
+    }
+    unset_nvidia_env(nvidia_env_set);
+}
+
+#ifdef WM_CUSTOM_RENDERER
+/* For the bound texture. Immutable if possible: Otherwise NVIDIA's driver keeps up to 20 MB mapped */
+static void allocate_texture(GLenum sized, GLenum format, int width, int height){
+    int version = 0;
+    sscanf((const char*)glGetString(GL_VERSION), "OpenGL ES %d", &version);
+    while(glGetError() != GL_NO_ERROR);
+    if(version >= 3) glTexStorage2D(GL_TEXTURE_2D, 1, sized, width, height);
+    if(version >= 3 && glGetError() == GL_NO_ERROR) return;
+    glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, NULL);
+}
+#endif
+
+#define PIXMAN_MAX_SIZE 32767
+
+int wm_renderer_max_texture_size(struct wm_renderer* renderer){
+    int size = PIXMAN_MAX_SIZE;
+#ifdef WM_CUSTOM_RENDERER
+    struct wlr_egl_context prev_ctx;
+    if(wlr_renderer_is_gles2(renderer->wlr_renderer) && wlr_egl_make_current(gles2_get_renderer(renderer->wlr_renderer)->egl, &prev_ctx)){
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &size);
+        wlr_egl_restore_context(&prev_ctx);
+    }
+#endif
+    return size;
 }
 
 #ifdef WM_CUSTOM_RENDERER
@@ -538,19 +660,13 @@ void wm_renderer_buffers_init(struct wm_renderer_buffers* buffers, struct wm_ren
 
     glGenFramebuffers(1, &buffers->frame_buffer);
     glGenTextures(1, &buffers->frame_buffer_tex);
-    glGenRenderbuffers(1, &buffers->frame_buffer_rbo);
 
     glBindTexture(GL_TEXTURE_2D, buffers->frame_buffer_tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+    allocate_texture(GL_RGB8, GL_RGB, width, height);
     glBindTexture(GL_TEXTURE_2D, 0);
 
     glBindFramebuffer(GL_FRAMEBUFFER, buffers->frame_buffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, buffers->frame_buffer_tex, 0);
-
-    glBindRenderbuffer(GL_RENDERBUFFER, buffers->frame_buffer_rbo); 
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);  
-    glBindRenderbuffer(GL_RENDERBUFFER, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, buffers->frame_buffer_rbo);
 
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -566,17 +682,11 @@ void wm_renderer_buffers_init(struct wm_renderer_buffers* buffers, struct wm_ren
         glGenTextures(1, &buffers->downsample_buffers_tex[i]);
 
         glBindTexture(GL_TEXTURE_2D, buffers->downsample_buffers_tex[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, ds_width, ds_height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+        allocate_texture(GL_RGB8, GL_RGB, ds_width, ds_height);
         glBindTexture(GL_TEXTURE_2D, 0);
 
         glBindFramebuffer(GL_FRAMEBUFFER, buffers->downsample_buffers[i]);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, buffers->downsample_buffers_tex[i], 0);
-
-        glGenRenderbuffers(1, &buffers->downsample_buffers_rbo[i]);
-        glBindRenderbuffer(GL_RENDERBUFFER, buffers->downsample_buffers_rbo[i]); 
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, ds_width, ds_height);  
-        glBindRenderbuffer(GL_RENDERBUFFER, 0);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, buffers->downsample_buffers_rbo[i]);
 
         assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -596,12 +706,10 @@ void wm_renderer_buffers_destroy(struct wm_renderer_buffers* buffers){
     assert(current);
 
     glDeleteFramebuffers(1, &buffers->frame_buffer);
-    glDeleteRenderbuffers(1, &buffers->frame_buffer_rbo);
     glDeleteTextures(1, &buffers->frame_buffer_tex);
 
     for(int i=0; i<WM_RENDERER_DOWNSAMPLE_BUFFERS; i++){
         glDeleteFramebuffers(1, &buffers->downsample_buffers[i]);
-        glDeleteRenderbuffers(1, &buffers->downsample_buffers_rbo[i]);
         glDeleteTextures(1, &buffers->downsample_buffers_tex[i]);
     }
 
@@ -655,6 +763,7 @@ void wm_renderer_to_buffer(struct wm_renderer* renderer, unsigned int buffer){
         if(buffer == 0){
             glBindFramebuffer(GL_FRAMEBUFFER, renderer->output_frame_buffer);
         }else{
+            wm_renderer_buffers_ensure(renderer, renderer->current);
             glBindFramebuffer(GL_FRAMEBUFFER, renderer->current->renderer_buffers->frame_buffer);
         }
         renderer->selected_buffer = buffer;
@@ -678,12 +787,6 @@ static void output_matrix(float mat[static 9], struct wlr_output* output){
 #endif
 
 bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer) {
-#ifdef WM_CUSTOM_RENDERER
-    if(renderer->mode == WM_RENDERER_CUSTOM){
-        wm_renderer_buffers_ensure(renderer, output);
-    }
-#endif
-
     /* If using GLES2, this makes the context current until submit */
     renderer->pass = wlr_renderer_begin_buffer_pass(renderer->wlr_renderer, buffer, NULL);
     if(!renderer->pass) return false;

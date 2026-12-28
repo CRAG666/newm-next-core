@@ -88,7 +88,7 @@ def rules(view):
 view = {'rules': rules}
 ```
 
-When a window gets its new size during an animation, its old contents blend into the new ones (`pywm = {'resize_blend_time': .15}`, `0` to
+When a window gets its new size during an animation, its old contents blend into the new ones (`wm = {'resize_blend_time': .15}`, `0` to
 disable). Some applications wait before they redraw, for kitty add `resize_debounce_time 0 0` to `kitty.conf`.
 
 As plain as possible, also saves some work for the GPU: `anim_curve = 'linear'` and `view = {'shadow': {'enabled': False}}`.

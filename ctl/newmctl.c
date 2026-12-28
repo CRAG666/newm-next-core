@@ -3,17 +3,15 @@
 #include <getopt.h>
 #include <glob.h>
 #include <json.h>
-#include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <sys/un.h>
 #include <unistd.h>
 
-#define TIMEOUT_SECONDS 5
+#include "agent.h"
+#include "connection.h"
+
 #define MAX_WORDS 64
 
 static const char usage[] =
@@ -54,159 +52,28 @@ static const char usage[] =
     "      Several settings are applied at once. Valid until the configuration is reloaded.\n"
     "  window <window> focus | close | kill | fullscreen [on|off|toggle]\n"
     "      <window> is an id, active, app:<app_id> or title:<part of the title>\n"
+    "  window <window> click <x> <y> [left|right|middle] [<count>] | hover|press|release <x> <y> [<button>] |\n"
+    "      drag <x> <y> <to x> <to y> | scroll <x> <y> <steps down> [<steps right>] | type <text> | key <key>[+<key> ..] ..\n"
+    "      Coordinates are those of the window, wherever it is\n"
     "  input <setting> <value>\n"
     "      layout next|prev|<index> | tap on|off | natural-scroll on|off | focus-follows-mouse on|off |\n"
     "      xkb-model | xkb-layout | xkb-variant | xkb-options <value>\n"
     "  cursor <x> <y>         Move the pointer\n"
     "  subscribe <event> ..   window, workspace, output, input, lock, shutdown\n"
+    "  screenshot <file> [<window>|output:<name>]\n"
+    "      PNG of the screen or of a window, visible or not. - is the standard output\n"
+    "  open <command> ..      Start a program, and print its window as soon as there is one\n"
+    "  wait <text> [<seconds>]  Until there is a window whose title or app_id contains the text\n"
+    "  mcp                    Server of the Model Context Protocol at standard input and output, for agents\n"
+    "  eval <code>            Run code in the configuration, e.g. 'newm.views()'\n"
     "  dispatch <command> ..  Skip the queries, for commands of the frontend named like one\n"
     "  Everything else is up to the frontend, e.g. lock, update-config, overview, terminate\n";
 
 enum format { FORMAT_AUTO, FORMAT_PRETTY, FORMAT_JSON, FORMAT_RAW, FORMAT_QUIET };
 
-struct connection {
-    int fd;
-    char* received;
-    size_t size;
-    size_t capacity;
-    size_t consumed;
-};
-
-static void die(const char* format, ...) __attribute__((noreturn, format(printf, 1, 2)));
-static void die(const char* format, ...){
-    va_list args;
-    va_start(args, format);
-    fputs("newmctl: ", stderr);
-    vfprintf(stderr, format, args);
-    fputc('\n', stderr);
-    va_end(args);
-    exit(EXIT_FAILURE);
-}
-
-/*
- * Connection
- */
-static int try_connect(const char* path){
-    struct sockaddr_un address = { .sun_family = AF_UNIX };
-    if(strlen(path) >= sizeof(address.sun_path)) return -1;
-    strcpy(address.sun_path, path);
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if(fd < 0) return -1;
-    if(connect(fd, (struct sockaddr*)&address, sizeof(address))){
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
-
-static const char* get_runtime_dir(void){
-    const char* directory = getenv("XDG_RUNTIME_DIR");
-    if(!directory) die("XDG_RUNTIME_DIR is not set");
-    return directory;
-}
-
-static void find_sockets(glob_t* sockets){
-    char* pattern;
-    if(asprintf(&pattern, "%s/newmctl-*.sock", get_runtime_dir()) < 0) die("Out of memory");
-    int error = glob(pattern, 0, NULL, sockets);
-    free(pattern);
-    if(error && error != GLOB_NOMATCH) die("Could not list the sockets");
-}
-
-static int connect_only_instance(void){
-    glob_t sockets = {0};
-    find_sockets(&sockets);
-    int found = -1;
-    for(size_t i=0; i<sockets.gl_pathc; i++){
-        int fd = try_connect(sockets.gl_pathv[i]);
-        if(fd < 0) continue;
-        if(found >= 0) die("Several instances are running, choose one of 'newmctl instances' by --instance");
-        found = fd;
-    }
-    globfree(&sockets);
-    if(found < 0) die("newm is not running");
-    return found;
-}
-
-static int connect_to(const char* path){
-    if(!path) path = getenv("NEWMCTL_SOCKET");
-    if(!path) return connect_only_instance();
-    int fd = try_connect(path);
-    if(fd < 0) die("Could not connect to %s: %m", path);
-    return fd;
-}
-
-static void set_timeout(int fd, int seconds){
-    struct timeval timeout = { .tv_sec = seconds };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-}
-
-static void send_request(struct connection* connection, const char* key, struct json_object* value){
-    struct json_object* request = json_object_new_object();
-    json_object_object_add(request, key, value);
-    char* line;
-    int length = asprintf(&line, "%s\n", json_object_to_json_string_ext(request, JSON_C_TO_STRING_PLAIN));
-    if(length < 0) die("Out of memory");
-    for(int sent=0; sent<length;){
-        ssize_t n = send(connection->fd, line + sent, length - sent, MSG_NOSIGNAL);
-        if(n < 0) die("Could not send: %m");
-        sent += n;
-    }
-    free(line);
-    json_object_put(request);
-}
-
-/* Returns NULL if the connection has been closed */
-static struct json_object* receive(struct connection* connection){
-    size_t searched = connection->consumed;
-    while(true){
-        char* start = connection->received + connection->consumed;
-        char* newline = connection->size > searched ?
-            memchr(connection->received + searched, '\n', connection->size - searched) : NULL;
-        if(newline){
-            *newline = '\0';
-            connection->consumed = newline + 1 - connection->received;
-            struct json_object* message = json_tokener_parse(start);
-            if(!message) die("Received an invalid message");
-            return message;
-        }
-
-        if(connection->consumed > 0){
-            connection->size -= connection->consumed;
-            memmove(connection->received, start, connection->size);
-            connection->consumed = 0;
-        }
-        searched = connection->size;
-        if(connection->size == connection->capacity){
-            connection->capacity = connection->capacity ? 2 * connection->capacity : 1 << 14;
-            connection->received = realloc(connection->received, connection->capacity);
-            if(!connection->received) die("Out of memory");
-        }
-        ssize_t n = recv(connection->fd, connection->received + connection->size, connection->capacity - connection->size, 0);
-        if(n < 0) die("newm does not answer: %m");
-        if(n == 0) return NULL;
-        connection->size += n;
-    }
-}
-
-static struct json_object* receive_reply(struct connection* connection){
-    struct json_object* message = receive(connection);
-    if(!message) die("newm closed the connection");
-    return message;
-}
-
 /*
  * Pretty printing
  */
-static struct json_object* get(struct json_object* object, const char* key){
-    return json_object_object_get(object, key);
-}
-
-static const char* text(struct json_object* object, const char* key){
-    const char* value = json_object_get_string(get(object, key));
-    return value ? value : "Unknown";
-}
-
 static int number(struct json_object* object, const char* key){
     return json_object_get_int(get(object, key));
 }
@@ -475,7 +342,6 @@ static int list_instances(enum format format){
     for(size_t i=0; i<sockets.gl_pathc; i++){
         struct connection connection = { .fd = try_connect(sockets.gl_pathv[i]) };
         if(connection.fd < 0) continue;
-        set_timeout(connection.fd, TIMEOUT_SECONDS);
         send_request(&connection, "query", json_object_new_string("version"));
         struct json_object* reply = receive_reply(&connection);
         struct json_object* version = json_object_get(get(reply, "data"));
@@ -562,8 +428,11 @@ int main(int argc, char** argv){
     }
     if(n_words == 1 && !strcmp(words[0], "instances")) return list_instances(format);
 
-    struct connection connection = { .fd = connect_to(path) };
-    set_timeout(connection.fd, TIMEOUT_SECONDS);
+    if(n_words == 1 && !strcmp(words[0], "mcp")) return agent_serve_mcp(path);
+
+    struct connection connection = open_connection(path);
+    int status = is_batch || is_subscribe ? -1 : agent_run(&connection, n_words, words);
+    if(status >= 0) return status;
     if(is_subscribe) return subscribe(&connection, n_words, words, monitor, format);
     if(is_batch) return batch(&connection, n_words, words, format);
     return request(&connection, n_words, words, format);

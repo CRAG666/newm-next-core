@@ -214,6 +214,9 @@ configure() {
         printf '%s\n' "$text" > "$CONF/config.$EXT"
         CONFIG_SUM=$(checksum)
     fi
+    if [ -d "$PREFIX/share/newm-$EXT/types" ] && [ ! -e "$CONF/.luarc.json" ]; then
+        printf '{ "workspace.library": ["%s"] }\n' "$PREFIX/share/newm-$EXT/types" > "$CONF/.luarc.json"
+    fi
     if [ "$SHELL_UI" = yes ] && [ ! -e "$CONF/shell.json" ]; then
         cat > "$CONF/shell.json" <<EOF
 {

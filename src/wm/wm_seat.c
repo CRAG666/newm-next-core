@@ -126,6 +126,8 @@ void wm_seat_init(struct wm_seat* seat, struct wm_server* server, struct wm_layo
 
     seat->wlr_seat = wlr_seat_create(server->wl_display, "default");
     assert(seat->wlr_seat);
+    /* Even without any device, see wm_remote */
+    wlr_seat_set_capabilities(seat->wlr_seat, WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_POINTER);
 
     seat->wm_cursor = calloc(1, sizeof(struct wm_cursor));
     wm_cursor_init(seat->wm_cursor, seat, layout);
@@ -148,7 +150,7 @@ void wm_seat_init(struct wm_seat* seat, struct wm_server* server, struct wm_layo
     seat->request_set_cursor.notify = handle_request_set_cursor;
     wl_signal_add(&seat->wlr_seat->events.request_set_cursor, &seat->request_set_cursor);
 
-    struct wlr_cursor_shape_manager_v1* cursor_shape_manager = wlr_cursor_shape_manager_v1_create(server->wl_display, 1);
+    struct wlr_cursor_shape_manager_v1* cursor_shape_manager = wlr_cursor_shape_manager_v1_create(server->wl_display, 2);
     assert(cursor_shape_manager);
     seat->request_set_shape.notify = handle_request_set_shape;
     wl_signal_add(&cursor_shape_manager->events.request_set_shape, &seat->request_set_shape);
@@ -217,15 +219,6 @@ void wm_seat_add_input_device(struct wm_seat* seat, struct wlr_input_device* inp
         wlr_log(WLR_DEBUG, "Unsupported input device");
     }
 
-    uint32_t capabilities = 0;
-    if(!wl_list_empty(&seat->wm_keyboards)){
-        capabilities |= WL_SEAT_CAPABILITY_KEYBOARD;
-    }
-    if(!wl_list_empty(&seat->wm_pointers) || !wl_list_empty(&seat->wm_tablet_manager->tablets)){
-        capabilities |= WL_SEAT_CAPABILITY_POINTER;
-    }
-
-    wlr_seat_set_capabilities(seat->wlr_seat, capabilities);
     wm_ipc_input_event(seat->wm_server, input_device, "added");
 }
 

@@ -48,7 +48,6 @@ struct wm_server{
 #ifdef WM_HAS_XWAYLAND
     struct wlr_xwayland* wlr_xwayland;
 #endif
-    struct wlr_xcursor_manager* wlr_xcursor_manager;
     struct wlr_virtual_keyboard_manager_v1* wlr_virtual_keyboard_manager;
     struct wlr_virtual_pointer_manager_v1* wlr_virtual_pointer_manager;
     struct wlr_layer_shell_v1* wlr_layer_shell;
@@ -77,7 +76,6 @@ struct wm_server{
     struct wl_listener new_layer_surface;
     struct wl_listener new_server_decoration;
     struct wl_listener new_xdg_decoration;
-    struct wl_listener xwayland_ready;
     struct wl_listener new_xwayland_surface;
     struct wl_listener set_gamma;
     struct wl_listener request_activate;
@@ -89,6 +87,12 @@ struct wm_server{
 
     int constant_damage_mode;
     struct wl_event_source* callback_timer;
+
+    /* Trims the memory once nothing is drawn any more, and after the start in any case */
+    struct wl_event_source* trim_timer;
+    bool trim_pending;
+    bool drawn; // Since the timer was set
+    bool trimmed;
 
     /* Requests by wm_server_set_constant_damage_mode, handled by the event loop */
     int damage_request_fd;
@@ -113,6 +117,9 @@ void wm_server_set_constant_damage_mode(struct wm_server* server, int mode);
  * Schedule wm_callback_update() after frame present
  */
 void wm_server_schedule_update(struct wm_server* server, struct wm_output* from_output);
+
+/* To be called after every frame */
+void wm_server_note_drawn(struct wm_server* server);
 
 void wm_server_set_locked(struct wm_server* server, double lock_perc);
 bool wm_server_is_locked(struct wm_server* server);

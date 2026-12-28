@@ -1,0 +1,61 @@
+# Agents
+
+A program can see and use the whole desktop: list the windows, take pictures of them, click, type, start programs and arrange everything. This is made for AI agents, and just as useful for scripts and tests.
+
+## Setup
+
+`newmctl mcp` is a server of the [Model Context Protocol](https://modelcontextprotocol.io) at its standard input and output. It is started by the agent, inside of the session:
+
+| Agent                 |                                                                                   |
+|-----------------------|-----------------------------------------------------------------------------------|
+| Claude Code           | `claude mcp add --scope user newm -- newmctl mcp`                                 |
+| pi (>= 1.11)          | `pi mcp add newm --exposure direct -- newmctl mcp`                                |
+| opencode (>= 2.6)     | `opencode mcp add --global newm -- newmctl mcp`                                   |
+| Most of the others    | `{"mcpServers": {"newm": {"command": "newmctl", "args": ["mcp"]}}}`               |
+
+The model has to accept images to make use of the pictures. pi and opencode can also call the tools from scripts of the model: This is what pi does without `--exposure direct`, and opencode unless there is `"codemode": false` next to the `command` in its configuration.
+
+Then ask for something like "open Chrome, look for flights to Oaxaca and show me what you find".
+
+| Tool                              |                                                                                  |
+|-----------------------------------|----------------------------------------------------------------------------------|
+| `windows`                         | What is open, where, and in which block                                          |
+| `overview`                        | Picture of the wall with all windows, and the list                               |
+| `screenshot`                      | Of the screen or a window, or a part of it in full resolution                    |
+| `open`                            | Start a program, returns its window as soon as there is one                      |
+| `wait`                            | Until the title of a window contains a text                                      |
+| `click`, `hover`, `scroll`, `drag`| Coordinates are the pixels of the screenshot of the window                       |
+| `type`, `key`                     | Any Unicode text, combinations like `ctrl+shift+t`                               |
+| `window`                          | Focus, close, fullscreen                                                         |
+| `action`                          | Every one of the [actions](./actions.md)                                         |
+
+## Shell
+
+```sh
+newmctl open google-chrome-stable                 # prints the window
+newmctl screenshot page.png app:google-chrome     # or without a window: the screen
+newmctl window app:google-chrome key ctrl+l
+newmctl window app:google-chrome type "example.org
+"
+newmctl wait "Example Domain" 10
+newmctl window app:google-chrome click 300 200
+```
+
+A window is an id, `active`, `app:<app_id>` or `title:<part of the title>`.
+
+## Good to know
+
+- Windows get the input directly. They may be covered or anywhere on the wall, and your pointer stays where it is. Clicking and typing focus the window though, so that you see what happens; there is a single keyboard focus, which you share with the agent.
+- Neither your keyboard layout nor your key bindings matter for `type` and `key`. The latter are available as `action`.
+- Nothing works while the session is locked, except for a picture of the lock screen. An agent using the desktop counts as activity, so it does not get locked meanwhile.
+- **An agent with access to this can do everything you can**, including running commands and using whatever you are logged in to. Web pages and messages may contain text trying to give it orders. Let the agent ask before it acts, or give it a session or browser profile of its own.
+- Only programs of your user can connect. The socket is `$NEWMCTL_SOCKET`, a sandbox without it has no access.
+
+## A desktop only for the agent
+
+Without any screen, e.g. on a server:
+
+```sh
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 start-newm &
+newmctl instances                                 # its pid, for newmctl --instance <pid> mcp
+```

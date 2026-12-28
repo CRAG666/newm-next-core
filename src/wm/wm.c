@@ -65,13 +65,9 @@ void *run() {
 
     setenv("WAYLAND_DISPLAY", socket, true);
 #ifdef WM_HAS_XWAYLAND
-    if (wm.server->wlr_xwayland) {
-        setenv("DISPLAY", wm.server->wlr_xwayland->display_name, true);
-    }else
+    if (wm.server->wlr_xwayland) setenv("DISPLAY", wm.server->wlr_xwayland->display_name, true);
 #endif
-    {
-        wm_callback_ready();
-    }
+    wm_callback_ready();
 
     /* Main */
     wlr_log(WLR_INFO, "Main...");

@@ -30,6 +30,7 @@
 #include "wm/wm_pointer.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_server.h"
+#include "wm/wm_remote.h"
 #include "wm/wm_session_lock.h"
 #include "wm/wm_tablet.h"
 #include "wm/wm_util.h"
@@ -242,7 +243,10 @@ static struct json_object* describe_view(struct wm_view* view){
 
     double x, y, width, height;
     wm_content_get_box(&view->super, &x, &y, &width, &height);
-    add(object, "rect", describe_box(x, y, width, height));
+    /* Without shadows drawn by the client */
+    double mask_x, mask_y, mask_w, mask_h;
+    wm_content_get_mask(&view->super, &mask_x, &mask_y, &mask_w, &mask_h);
+    add(object, "rect", describe_box(x + fmax(0., mask_x), y + fmax(0., mask_y), width, height));
     int client_width, client_height;
     wm_view_get_size(view, &client_width, &client_height);
     struct json_object* size = json_object_new_object();
@@ -588,6 +592,7 @@ static bool command_output(struct wm_server* server, size_t argc, const char** a
     if(argc < 2) return fail(message, "Expected output <name> <setting> [<value>] ..");
     struct wm_output* output = find_output(server->wm_layout, argv[0]);
     if(!output) return fail(message, "Unknown output '%s'", argv[0]);
+    if(!strcmp(argv[1], "capture")) return wm_remote_capture_output(output, argc - 2, argv + 2, message);
     struct wlr_output* wlr_output = output->wlr_output;
 
     struct output_request request = { .power = -1, .adaptive_sync = -1 };
@@ -647,10 +652,11 @@ static struct wm_view* find_view(struct wm_server* server, const char* selector)
 }
 
 static bool command_window(struct wm_server* server, size_t argc, const char** argv, char** message){
-    if(argc < 2) return fail(message, "Expected window <id>|active|app:<app_id>|title:<text> focus|close|kill|fullscreen [on|off|toggle]");
+    if(argc < 2) return fail(message, "Expected window <id>|active|app:<app_id>|title:<text> focus|close|kill|fullscreen [on|off|toggle]|" WM_REMOTE_ACTIONS);
     struct wm_view* view = find_view(server, argv[0]);
     if(!view) return fail(message, "Unknown window '%s'", argv[0]);
 
+    if(wm_remote_has_action(argv[1])) return wm_remote_run(view, argc - 1, argv + 1, message);
     if(!strcmp(argv[1], "focus")){
         wm_callback_view_event(view, "request_activate");
     }else if(!strcmp(argv[1], "close")){
@@ -667,7 +673,7 @@ static bool command_window(struct wm_server* server, size_t argc, const char** a
         if(!parse_switch(argc > 2 ? argv[2] : "toggle", wm_view_is_fullscreen(view), &on)) return fail(message, "fullscreen: Expected on, off or toggle");
         wm_callback_view_event(view, on ? "request_fullscreen" : "request_nofullscreen");
     }else{
-        return fail(message, "Unknown action '%s', expected focus, close, kill or fullscreen", argv[1]);
+        return fail(message, "Unknown action '%s', expected focus|close|kill|fullscreen|" WM_REMOTE_ACTIONS, argv[1]);
     }
     return true;
 }
@@ -1044,7 +1050,7 @@ bool wm_ipc_emit(struct wm_server* server, const char* event, const char* change
 /*
  * Class implementation
  */
-static const char* const variables[] = { "NEWMCTL_SOCKET", "SWAYSOCK", "I3SOCK" };
+static const char* const variables[] = { "NEWMCTL_SOCKET", "SWAYSOCK", "I3SOCK", "SCROLLSOCK" };
 
 void wm_ipc_init(struct wm_ipc* ipc, struct wm_server* server){
     ipc->wm_server = server;

@@ -221,15 +221,12 @@ static double place_between(double start, double extent, double size, bool at_st
 static struct newm_box place_layer(const struct newm_output* output, const struct newm_up* up, bool use_size, int* width, int* height){
     /* See wm_view_layer: anchor, width, height, exclusive zone, layer, margin (left, top, right, bottom), keyboard interactivity */
     const int* c = up->constraints, *margin = &up->constraints[5];
-    int w = c[1], h = c[2];
+    int w = *width = c[1] ? c[1] : output->width - margin[0] - margin[2];
+    int h = *height = c[2] ? c[2] : output->height - margin[1] - margin[3];
     if(use_size && up->width > 0 && up->height > 0){
         w = up->width;
         h = up->height;
     }
-    if(!w) w = output->width - margin[0] - margin[2];
-    if(!h) h = output->height - margin[1] - margin[3];
-    *width = c[1] ? c[1] : w;
-    *height = c[2] ? c[2] : h;
     return (struct newm_box){
         place_between(output->x, output->width, w, c[0] & ANCHOR_LEFT, c[0] & ANCHOR_RIGHT, margin[0], margin[2]),
         place_between(output->y, output->height, h, c[0] & ANCHOR_TOP, c[0] & ANCHOR_BOTTOM, margin[1], margin[3]),
@@ -474,7 +471,6 @@ static struct newm_down init_tiled(struct newm_view* view, const struct newm_wor
         if(constrained && down.height < view->up.constraints[2]) s.h += 1.;
     }
     down.box = down.logical_box = (struct newm_box){ 0 };
-    down.floating = -1;
     return down;
 }
 
@@ -697,6 +693,7 @@ static void show(struct newm_layout* layout, struct newm_change* change, struct 
     else show_other(view, ws, layout->state, initial, final);
     view->mapped = true;
     newm_view_validate_decorations(view, view->initial_kind == NEWM_KIND_FLOATING);
+    newm_script_tell_view(view, "window_open");
 }
 
 /*
@@ -788,6 +785,7 @@ static void handle_focused(struct newm_view* view){
         }
     }
     newm_focus_update(layout, view, NULL);
+    newm_script_tell_view(view, "window_focus");
 }
 
 static void keep_state(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
@@ -1040,6 +1038,10 @@ void newm_view_event(struct newm_view* view, const char* event){
         if(view->up.focused && conf.view_accept_fullscreen) newm_layout_toggle_fullscreen(layout, fullscreen);
         view->pending_fullscreen = fullscreen;
         newm_layout_request_frame();
+    }else if(!strcmp(event, "title")){
+        if(view->mapped) newm_script_tell_view(view, "window_title");
+    }else if(!strcmp(event, "close")){
+        if(view->mapped) newm_script_tell_closed(view);
     }else if(!strcmp(event, "inhibit_idle")){
         newm_layout_restart_idle(layout);
     }

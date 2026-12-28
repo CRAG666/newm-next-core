@@ -58,6 +58,9 @@ void wm_output_destroy(struct wm_output* output);
 void wm_output_reconfigure(struct wm_output* output);
 
 /* Turn the panel off or on, the output stays part of the layout */
+/* What would be displayed now, as large as the output */
+bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer);
+
 void wm_output_set_power(struct wm_output* output, bool on);
 
 /* Add damage and schedule a frame - region is in (transformed) output coordinates */

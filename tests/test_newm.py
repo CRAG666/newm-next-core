@@ -84,8 +84,16 @@ class NewmTest(Test):
         self.ctl("group_focused_view")
         self.wait_for(lambda: self.rects()["b"][2] < self.rects()["a"][2])
         self.ctl("name-block", "work")
+        blocks = {view["title"]: view.get("block") for view in json.loads(self.query("views"))}
+        self.assertEqual(blocks, {"a": None, "b": 1})
         self.ctl("dissolve_focused_block")
         self.wait_for(lambda: self.rects()["b"][2:] == self.rects()["a"][2:])
+
+    def test_more_blocks_than_colors(self) -> None:
+        for i in range(9):
+            self.open_window(str(i), "ff0000")
+            self.ctl("group_focused_view")
+        self.wait_for(lambda: len(self.rects()) == 9)
 
     def test_bars(self) -> None:
         self.open_window("a", "ff0000")
@@ -101,6 +109,14 @@ class NewmTest(Test):
         self.configure(CONFIG | {"panels": CONFIG["panels"] | {"top_bar": top_bar | {"visible_normal": False}}})
         self.ctl("update-config")
         self.expect(a=(486, 326, 948, 628))
+
+    def test_layers(self) -> None:
+        self.client("tiny")
+        self.addCleanup(self.spawn("wallpaper", "00ff00").terminate)
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 00ff00")
+        self.ctl("output", "HEADLESS-1", "mode", "1280x720")
+        self.wait_for(lambda: [layer["size"] for layer in self.query("layers")] == [{"width": 1280, "height": 720}])
+        self.assertEqual(json.loads(self.query("views")), [])
 
     def test_configuration(self) -> None:
         self.open_two()
@@ -242,6 +258,112 @@ class NewmTest(Test):
         self.wait_for(lambda: sorted(len(w["windows"]) for w in self.query("workspaces")) == [1, 1])
         self.ctl("close-virtual-output", "virt-1")
         self.wait_for(lambda: [sorted(w["windows"]) for w in self.query("workspaces")] == [[1, 2]])
+
+    def eval(self, *words) -> str:
+        return self.ctl("-p", "eval", json.dumps(words)).stdout.strip()
+
+    def printed(self, name: str) -> list:
+        self.log.flush()
+        with open(self.log.name) as log:
+            lines = [json.loads(line.removeprefix("PRINT ")) for line in log if line.startswith("PRINT ")]
+        return [line[1:] for line in lines if line[0] == name]
+
+    def test_events(self) -> None:
+        self.configure(CONFIG | {"log": ["window_open", "window_focus", "window_close", "outputs", "lock"]})
+        self.ctl("update-config")
+        self.open_two()
+        self.wait_for(lambda: [w["title"] for w, in self.printed("window_open")] == ["a", "b"])
+        self.wait_for(lambda: [w["title"] for w, in self.printed("window_focus")] == ["a", "b"])
+        self.ctl("window", "title:b", "close")
+        self.wait_for(lambda: [(w["title"], w["app_id"], w["i"]) for w, in self.printed("window_close")] == [("b", "newm-test", 1)])
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: self.printed("outputs"))
+        self.assertEqual(len(json.loads(self.eval("outputs"))), 2)
+
+        self.configure(CONFIG | {"log": ["nonsense"]})
+        self.assertEqual(self.ctl("update-config", check=False).returncode, 1)
+        self.open_window("c", "0000ff")
+        self.wait_for(lambda: len(self.printed("window_open")) == 3)
+        self.configure(CONFIG)
+        self.ctl("update-config")
+        self.open_window("d", "0000ff")
+        self.wait_for(lambda: self.focused() == "d")
+        self.assertEqual(len(self.printed("window_open")), 3)
+
+    def test_timers(self) -> None:
+        self.eval("after", .05, "print")
+        self.wait_for(lambda: self.printed("after") == [[]])
+        timer = int(self.eval("every", .02, "print"))
+        self.wait_for(lambda: len(self.printed("every")) > 3)
+        self.assertEqual(self.eval("cancel", timer), "true")
+        n = len(self.printed("every"))
+        time.sleep(.1)
+        self.assertEqual((len(self.printed("every")), len(self.printed("after"))), (n, 1))
+        self.assertEqual(self.eval("cancel", timer), "false")
+        self.eval("every", .02, "print")
+        self.ctl("update-config")
+        n = len(self.printed("every"))
+        time.sleep(.1)
+        self.assertEqual(len(self.printed("every")), n)
+
+    def test_exec(self) -> None:
+        self.eval("exec", "seq 50000; sleep 5 & exit 3", "print")
+        self.wait_for(lambda: self.printed("exec"))
+        (output, status), = self.printed("exec")
+        self.assertEqual((len(output.split()), status), (50000, 3))
+        self.eval("exec", "sleep 5", "print")
+
+    def test_set(self) -> None:
+        self.open_two()
+        self.eval("set", {"view": {"padding": 20}})
+        self.expect(a=(20, 340, 920, 600), b=(980, 340, 920, 600))
+        self.eval("set", {"view": {"corner_radius": 0}, "wm": {"natural_scroll": False}})
+        self.expect(a=(20, 340, 920, 600), b=(980, 340, 920, 600))
+        self.ctl("update-config")
+        self.expect(a=(6, 326, 948, 628), b=(966, 326, 948, 628))
+
+    def test_arrange(self) -> None:
+        self.open_two()
+        a, b = sorted(json.loads(self.eval("views")), key=lambda w: w["title"])
+        self.assertEqual((a["i"], a["j"], a["w"], a["h"], b["i"]), (0, 0, 1, 1, 1))
+        self.eval("arrange", [a | {"h": 2}, b | {"i": 1, "j": 1}, {"id": 77, "i": 3}, "nonsense"])
+        self.expect(a=(6, 6, 948, 1268), b=(966, 646, 948, 628))
+        self.eval("arrange", [{"id": b["id"], "tiled": False, "w": 400, "h": 300}])
+        self.wait_for(lambda: self.rects()["b"][2:] == (400, 300))
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: len(json.loads(self.eval("workspaces"))) == 2)
+        self.eval("arrange", [{"id": a["id"], "workspace": 1}])
+        self.wait_for(lambda: sorted(w["windows"] for w in self.query("workspaces")) == [[1], [2]])
+
+    def test_popup(self) -> None:
+        window = self.spawn("popup", "a", "ff0000")
+        self.expect(a=(486, 326, 948, 628))
+        self.ctl("toggle_fullscreen")
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 0000ff")
+        window.send_signal(signal.SIGUSR1)
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 ff0000")
+        self.ctl("window", "title:a", "close")
+
+    def test_background(self) -> None:
+        cover = self.spawn("wallpaper", "00ff00")
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 00ff00")
+        picture = os.path.join(self.runtime.name, "green.png")
+        self.ctl("screenshot", picture)
+        cover.terminate()
+        self.wait_for(lambda: self.client("capture-output") != "1920x1280 00ff00")
+
+        self.configure(CONFIG | {"background": {"path": picture}})
+        self.ctl("update-config")
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 00ff00")
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("outputs")) == 2)
+        self.ctl("close-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("outputs")) == 1)
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 00ff00")
+
+        self.configure(CONFIG | {"background": {"path": picture + ".missing"}})
+        self.ctl("update-config")
+        self.wait_for(lambda: self.client("capture-output") == "1920x1280 000000")
 
     def panel(self, name: str) -> int:
         pid, terminal = pty.fork()

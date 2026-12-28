@@ -20,7 +20,7 @@ static void xcursor_setenv(struct wm_config* config){
 }
 
 void wm_config_init_default(struct wm_config *config) {
-    config->enable_xwayland = false;
+    config->enable_xwayland = true;
 
     config->callback_frequency = 10;
 
@@ -28,6 +28,8 @@ void wm_config_init_default(struct wm_config *config) {
     strcpy(config->xkb_layout, "");
     strcpy(config->xkb_variant, "");
     strcpy(config->xkb_options, "");
+    config->repeat_rate = 25;
+    config->repeat_delay = 600;
     strcpy(config->texture_shaders, "basic");
 
     wl_list_init(&config->outputs);
@@ -82,7 +84,7 @@ void wm_config_reconfigure(struct wm_config* config, struct wm_server* server){
 enum wm_renderer_mode wm_config_get_renderer_mode(struct wm_config* config){
     if(!strcmp(config->renderer_mode, "wlr")){
         return WM_RENDERER_WLR;
-    }else if(!strcmp(config->renderer_mode, "pywm")){
+    }else if(!strcmp(config->renderer_mode, "newm")){
         return WM_RENDERER_CUSTOM;
     } 
 

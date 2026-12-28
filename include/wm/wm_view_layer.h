@@ -44,6 +44,9 @@ struct wm_popup_layer {
     struct wl_listener new_popup;
     struct wl_listener new_subsurface;
     struct wl_listener surface_commit;
+    struct wl_listener reposition;
+
+    struct wlr_box geometry;
 };
 
 void wm_popup_layer_init(struct wm_popup_layer* popup, struct wm_view_layer* root, struct wlr_xdg_popup* wlr_xdg_popup);

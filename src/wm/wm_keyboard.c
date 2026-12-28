@@ -201,6 +201,6 @@ void wm_keyboard_reconfigure(struct wm_keyboard* keyboard){
         return;
     }
     wlr_keyboard_set_keymap(keyboard->wlr_keyboard, keymap);
-    wlr_keyboard_set_repeat_info(keyboard->wlr_keyboard, 25, 600);
+    wlr_keyboard_set_repeat_info(keyboard->wlr_keyboard, config->repeat_rate, config->repeat_delay);
     xkb_keymap_unref(keymap);
 }
