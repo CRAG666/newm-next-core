@@ -514,6 +514,23 @@ class NewmTest(Test):
         self.assertTrue(window["foreign_toplevel_identifier"])
         self.assertEqual(self.sway(0, "mark --add below"), [{"success": True}])
         self.assertEqual(self.windows("marks"), {"a": ["below"]})
+        for command in ("floating toggle", "floating disable", "fullscreen enable", "fullscreen disable"):
+            self.assertEqual(self.sway(0, command), [{"success": True}])
+            self.wait_for(lambda: self.windows("floating" if "floating" in command else "fullscreen") == {"a": command.endswith(("toggle", "enable"))})
+            if "fullscreen" in command:
+                self.wait_for(lambda: self.rects()["a"][2] == (1920 if "enable" in command else 948))
+        self.ctl("resize_focused_view", "1", "0")
+        self.wait_for(lambda: self.rects()["a"][2] == 1908)
+        self.ctl("resize_focused_view", "-1", "0")
+        self.wait_for(lambda: self.rects()["a"][2] == 948)
+        launcher.send_signal(signal.SIGUSR1)
+        self.assertEqual(launcher.stdout.readline(), "leave\n")
+        self.ctl("window", "title:a", "fullscreen", "on")
+        self.wait_for(lambda: self.rects()["a"][2] == 1920)
+        for line in ("enter\n", "leave\n", "enter\n"):
+            launcher.send_signal(signal.SIGUSR1)
+            self.assertEqual(launcher.stdout.readline(), line)
+        self.ctl("window", "title:a", "fullscreen", "off")
         self.open_window("b", "00ff00")
         self.ctl("window", "title:a", "focus")
         time.sleep(.3)
@@ -696,6 +713,39 @@ class NewmTest(Test):
         path = os.path.join(self.runtime.name, "spawned")
         self.assertEqual(self.sway(0, f"exec echo 'a; b' > {path}"), [{"success": True}])
         self.wait_for(lambda: os.path.exists(path) and open(path).read() == "a; b\n")
+
+    def test_sway_floating(self) -> None:
+        self.open_two()
+        for mode, floating in (("toggle", True), ("enable", True), ("disable", False), ("disable", False), ("enable", True), ("toggle", False)):
+            with self.subTest(mode=mode, floating=floating):
+                self.assertEqual(self.sway(0, f"floating {mode}"), [{"success": True}])
+                self.wait_for(lambda: self.windows("floating") == {"a": False, "b": floating})
+        self.assertFalse(self.sway(0, "floating maybe")[0]["success"])
+
+    def test_sway_move_to_output(self) -> None:
+        self.open_two()
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("workspaces")) == 2)
+        places = {o["name"]: o["rect"]["x"] for o in self.query("outputs")}
+        left, right = sorted(places, key=lambda name: places[name])
+
+        def is_on(name: str) -> bool:
+            window = self.query("active-window")
+            return window["title"] == "b" and window["outputs"] == [name]
+
+        there, back = ("right", "left") if left == "HEADLESS-1" else ("left", "right")
+        for command, output in (
+            (f"move container to output {there}", "virt-1"), (f"move window to output {back}", "HEADLESS-1"),
+            ("move output virt-1", "virt-1"), ("move container to output virt-1", "virt-1"), ("move to output HEADLESS-1", "HEADLESS-1"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.sway(0, command), [{"success": True}])
+                self.wait_for(lambda: is_on(output))
+        for command in (f"move container to output {back}", "move container to output up", "move container to output nothing",
+                        "move workspace to output left", "move left", "move container to workspace 2"):
+            with self.subTest(command=command):
+                self.assertFalse(self.sway(0, command)[0]["success"])
+        self.assertTrue(is_on("HEADLESS-1"))
 
     def test_shell_socket(self) -> None:
         sock = self.connect()

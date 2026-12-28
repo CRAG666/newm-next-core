@@ -304,6 +304,10 @@ static void launcher_enter(void* data, struct wl_keyboard* keyboard, uint32_t se
 static void launcher_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* left){ puts("leave"); }
 static const struct wl_keyboard_listener launcher_listener = { .keymap = noop, .enter = launcher_enter, .leave = launcher_leave, .key = noop, .modifiers = noop, .repeat_info = noop };
 
+static bool drawn;
+static void frame_done(void* data, struct wl_callback* callback, uint32_t time){ drawn = true; }
+static const struct wl_callback_listener frame_done_listener = { .done = frame_done };
+
 static void run_launcher(void){
     setlinebuf(stdout);
     wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &launcher_listener, NULL);
@@ -314,8 +318,12 @@ static void run_launcher(void){
     sigemptyset(&toggle);
     sigaddset(&toggle, SIGUSR1);
     sigprocmask(SIG_BLOCK, &toggle, NULL);
-    struct pollfd fds[] = { { .fd = wl_display_get_fd(display), .events = POLLIN }, { .fd = signalfd(-1, &toggle, SFD_CLOEXEC), .events = POLLIN } };
+    struct pollfd fds[] = { { .fd = wl_display_get_fd(display), .events = POLLIN }, { .fd = -1, .events = POLLIN } };
+    int toggled = signalfd(-1, &toggle, SFD_CLOEXEC);
+    while(!pixels && wl_display_dispatch(display) >= 0);
+    drawn = true;
     for(bool shown = false;;){
+        fds[1].fd = drawn ? toggled : -1; // As toolkits do, not before the last frame is over
         wl_display_flush(display);
         if(poll(fds, 2, -1) < 0 || (fds[0].revents && wl_display_dispatch(display) < 0)) return;
         if(!fds[1].revents) continue;
@@ -324,13 +332,11 @@ static void run_launcher(void){
         shown = !shown;
         zwlr_layer_surface_v1_set_layer(layer_surface, shown ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND);
         zwlr_layer_surface_v1_set_keyboard_interactivity(layer_surface, shown);
+        drawn = false;
+        wl_callback_add_listener(wl_surface_frame(surface), &frame_done_listener, NULL);
         wl_surface_commit(surface);
     }
 }
-
-static bool drawn;
-static void frame_done(void* data, struct wl_callback* callback, uint32_t time){ drawn = true; }
-static const struct wl_callback_listener frame_done_listener = { .done = frame_done };
 
 static void run_tiny(void){
     zwlr_layer_surface_v1_set_size(create_layer(), 1, 1);

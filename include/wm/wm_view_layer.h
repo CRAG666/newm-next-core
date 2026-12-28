@@ -57,6 +57,10 @@ struct wm_view_layer {
 
     struct wlr_layer_surface_v1* wlr_layer_surface;
 
+    struct wl_event_source* hidden_timer;
+    bool hidden_timer_armed;
+    double hidden_frame_msec; // Of the last frame it has been told about while out of sight
+
     int width;
     int height;
 

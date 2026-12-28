@@ -19,8 +19,16 @@ struct arguments {
     char** error;
 };
 
+static struct newm_value* fail(const struct arguments* args, const char* message){
+    free(*args->error);
+    *args->error = strdup(message);
+    return NULL;
+}
+
 static double number(const struct arguments* args, size_t index, double fallback){
-    return index < args->n ? newm_to_number(args->at[index], fallback) : fallback;
+    if(index >= args->n) return fallback;
+    if(newm_type(args->at[index]) == NEWM_STRING) fail(args, "Expected a number");
+    return newm_to_number(args->at[index], fallback);
 }
 
 static const char* string(const struct arguments* args, size_t index){
@@ -29,11 +37,6 @@ static const char* string(const struct arguments* args, size_t index){
 
 static bool boolean(const struct arguments* args, size_t index, bool fallback){
     return index < args->n ? newm_to_bool(args->at[index], fallback) : fallback;
-}
-
-static struct newm_value* fail(const struct arguments* args, const char* message){
-    *args->error = strdup(message);
-    return NULL;
 }
 
 /* An id, or what views() and find_focused_view() return */

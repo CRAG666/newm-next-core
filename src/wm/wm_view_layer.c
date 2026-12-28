@@ -189,6 +189,36 @@ static void handle_new_subsurface(struct wl_listener* listener, void* data){
     wl_list_insert(&view->subsurfaces, &subsurface->link);
 }
 
+/*
+ * There is no way to tell a layer that nobody sees it. If it waited forever for the end of a frame, some toolkits would not even ask for
+ * another layer anymore, e.g. a launcher below something fullscreen
+ */
+#define HIDDEN_FRAME_MSEC 1000.
+#define HIDDEN_DELAY_MSEC 100.
+
+static double now_msec(struct timespec* now){
+    clock_gettime(CLOCK_MONOTONIC, now);
+    return now->tv_sec * 1000. + now->tv_nsec / 1000000.;
+}
+
+static void schedule_hidden_frame(struct wm_view_layer* view){
+    if(view->hidden_timer_armed || wl_list_empty(&view->wlr_layer_surface->surface->current.frame_callback_list)) return;
+    struct timespec now;
+    view->hidden_timer_armed = true;
+    wl_event_source_timer_update(view->hidden_timer, fmax(HIDDEN_DELAY_MSEC, view->hidden_frame_msec + HIDDEN_FRAME_MSEC - now_msec(&now)));
+}
+
+static int handle_hidden_timer(void* data){
+    struct wm_view_layer* view = data;
+    struct wlr_surface* surface = view->wlr_layer_surface->surface;
+    view->hidden_timer_armed = false;
+    if(wl_list_empty(&surface->current.frame_callback_list) || wm_view_is_in_sight(&view->super)) return 0;
+    struct timespec now;
+    view->hidden_frame_msec = now_msec(&now);
+    wlr_surface_send_frame_done(surface, &now);
+    return 0;
+}
+
 static void handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_view_layer* view = wl_container_of(listener, view, surface_commit);
 
@@ -220,6 +250,7 @@ static void handle_surface_commit(struct wl_listener* listener, void* data){
     wm_layout_damage_from(
             view->super.super.wm_server->wm_layout,
             &view->super.super, view->wlr_layer_surface->surface);
+    schedule_hidden_frame(view);
 }
 
 /*
@@ -362,6 +393,10 @@ void wm_view_layer_init(struct wm_view_layer* view, struct wm_server* server, st
     view->new_subsurface.notify = &handle_new_subsurface;
     wl_signal_add(&surface->surface->events.new_subsurface, &view->new_subsurface);
 
+    view->hidden_timer = wl_event_loop_add_timer(server->wl_event_loop, handle_hidden_timer, view);
+    view->hidden_timer_armed = false;
+    view->hidden_frame_msec = 0.;
+
     view->surface_commit.notify = &handle_surface_commit;
     wl_signal_add(&surface->surface->events.commit, &view->surface_commit);
 
@@ -386,6 +421,7 @@ static void wm_view_layer_destroy(struct wm_view* super){
     view->wlr_layer_surface->surface->data = NULL;
     destroy_subsurfaces(&view->subsurfaces);
     wl_list_remove(&view->popups);
+    wl_event_source_remove(view->hidden_timer);
 
     wl_list_remove(&view->map.link);
     wl_list_remove(&view->unmap.link);

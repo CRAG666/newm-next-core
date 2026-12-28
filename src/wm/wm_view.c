@@ -387,12 +387,22 @@ void wm_view_wake(struct wm_view* view){
     wm_server_note_drawn(view->super.wm_server);
 }
 
-bool wm_view_suspend_hidden(struct wm_server* server){
-    bool pending = false;
+static void find_in_sight(struct wm_server* server){
     struct wm_content* content;
     wl_list_for_each(content, &server->wm_contents, link) if(wm_content_is_view(content)) wm_cast(wm_view, content)->in_sight = false;
     struct wm_output* output;
     wl_list_for_each(output, &server->wm_layout->wm_outputs, link) wm_output_find_in_sight(output);
+}
+
+bool wm_view_is_in_sight(struct wm_view* view){
+    find_in_sight(view->super.wm_server);
+    return view->in_sight;
+}
+
+bool wm_view_suspend_hidden(struct wm_server* server){
+    find_in_sight(server);
+    bool pending = false;
+    struct wm_content* content;
     wl_list_for_each(content, &server->wm_contents, link){
         if(!wm_content_is_view(content)) continue;
         struct wm_view* view = wm_cast(wm_view, content);

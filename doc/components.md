@@ -127,7 +127,9 @@ far as there is something similar in newm:
 
 - All queries (`get_tree`, `get_workspaces`, `get_outputs`, `get_inputs`, `get_seats`, ..) and the events `workspace`, `output`, `window`, `input`, `shutdown`
 - `[con_id=.. app_id=.. title=.. pid=.. class=..] focus`, `kill`, `fullscreen`, or without criteria for the focused window
+- `floating toggle|enable|disable` and `move container to output left|right|up|down|<name>` for the focused window
+- `mark`, `unmark`, `[con_mark=..]`, `move scratchpad`, `scratchpad show`
 - `output <name>|* power|dpms|scale|mode|.. `, `input * xkb_switch_layout next`, `exec`, `reload`, `exit`
 - Everything `newmctl` knows
 
-There is one workspace per output, the wall. Bindings, modes, marks and the layouts of sway do not exist.
+There is one workspace per output, the wall. Bindings, modes and the layouts of sway do not exist, such a command fails.

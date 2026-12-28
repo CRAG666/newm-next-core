@@ -57,7 +57,9 @@ static void index_views(struct newm_layout* layout){
 struct newm_view* newm_view_find_focus(struct newm_layout* layout){
     struct newm_view* view;
     wl_list_for_each(view, &layout->views, link) if(view->pending_focus) return view;
-    return newm_view_focused(layout);
+    view = newm_view_focused(layout);
+    /* A launcher has the keyboard, but it is not what its commands are about */
+    return view && newm_view_is_layer(view) ? newm_view_find(layout, layout->last_window) : view;
 }
 
 struct newm_view* newm_view_focused(struct newm_layout* layout){
@@ -1123,7 +1125,7 @@ void newm_view_event(struct newm_view* view, const char* event){
         if(!view->up.focused) newm_script_tell_view(view, "window_urgent");
     }else if(!strcmp(event, "request_fullscreen") || !strcmp(event, "request_nofullscreen")){
         bool fullscreen = !strcmp(event, "request_fullscreen");
-        if(view->up.focused && conf.view_accept_fullscreen) newm_layout_toggle_fullscreen(layout, fullscreen);
+        if(newm_view_find_focus(layout) == view && conf.view_accept_fullscreen) newm_layout_toggle_fullscreen(layout, fullscreen);
         view->pending_fullscreen = fullscreen;
         newm_layout_request_frame();
     }else if(!strcmp(event, "request_minimize")){

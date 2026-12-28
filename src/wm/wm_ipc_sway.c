@@ -361,6 +361,91 @@ static bool run_for_outputs(struct wm_server* server, const char** words, size_t
     return success;
 }
 
+/* The one with the keyboard, or which had it before a launcher */
+static struct json_object* get_active_window(struct wm_server* server){
+    struct json_object* windows = query(server, "windows"), *active = NULL;
+    for(size_t i=0; i<json_object_array_length(windows) && !active; i++){
+        struct json_object* window = json_object_array_get_idx(windows, i);
+        if(json_object_get_boolean(get(window, "active"))) active = json_object_get(window);
+    }
+    json_object_put(windows);
+    return active;
+}
+
+/* floating toggle|enable|disable */
+static bool run_floating(struct wm_server* server, const char* mode, char** message){
+    struct json_object* window = get_active_window(server);
+    bool found = window, floating = json_object_get_boolean(get(window, "floating"));
+    json_object_put(window);
+    if(!found){
+        *message = strdup("There is no focused window");
+        return false;
+    }
+    if(!strcmp(mode, floating ? "enable" : "disable")) return true;
+    if(strcmp(mode, "toggle") && strcmp(mode, "enable") && strcmp(mode, "disable")){
+        *message = strdup("Expected toggle, enable or disable");
+        return false;
+    }
+    return RUN("toggle_focused_view_floating");
+}
+
+/* How far output is away from the other one towards direction, 0 if it is not there */
+static int64_t find_distance(struct json_object* output, struct json_object* from, const char* direction){
+    struct json_object* a = get(from, "rect"), *b = get(output, "rect");
+#define CENTER(rect, at, size) (2 * json_object_get_int64(get(rect, at)) + json_object_get_int64(get(rect, size)))
+    int64_t x = CENTER(b, "x", "width") - CENTER(a, "x", "width"), y = CENTER(b, "y", "height") - CENTER(a, "y", "height");
+#undef CENTER
+    int64_t towards = !strcmp(direction, "left") ? -x : !strcmp(direction, "right") ? x : !strcmp(direction, "up") ? -y : y;
+    return towards > 0 ? llabs(x) + llabs(y) : 0;
+}
+
+/* target: The name of an output, or left, right, up, down */
+static bool move_to_output(struct wm_server* server, const char* target, char** message){
+    static const char* const directions[] = { "left", "right", "up", "down" };
+    bool is_direction = false;
+    for(size_t i=0; i<sizeof(directions) / sizeof(directions[0]); i++) is_direction |= !strcmp(target, directions[i]);
+
+    struct json_object* window = get_active_window(server), *workspaces = query(server, "workspaces"), *outputs = query(server, "outputs");
+    size_t n = workspaces ? json_object_array_length(workspaces) : 0, from = n, to = n;
+    for(size_t i=0; i<n; i++) if(!strcmp(get_string(json_object_array_get_idx(workspaces, i), "name"), get_string(window, "workspace"))) from = i;
+    int64_t best = INT64_MAX;
+    for(size_t i=0; i<n && from < n; i++){
+        const char* name = get_output(json_object_array_get_idx(workspaces, i), outputs);
+        if(!name) continue;
+        if(!is_direction){
+            struct json_object* names = get(json_object_array_get_idx(workspaces, i), "outputs");
+            for(size_t j=0; j<json_object_array_length(names); j++) if(!strcmp(json_object_get_string(json_object_array_get_idx(names, j)), target)) to = i;
+            continue;
+        }
+        const char* current = get_output(json_object_array_get_idx(workspaces, from), outputs);
+        int64_t distance = current ? find_distance(find_by_name(outputs, name), find_by_name(outputs, current), target) : 0;
+        if(!distance || distance >= best) continue;
+        best = distance;
+        to = i;
+    }
+    bool tiled = window && !json_object_get_boolean(get(window, "floating"));
+    json_object_put(window);
+    json_object_put(workspaces);
+    json_object_put(outputs);
+
+    if(!tiled || to == n){
+        *message = strdup(tiled ? "There is no such output" : "There is no focused window on the wall");
+        return false;
+    }
+    if(from == to) return true;
+    char delta[16];
+    snprintf(delta, sizeof(delta), "%d", (int)to - (int)from);
+    return RUN("change_focused_view_workspace", delta);
+}
+
+/* move [container|window] [to] output <target> */
+static const char* get_target_output(const char** words, size_t n){
+    size_t at = 1;
+    if(at < n && (!strcmp(words[at], "container") || !strcmp(words[at], "window"))) at++;
+    if(at < n && !strcmp(words[at], "to")) at++;
+    return at + 2 == n && !strcmp(words[at], "output") ? words[at + 1] : NULL;
+}
+
 static bool run_words(struct wm_server* server, const char** criteria, size_t n_criteria, const char** words, size_t n, char** message){
     if(n_criteria && is_for_windows(words, n)) return run_for_windows(server, criteria, n_criteria, words, n, message);
     bool alone = !strcmp(words[0], "focus") || !strcmp(words[0], "kill");
@@ -369,6 +454,9 @@ static bool run_words(struct wm_server* server, const char** criteria, size_t n_
     }
     if(is_scratchpad(words, n, "scratchpad")) return RUN("toggle_scratchpad");
     if(n == 1 && !strcmp(words[0], "unmark")) return run_for_windows(server, (const char*[]){ "title=" }, 1, words, n, message);
+    if(!n_criteria && !strcmp(words[0], "floating")) return run_floating(server, n > 1 ? words[1] : "", message);
+    const char* output = !n_criteria && !strcmp(words[0], "move") ? get_target_output(words, n) : NULL;
+    if(output) return move_to_output(server, output, message);
     if(n == 2 && !strcmp(words[0], "pin")) return RUN("pin_focused_view", !strcmp(words[1], "end") ? "right" : "left");
     if(!strcmp(words[0], "output")) return run_for_outputs(server, words, n, message);
     if(!strcmp(words[0], "exit")) return RUN("terminate");

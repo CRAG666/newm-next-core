@@ -88,6 +88,7 @@ bool wm_view_is_uncovered(struct wm_view* view, struct wm_output* output, pixman
 
 /* Those which are out of sight for a while are told so. Returns if there are some to be looked at later */
 bool wm_view_suspend_hidden(struct wm_server* server);
+bool wm_view_is_in_sight(struct wm_view* view);
 /* Lets it draw for a moment anyway, e.g. for a picture */
 void wm_view_wake(struct wm_view* view);
 bool wm_view_shows_csd(struct wm_view* view);
