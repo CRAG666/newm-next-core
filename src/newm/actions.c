@@ -1,0 +1,606 @@
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "wm/wm.h"
+
+#include "layout.h"
+#include "minmax.h"
+
+/*
+ * What a configuration is able to do. One function for each of them, see actions below
+ */
+struct arguments {
+    size_t n;
+    struct newm_value* const* at;
+    char** error;
+};
+
+static double number(const struct arguments* args, size_t index, double fallback){
+    return index < args->n ? newm_to_number(args->at[index], fallback) : fallback;
+}
+
+static const char* string(const struct arguments* args, size_t index){
+    return index < args->n ? newm_to_string(args->at[index], NULL) : NULL;
+}
+
+static bool boolean(const struct arguments* args, size_t index, bool fallback){
+    return index < args->n ? newm_to_bool(args->at[index], fallback) : fallback;
+}
+
+static struct newm_value* fail(const struct arguments* args, const char* message){
+    *args->error = strdup(message);
+    return NULL;
+}
+
+/* An id, or what views() and find_focused_view() return */
+static struct newm_view* get_view(struct newm_layout* layout, const struct arguments* args, size_t index){
+    const struct newm_value* value = index < args->n ? args->at[index] : NULL;
+    if(newm_type(value) == NEWM_TABLE) value = newm_get(value, "id");
+    return newm_view_find(layout, newm_to_number(value, 0.));
+}
+
+static struct newm_value* describe(const struct newm_layout* layout, const struct newm_view* view){
+    const struct newm_view_state* s = newm_state_view(layout->state, view->id);
+    struct newm_value* table = newm_table();
+    newm_table_set(table, "id", newm_number(view->id));
+    newm_table_set(table, "title", newm_string(newm_view_title(view)));
+    newm_table_set(table, "app_id", newm_string(newm_view_app_id(view)));
+    newm_table_set(table, "pid", newm_number(newm_view_pid(view)));
+    newm_table_set(table, "focused", newm_bool(view->up.focused));
+    newm_table_set(table, "tiled", newm_bool(s && s->is_tiled));
+    if(s) newm_table_set(table, "workspace", newm_number(s->ws));
+    return table;
+}
+
+/*
+ * Lists
+ */
+typedef bool (*filter_t)(const struct newm_view* view, const struct newm_state* state);
+
+static bool is_panel(const struct newm_view* view, const struct newm_state* state){
+    return view->panel != NEWM_PANEL_NONE;
+}
+
+static bool is_window(const struct newm_view* view, const struct newm_state* state){
+    return view->panel == NEWM_PANEL_NONE && newm_state_view(state, view->id);
+}
+
+static bool is_on(const struct newm_layout* layout, const struct newm_view* view, int ws){
+    const struct newm_view_state* s = newm_state_view(layout->state, view->id);
+    return ws < 0 || (s && s->ws == ws);
+}
+
+static struct newm_value* list(struct newm_layout* layout, const struct arguments* args, filter_t filter){
+    struct newm_value* result = newm_list();
+    const struct newm_view* view;
+    int ws = number(args, 0, -1.);
+    wl_list_for_each(view, &layout->views, link) if(filter(view, layout->state) && is_on(layout, view, ws)) newm_list_add(result, describe(layout, view));
+    return result;
+}
+
+static struct newm_value* views(struct newm_layout* layout, const struct arguments* args){ return list(layout, args, is_window); }
+static struct newm_value* tiles(struct newm_layout* layout, const struct arguments* args){ return list(layout, args, newm_view_is_tiled); }
+static struct newm_value* floats(struct newm_layout* layout, const struct arguments* args){ return list(layout, args, newm_view_is_float); }
+static struct newm_value* panels(struct newm_layout* layout, const struct arguments* args){ return list(layout, args, is_panel); }
+
+static struct newm_value* find_focused_view(struct newm_layout* layout, const struct arguments* args){
+    const struct newm_view* view = newm_view_focused(layout);
+    return view ? describe(layout, view) : NULL;
+}
+
+static struct newm_value* get_active_workspace(struct newm_layout* layout, const struct arguments* args){
+    return newm_number(newm_layout_active_workspace(layout)->handle);
+}
+
+static struct newm_value* is_locked(struct newm_layout* layout, const struct arguments* args){
+    return newm_bool(newm_layout_is_locked(layout));
+}
+
+/*
+ * General
+ */
+static struct newm_value* update_config(struct newm_layout* layout, const struct arguments* args){
+    newm_layout_update_config(layout, args->error);
+    return NULL;
+}
+
+static struct newm_value* ensure_locked(struct newm_layout* layout, const struct arguments* args){
+    if(!newm_layout_lock(layout, boolean(args, 0, true), boolean(args, 1, false))) return fail(args, "There is no lock screen");
+    return NULL;
+}
+
+static struct newm_value* terminate(struct newm_layout* layout, const struct arguments* args){
+    newm_layout_terminate(layout);
+    return NULL;
+}
+
+static struct newm_value* launch_app(struct newm_layout* layout, const struct arguments* args){
+    const char* command = string(args, 0);
+    if(!command) return fail(args, "Expected a command");
+    newm_layout_launch(layout, command);
+    return NULL;
+}
+
+static struct newm_value* spawn(struct newm_layout* layout, const struct arguments* args){
+    const char* command = string(args, 0);
+    if(!command) return fail(args, "Expected a command");
+    newm_spawn(command);
+    return NULL;
+}
+
+static struct newm_value* emit(struct newm_layout* layout, const struct arguments* args){
+    const char* name = string(args, 0);
+    if(!name) return fail(args, "Expected the name of an event");
+    return newm_bool(layout->ipc && newm_ipc_emit(layout->ipc, name, args->n > 1 ? newm_to_json(args->at[1]) : NULL));
+}
+
+static struct newm_value* start_panel(struct newm_layout* layout, const struct arguments* args){
+    const char* name = string(args, 0);
+    if(!name || !newm_panels_request(name, string(args, 1))) return fail(args, "Expected lock, launcher, or bar, top_bar, bottom_bar and a command");
+    return NULL;
+}
+
+static struct newm_value* open_virtual_output(struct newm_layout* layout, const struct arguments* args){
+    const char* name = string(args, 0);
+    if(!name) return fail(args, "Expected a name");
+    wm_open_virtual_output(name);
+    return NULL;
+}
+
+static struct newm_value* close_virtual_output(struct newm_layout* layout, const struct arguments* args){
+    const char* name = string(args, 0);
+    if(!name) return fail(args, "Expected a name");
+    wm_close_virtual_output(name);
+    return NULL;
+}
+
+/*
+ * Viewpoint
+ */
+static struct newm_value* enter_launcher_overlay(struct newm_layout* layout, const struct arguments* args){
+    if(newm_panels_available(NEWM_PANEL_LAUNCHER)) newm_overlay_enter(layout, newm_overlay_launcher(layout));
+    else if(conf.launcher_action) newm_layout_run(conf.launcher_action);
+    else return fail(args, "There is no launcher");
+    return NULL;
+}
+
+static void reduce_overview(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    *final = newm_state_copy(layout->state);
+    const struct newm_view* focused = newm_view_focused(layout);
+    uint64_t focus = focused ? focused->id : 0;
+    int ws = newm_layout_active_workspace(layout)->handle;
+    if(change->flag) newm_state_set_overview(*final, ws, !newm_state_workspace(*final, ws)->overview, focus);
+    else newm_state_set_overview_all(*final, !newm_state_all_in_overview(*final), focus);
+}
+
+static struct newm_value* toggle_overview(struct newm_layout* layout, const struct arguments* args){
+    newm_animate(layout, conf.anim_time, reduce_overview)->flag = boolean(args, 0, false);
+    return NULL;
+}
+
+static struct newm_value* toggle_fullscreen(struct newm_layout* layout, const struct arguments* args){
+    newm_layout_toggle_fullscreen(layout, args->n && args->at[0] ? newm_to_bool(args->at[0], false) : -1);
+    return NULL;
+}
+
+static void reduce_basic(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    if(!newm_state_workspace(layout->state, change->ws)) return;
+    *final = newm_state_copy(layout->state);
+    struct newm_ws_state* ws = newm_state_workspace(*final, change->ws);
+    if(change->flag){
+        ws->size = max(1., ws->size + change->i);
+    }else{
+        ws->i += change->i;
+        ws->j += change->j;
+    }
+}
+
+static struct newm_value* basic_move(struct newm_layout* layout, const struct arguments* args){
+    struct newm_change* change = newm_animate(layout, conf.anim_time, reduce_basic);
+    change->ws = newm_layout_active_workspace(layout)->handle;
+    change->i = number(args, 0, 0.);
+    change->j = number(args, 1, 0.);
+    return NULL;
+}
+
+static struct newm_value* basic_scale(struct newm_layout* layout, const struct arguments* args){
+    struct newm_change* change = newm_animate(layout, conf.anim_time, reduce_basic);
+    change->ws = newm_layout_active_workspace(layout)->handle;
+    change->i = number(args, 0, 0.);
+    change->flag = true;
+    return NULL;
+}
+
+/*
+ * Focus
+ */
+static struct newm_value* focus_view(struct newm_layout* layout, const struct arguments* args){
+    struct newm_view* view = get_view(layout, args, 0);
+    if(!view) return fail(args, "Unknown view");
+    newm_layout_focus_view(layout, view);
+    return NULL;
+}
+
+static struct newm_value* move_in_stack(struct newm_layout* layout, const struct arguments* args){
+    const struct newm_view* view = newm_view_focused(layout);
+    const struct newm_view_state* s = view ? newm_state_view(layout->state, view->id) : NULL;
+    if(!s || !s->is_tiled || s->stack_len < 2) return NULL;
+    int delta = number(args, 0, 1.), next = ((s->stack_pos + delta) % s->stack_len + s->stack_len) % s->stack_len;
+    for(size_t i=0; i<layout->state->n_views; i++){
+        const struct newm_view_state* other = &layout->state->views[i];
+        if(other->ws != s->ws || !other->is_tiled || other->stack_id != s->stack_id || other->stack_pos != next || other == s) continue;
+        struct newm_view* target = newm_view_find(layout, other->id);
+        if(target) newm_view_focus(target);
+        break;
+    }
+    return NULL;
+}
+
+/* The window used last in this one */
+static void focus_unit(struct newm_layout* layout, const struct newm_unit* unit){
+    struct newm_view* view = unit ? newm_view_find(layout, unit->latest) : NULL;
+    if(view) newm_layout_focus_view(layout, view);
+}
+
+static int compare_units(const void* a, const void* b){
+    const struct newm_unit* x = *(const struct newm_unit* const*)a, *y = *(const struct newm_unit* const*)b;
+    if(x->y0 != y->y0) return x->y0 < y->y0 ? -1 : 1;
+    return (x->x0 > y->x0) - (x->x0 < y->x0);
+}
+
+/* Row by row by delta, or the next one in the direction di, dj if delta is 0 */
+static void move_by_unit(struct newm_layout* layout, int delta, int di, int dj){
+    struct newm_units units = newm_units_find(layout, layout->state, newm_layout_active_workspace(layout)->handle);
+    const struct newm_view* view = newm_view_focused(layout);
+    const struct newm_unit* this = view ? newm_units_of(&units, layout->state, view->id) : NULL;
+    if(units.n){
+        const struct newm_unit** order = malloc(units.n * sizeof(struct newm_unit*));
+        if(!order) abort();
+        for(size_t i=0; i<units.n; i++) order[i] = &units.at[i];
+        qsort(order, units.n, sizeof(struct newm_unit*), compare_units);
+        if(!this){
+            focus_unit(layout, order[0]);
+        }else if(!delta){
+            focus_unit(layout, newm_units_next(&units, this, di, dj));
+        }else{
+            int n = units.n, at = 0;
+            while(order[at] != this) at++;
+            focus_unit(layout, order[((at + delta) % n + n) % n]);
+        }
+        free(order);
+    }
+    newm_units_finish(&units);
+}
+
+static struct newm_value* go_to_next_block(struct newm_layout* layout, const struct arguments* args){
+    int delta = number(args, 0, 1.);
+    if(delta) move_by_unit(layout, delta, 0, 0);
+    return NULL;
+}
+
+static struct newm_value* move(struct newm_layout* layout, const struct arguments* args){
+    int di = number(args, 0, 0.), dj = number(args, 1, 0.);
+    if(!di && !dj) return NULL;
+    if(newm_blocks_is_far(layout)){
+        move_by_unit(layout, 0, di, dj);
+        return NULL;
+    }
+
+    const struct newm_state* state = layout->state;
+    struct newm_view* focused = newm_view_focused(layout);
+    const struct newm_view_state* s = focused ? newm_state_view(state, focused->id) : NULL;
+    struct newm_view_state from = { .ws = layout->workspaces[0].handle, .w = 1., .h = 1. };
+    if(s) from = *s;
+
+    /* Not completely visible, show all of it first */
+    const struct newm_ws_state* ws = newm_state_workspace(state, from.ws);
+    if(focused && ((di > 0 && from.i + from.w > ws->i + ws->size) || (di < 0 && from.i < ws->i) ||
+            (dj > 0 && from.j + from.h > ws->j + ws->size) || (dj < 0 && from.j < ws->j))){
+        newm_layout_focus_view(layout, focused);
+        return NULL;
+    }
+
+    struct newm_view* best = NULL;
+    double best_score = 1000.;
+    for(size_t i=0; i<state->n_views; i++){
+        const struct newm_view_state* to = &state->views[i];
+        if(to->ws != from.ws || !to->is_tiled) continue;
+        double score = newm_score(from.i, from.j, from.w, from.h, di, dj, to->i, to->j, to->w, to->h);
+        struct newm_view* candidate = score < best_score ? newm_view_find(layout, to->id) : NULL;
+        if(!candidate) continue;
+        best = candidate;
+        best_score = score;
+    }
+    if(best) newm_layout_focus_view(layout, best);
+    return NULL;
+}
+
+static struct newm_value* move_next_view(struct newm_layout* layout, const struct arguments* args){
+    int delta = number(args, 0, 1.), ws = boolean(args, 1, true) ? newm_layout_active_workspace(layout)->handle : -1;
+    struct newm_view** order = malloc((layout->n_views + 1) * sizeof(struct newm_view*)), *view;
+    if(!order) abort();
+    int n = 0, at = -1;
+    wl_list_for_each(view, &layout->views, link){
+        if(!is_window(view, layout->state) || !is_on(layout, view, ws)) continue;
+        if(view->up.focused) at = n;
+        order[n++] = view;
+    }
+    if(n) newm_layout_focus_view(layout, order[at < 0 ? 0 : ((at + delta) % n + n) % n]);
+    free(order);
+    return NULL;
+}
+
+static struct newm_workspace* next_workspace(struct newm_layout* layout, int handle, int delta){
+    int n = layout->n_workspaces, at = newm_layout_workspace(layout, handle) - layout->workspaces;
+    return &layout->workspaces[((at + delta) % n + n) % n];
+}
+
+static struct newm_value* move_workspace(struct newm_layout* layout, const struct arguments* args){
+    const struct newm_workspace* ws = next_workspace(layout, newm_layout_active_workspace(layout)->handle, number(args, 0, 1.));
+    struct newm_view* view = newm_view_find(layout, ws->focus_hint);
+    if(view && is_window(view, layout->state) && is_on(layout, view, ws->handle)){
+        newm_layout_focus_view(layout, view);
+        return NULL;
+    }
+    wl_list_for_each(view, &layout->views, link){
+        if(!is_window(view, layout->state) || !is_on(layout, view, ws->handle)) continue;
+        newm_layout_focus_view(layout, view);
+        break;
+    }
+    return NULL;
+}
+
+/*
+ * Focused window
+ */
+static struct newm_value* close_focused_view(struct newm_layout* layout, const struct arguments* args){
+    struct newm_view* view = args->n ? get_view(layout, args, 0) : newm_view_focused(layout);
+    if(!view) return NULL;
+    view->pending_close = true;
+    newm_layout_request_frame();
+    return NULL;
+}
+
+static void reduce_floating(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    struct newm_view* view = newm_view_focused(layout);
+    const struct newm_view_state* s = view && view->panel == NEWM_PANEL_NONE ? newm_state_view(layout->state, view->id) : NULL;
+    if(!s || s->is_layer) return;
+    *final = newm_state_copy(layout->state);
+    newm_view_toggle_floating(view, *final);
+    newm_state_validate_stacks(*final, s->ws, view->id);
+}
+
+static struct newm_value* toggle_focused_view_floating(struct newm_layout* layout, const struct arguments* args){
+    newm_animate(layout, conf.anim_time, reduce_floating);
+    return NULL;
+}
+
+static void reduce_change_workspace(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    struct newm_view* view = newm_view_focused(layout);
+    if(!view || !newm_view_is_tiled(view, layout->state)) return;
+    int from = newm_state_view(layout->state, view->id)->ws;
+    struct newm_workspace* to = next_workspace(layout, from, change->i);
+    if(to->handle == from) return;
+    struct newm_state* without = newm_state_copy(layout->state);
+    newm_state_remove_view(without, view->id);
+    newm_view_show_tiled(view, to, without, initial, final);
+    newm_state_free(without);
+}
+
+static struct newm_value* change_focused_view_workspace(struct newm_layout* layout, const struct arguments* args){
+    newm_animate(layout, conf.anim_time, reduce_change_workspace)->i = number(args, 0, 1.);
+    return NULL;
+}
+
+static void reduce_blocks(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    struct newm_view* view = newm_view_focused(layout);
+    if(!view || !newm_view_is_tiled(view, layout->state)) return;
+    int ws = newm_state_view(layout->state, view->id)->ws;
+    if(newm_state_workspace(layout->state, ws)->fullscreen) return;
+
+    struct newm_state* state = newm_state_copy(layout->state);
+    change->change_blocks(layout, change, state, view);
+    if(newm_state_workspace(state, ws)->overview){
+        /* Possibly there is more or less to see now */
+        newm_state_set_overview(state, ws, false, 0);
+        newm_state_constrain(state, ws);
+        newm_state_set_overview(state, ws, true, 0);
+    }else{
+        /* Empty rows and columns are gone only now, look at where it ends up */
+        newm_state_constrain(state, ws);
+        newm_state_focus(state, view->id);
+    }
+    newm_state_validate_stacks(state, ws, view->id);
+    *final = state;
+}
+
+static void change_blocks(struct newm_layout* layout, int i, int j, void (*change_blocks)(struct newm_layout*, struct newm_change*, struct newm_state*, struct newm_view*)){
+    struct newm_change* change = newm_animate(layout, conf.anim_time, reduce_blocks);
+    change->change_blocks = change_blocks;
+    change->i = i;
+    change->j = j;
+    /* Which window belongs to which block is not part of the state */
+    change->always = true;
+}
+
+static struct newm_value* group_focused_view(struct newm_layout* layout, const struct arguments* args){
+    change_blocks(layout, 0, 0, newm_block_group);
+    return NULL;
+}
+
+static struct newm_value* dissolve_focused_block(struct newm_layout* layout, const struct arguments* args){
+    change_blocks(layout, 0, 0, newm_block_dissolve);
+    return NULL;
+}
+
+static struct newm_value* merge_focused_block(struct newm_layout* layout, const struct arguments* args){
+    int di = number(args, 0, 0.), dj = number(args, 1, 0.);
+    if(di || dj) change_blocks(layout, di, dj, newm_block_merge);
+    return NULL;
+}
+
+static struct newm_value* change_block_text(struct newm_layout* layout, const struct arguments* args, bool color){
+    const struct newm_view* view = newm_view_focused(layout);
+    const char* text = string(args, 0);
+    if(color && !text) return fail(args, "Expected a color");
+    if(!view || !view->block) return NULL;
+    char** target = color ? &view->block->color : &view->block->name;
+    free(*target);
+    *target = text ? strdup(text) : NULL;
+    newm_blocks_update(layout);
+    newm_layout_damage(layout);
+    newm_layout_request_frame();
+    return NULL;
+}
+
+static struct newm_value* name_block(struct newm_layout* layout, const struct arguments* args){ return change_block_text(layout, args, false); }
+static struct newm_value* color_block(struct newm_layout* layout, const struct arguments* args){ return change_block_text(layout, args, true); }
+
+static void reduce_move(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    const struct newm_view* view = newm_view_focused(layout);
+    if(!view || !newm_view_is_tiled(view, layout->state)) return;
+    *final = newm_state_copy(layout->state);
+    struct newm_view_state* s = newm_state_view(*final, view->id);
+    if(change->flag){
+        s->w += change->i;
+        s->h += change->j;
+        /* Getting smaller than a tile it grows in the other direction */
+        if(s->w < 1.){
+            s->w = 2.;
+            s->i -= 1.;
+        }
+        if(s->h < 1.){
+            s->h = 2.;
+            s->j -= 1.;
+        }
+    }else{
+        s->i += change->i;
+        s->j += change->j;
+    }
+    newm_state_focus(*final, view->id);
+    newm_state_validate_stacks(*final, s->ws, view->id);
+}
+
+static struct newm_value* move_focused_view(struct newm_layout* layout, const struct arguments* args){
+    int di = number(args, 0, 0.), dj = number(args, 1, 0.);
+    if(!di && !dj) return NULL;
+    if(newm_blocks_is_far(layout)){
+        change_blocks(layout, di, dj, newm_block_move);
+    }else if(newm_blocks_any(layout)){
+        change_blocks(layout, di, dj, newm_block_move_window);
+    }else{
+        struct newm_change* change = newm_animate(layout, conf.anim_time, reduce_move);
+        change->i = di;
+        change->j = dj;
+    }
+    return NULL;
+}
+
+static struct newm_value* resize_focused_view(struct newm_layout* layout, const struct arguments* args){
+    if(newm_blocks_is_far(layout)) return merge_focused_block(layout, args);
+    struct newm_change* change = newm_animate(layout, conf.anim_time, reduce_move);
+    change->i = number(args, 0, 0.);
+    change->j = number(args, 1, 0.);
+    change->flag = true;
+    return NULL;
+}
+
+static void reduce_swallow(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    struct newm_view* view = newm_view_focused(layout);
+    if(!view || !(newm_view_is_tiled(view, layout->state) || newm_view_is_float(view, layout->state))) return;
+    struct newm_view* by = newm_view_find_swallower(view);
+    const struct newm_view_state* by_state = by ? newm_state_view(layout->state, by->id) : NULL;
+    if(!by_state) return;
+
+    *final = newm_state_copy(layout->state);
+    newm_state_focus(*final, by->id);
+    struct newm_view_state* s = newm_state_view(*final, view->id);
+    s->swallowed = by->id;
+    if(s->is_tiled){
+        s->i = by_state->i;
+        s->j = by_state->j;
+        s->w = by_state->w;
+        s->h = by_state->h;
+    }
+    newm_state_constrain_all(*final);
+    newm_focus_update(layout, by, *final);
+    newm_view_focus(by);
+}
+
+static struct newm_value* swallow_focused_view(struct newm_layout* layout, const struct arguments* args){
+    newm_animate(layout, conf.anim_time, reduce_swallow);
+    return NULL;
+}
+
+/*
+ * By name
+ */
+static const struct {
+    const char* name;
+    struct newm_value* (*run)(struct newm_layout* layout, const struct arguments* args);
+} actions[] = {
+    { "basic_move", basic_move },
+    { "basic_scale", basic_scale },
+    { "change_focused_view_workspace", change_focused_view_workspace },
+    { "close_focused_view", close_focused_view },
+    { "close_view", close_focused_view },
+    { "close_virtual_output", close_virtual_output },
+    { "color_block", color_block },
+    { "dissolve_focused_block", dissolve_focused_block },
+    { "emit", emit },
+    { "ensure_locked", ensure_locked },
+    { "enter_launcher_overlay", enter_launcher_overlay },
+    { "find_focused_view", find_focused_view },
+    { "floats", floats },
+    { "focus_view", focus_view },
+    { "get_active_workspace", get_active_workspace },
+    { "go_to_next_block", go_to_next_block },
+    { "group_focused_view", group_focused_view },
+    { "is_locked", is_locked },
+    { "launch_app", launch_app },
+    { "merge_focused_block", merge_focused_block },
+    { "move", move },
+    { "move_focused_view", move_focused_view },
+    { "move_in_stack", move_in_stack },
+    { "move_next_view", move_next_view },
+    { "move_workspace", move_workspace },
+    { "name_block", name_block },
+    { "open_virtual_output", open_virtual_output },
+    { "panels", panels },
+    { "resize_focused_view", resize_focused_view },
+    { "spawn", spawn },
+    { "start_panel", start_panel },
+    { "swallow_focused_view", swallow_focused_view },
+    { "terminate", terminate },
+    { "tiles", tiles },
+    { "toggle_focused_view_floating", toggle_focused_view_floating },
+    { "toggle_fullscreen", toggle_fullscreen },
+    { "toggle_overview", toggle_overview },
+    { "update_config", update_config },
+    { "views", views }
+};
+
+#define N_ACTIONS (sizeof(actions) / sizeof(actions[0]))
+
+static int compare_name(const void* name, const void* action){
+    return strcmp(name, *(const char* const*)action);
+}
+
+static size_t find_action(const char* name){
+    const char* const* found = bsearch(name, actions, N_ACTIONS, sizeof(actions[0]), compare_name);
+    return found ? (size_t)((const char*)found - (const char*)actions) / sizeof(actions[0]) : N_ACTIONS;
+}
+
+bool newm_has_action(const char* name){
+    return find_action(name) < N_ACTIONS || newm_helper_exists(name);
+}
+
+struct newm_value* newm_action(const char* name, size_t argc, struct newm_value* const* argv, char** error){
+    if(newm_helper_exists(name)) return newm_helper_action(name, argc, argv);
+    struct arguments args = { argc, argv, error };
+    size_t action = find_action(name);
+    if(action == N_ACTIONS) return fail(&args, "Unknown action");
+    if(!newm || !newm->ready) return fail(&args, "Only possible while newm is running, e.g. in a key binding or on_startup");
+    return actions[action].run(newm, &args);
+}

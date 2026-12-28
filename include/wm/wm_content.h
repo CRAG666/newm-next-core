@@ -40,6 +40,9 @@ struct wm_content {
     double z_index;
     double opacity;
 
+    /* Outputs (and their scales) the surfaces have been told about, 0 if they need to be told again */
+    uint64_t outputs_signature;
+
     /* Accepts input and is displayed clearly during lock - careful */
     bool lock_enabled;
 };

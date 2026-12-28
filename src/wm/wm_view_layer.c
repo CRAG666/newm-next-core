@@ -24,6 +24,7 @@ static void wm_view_layer_request_size(struct wm_view* super, int width, int hei
 static void subsurface_handle_map(struct wl_listener* listener, void* data){
     struct wm_layer_subsurface* subsurface = wl_container_of(listener, subsurface, map);
 
+    wm_layout_refresh_content_outputs(subsurface->root->super.super.wm_server->wm_layout, &subsurface->root->super.super);
     wm_layout_damage_from(
         subsurface->root->super.super.wm_server->wm_layout,
         &subsurface->root->super.super,
@@ -62,6 +63,7 @@ static void subsurface_handle_surface_commit(struct wl_listener* listener, void*
 static void popup_handle_map(struct wl_listener* listener, void* data){
     struct wm_popup_layer* popup = wl_container_of(listener, popup, map);
 
+    wm_layout_refresh_content_outputs(popup->root->super.super.wm_server->wm_layout, &popup->root->super.super);
     wm_layout_damage_from(
         popup->root->super.super.wm_server->wm_layout,
         &popup->root->super.super,
@@ -132,7 +134,10 @@ static void handle_map(struct wl_listener* listener, void* data){
 
     view->super.mapped = true;
 
-    /* Python gets to know about this with the next frame - there has to be one, even if there is nothing to be seen (yet) */
+    /* Its surfaces have not been told about their outputs yet */
+    wm_layout_refresh_content_outputs(view->super.super.wm_server->wm_layout, &view->super.super);
+
+    /* The frontend gets to know about this with the next frame - there has to be one, even if there is nothing to be seen (yet) */
     wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
 }
 
@@ -320,6 +325,7 @@ void wm_view_layer_init(struct wm_view_layer* view, struct wm_server* server, st
     view->super.vtable = &wm_view_layer_vtable;
 
     view->wlr_layer_surface = surface;
+    surface->surface->data = &view->super;
 
     wl_list_init(&view->popups);
     wl_list_init(&view->subsurfaces);
@@ -360,6 +366,7 @@ void wm_view_layer_init(struct wm_view_layer* view, struct wm_server* server, st
 static void wm_view_layer_destroy(struct wm_view* super){
     struct wm_view_layer* view = wm_cast(wm_view_layer, super);
 
+    view->wlr_layer_surface->surface->data = NULL;
     destroy_subsurfaces(&view->subsurfaces);
     wl_list_remove(&view->popups);
 

@@ -14,6 +14,7 @@ enum wm_composite_type {
 
 struct wm_composite {
     struct wm_content super;
+    struct wl_list link; // wm_server::wm_composites
     enum wm_composite_type type;
 
     struct {
@@ -28,7 +29,10 @@ struct wm_composite {
 void wm_composite_init(struct wm_composite* comp, struct wm_server* server);
 void wm_composite_set_type(struct wm_composite* comp, const char* type, int n_params_int, int* params_int, int n_params_float, float* params_float);
 
-void wm_composite_on_damage_below(struct wm_composite* comp, struct wm_output* output, struct wm_content* from, pixman_region32_t* damage);
+void wm_composite_restack(struct wm_composite* comp);
+
+/* Damage everything above from which depends on what is below, once for each composite */
+void wm_composites_propagate_damage(struct wm_server* server, struct wm_output* output, struct wm_content* from, pixman_region32_t* damage);
 bool wm_content_is_composite(struct wm_content* content);
 void wm_composite_apply(struct wm_composite* composite, struct wm_output* output, pixman_region32_t* damage, struct timespec now);
 

@@ -17,6 +17,10 @@
 #include "wm/wm_cursor.h"
 #include "wm/wm_config.h"
 #include "wm/wm_drag.h"
+#include "wm/wm_input_method.h"
+#include "wm/wm_ipc.h"
+#include "wm/wm_session_lock.h"
+#include "wm/wm_tablet.h"
 
 /*
  * Callbacks
@@ -103,6 +107,7 @@ static void handle_pointer_focus_change(struct wl_listener* listener, void* data
 static void handle_keyboard_focus_change(struct wl_listener* listener, void* data){
     struct wm_seat* seat = wl_container_of(listener, seat, keyboard_focus_change);
     wm_cursor_update_constraint(seat->wm_cursor);
+    wm_input_method_set_focus(seat->wm_server->wm_input_method, seat->wlr_seat->keyboard_state.focused_surface);
 }
 
 static void handle_destroy(struct wl_listener* listener, void* data){
@@ -124,6 +129,9 @@ void wm_seat_init(struct wm_seat* seat, struct wm_server* server, struct wm_layo
 
     seat->wm_cursor = calloc(1, sizeof(struct wm_cursor));
     wm_cursor_init(seat->wm_cursor, seat, layout);
+
+    seat->wm_tablet_manager = calloc(1, sizeof(struct wm_tablet_manager));
+    wm_tablet_manager_init(seat->wm_tablet_manager, seat);
 
     seat->request_start_drag.notify = handle_request_start_drag;
     wl_signal_add(&seat->wlr_seat->events.request_start_drag, &seat->request_start_drag);
@@ -166,6 +174,8 @@ void wm_seat_destroy(struct wm_seat* seat) {
     wl_list_remove(&seat->keyboard_focus_change.link);
     wl_list_remove(&seat->destroy.link);
 
+    wm_tablet_manager_destroy(seat->wm_tablet_manager);
+    free(seat->wm_tablet_manager);
     wm_cursor_destroy(seat->wm_cursor);
     free(seat->wm_cursor);
 
@@ -196,9 +206,14 @@ void wm_seat_add_input_device(struct wm_seat* seat, struct wlr_input_device* inp
     case WLR_INPUT_DEVICE_TOUCH:
       wlr_log(WLR_DEBUG,"[TOUCH] New touch device");
       wlr_log(WLR_INFO,"[TOUCH] touch is currently WIP ~> refusing touch data");
-    case WLR_INPUT_DEVICE_SWITCH:
+      break;
     case WLR_INPUT_DEVICE_TABLET:
+        wm_tablet_manager_add_tablet(seat->wm_tablet_manager, input_device);
+        break;
     case WLR_INPUT_DEVICE_TABLET_PAD:
+        wm_tablet_manager_add_pad(seat->wm_tablet_manager, input_device);
+        break;
+    case WLR_INPUT_DEVICE_SWITCH:
         wlr_log(WLR_DEBUG, "Unsupported input device");
     }
 
@@ -206,11 +221,12 @@ void wm_seat_add_input_device(struct wm_seat* seat, struct wlr_input_device* inp
     if(!wl_list_empty(&seat->wm_keyboards)){
         capabilities |= WL_SEAT_CAPABILITY_KEYBOARD;
     }
-    if(!wl_list_empty(&seat->wm_pointers)){
+    if(!wl_list_empty(&seat->wm_pointers) || !wl_list_empty(&seat->wm_tablet_manager->tablets)){
         capabilities |= WL_SEAT_CAPABILITY_POINTER;
     }
 
     wlr_seat_set_capabilities(seat->wlr_seat, capabilities);
+    wm_ipc_input_event(seat->wm_server, input_device, "added");
 }
 
 void wm_seat_clear_focus(struct wm_seat* seat){
@@ -222,6 +238,10 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
     if(prev == surface){
         return;
     }
+
+    struct wm_session_lock* session_lock = seat->wm_server->wm_session_lock;
+    bool on_lock_screen = session_lock->active && surface;
+    if(on_lock_screen && !wm_session_lock_owns(session_lock, surface)) return;
 
     struct wm_view* prev_view = NULL;
     if(prev) prev_view = wm_server_view_for_surface(seat->wm_server, prev);
@@ -240,21 +260,23 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
 
     if(prev_view) wm_view_set_activated(prev_view, false);
 
-    /* Safety net: Possibly prev detection does not work (surfaces destroyed, ...). Be sure to not broadcast two focused views to python */
+    /* Safety net: Possibly prev detection does not work (surfaces destroyed, ...). Be sure to not broadcast two focused views to the frontend */
     struct wm_content* content;
     wl_list_for_each(content, &seat->wm_server->wm_contents, link){
         if(!wm_content_is_view(content)) continue;
         struct wm_view* view = wm_cast(wm_view, content);
+        if(!view->focused) continue;
         view->focused = false;
+        wm_foreign_toplevel_update_state(view);
     }
 
-    if(view){
+    if(view || on_lock_screen){
         /* Guard keyboard focus */
-        if(wm_server_is_locked(seat->wm_server)){
+        if(view && wm_server_is_locked(seat->wm_server)){
             if(!view->super.lock_enabled) return;
         }
 
-        wm_view_set_activated(view, true);
+        if(view) wm_view_set_activated(view, true);
         struct wlr_keyboard* keyboard = wlr_seat_get_keyboard(seat->wlr_seat);
         if(keyboard){
             uint32_t keycodes[WLR_KEYBOARD_KEYS_CAP];
@@ -272,8 +294,6 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
         wlr_seat_keyboard_clear_focus(seat->wlr_seat);
         wlr_seat_pointer_clear_focus(seat->wlr_seat);
     }
-
-
 }
 
 void wm_seat_notify_activity(struct wm_seat* seat){
@@ -281,11 +301,13 @@ void wm_seat_notify_activity(struct wm_seat* seat){
 }
 
 void wm_seat_dispatch_key(struct wm_seat* seat, struct wlr_keyboard* wlr_keyboard, struct wlr_keyboard_key_event* event){
+    if(wm_input_method_handle_key(seat->wm_server->wm_input_method, wlr_keyboard, event)) return;
     wlr_seat_set_keyboard(seat->wlr_seat, wlr_keyboard);
     wlr_seat_keyboard_notify_key(seat->wlr_seat, event->time_msec, event->keycode, event->state);
 }
 
 void wm_seat_dispatch_modifiers(struct wm_seat* seat, struct wlr_keyboard* wlr_keyboard){
+    if(wm_input_method_handle_modifiers(seat->wm_server->wm_input_method, wlr_keyboard)) return;
     wlr_seat_set_keyboard(seat->wlr_seat, wlr_keyboard);
     wlr_seat_keyboard_notify_modifiers(seat->wlr_seat, &wlr_keyboard->modifiers);
 }
@@ -320,7 +342,7 @@ bool wm_seat_dispatch_motion(struct wm_seat* seat, double x, double y, uint32_t 
         }
 
         /* Guard mouse focus */
-        if(wm_server_is_locked(seat->wm_server)){
+        if(!seat->wm_server->wm_session_lock->active && wm_server_is_locked(seat->wm_server)){
             struct wm_view* view = wm_server_view_for_surface(seat->wm_server, surface);
             if(!view || !view->super.lock_enabled){
                 goto Guard;

@@ -22,6 +22,10 @@ struct wm_layout;
 struct wm_renderer;
 struct wm_output;
 struct wm_idle_inhibit;
+struct wm_protocols;
+struct wm_session_lock;
+struct wm_input_method;
+struct wm_ipc;
 
 struct wm_server{
     struct wm_config* wm_config;
@@ -56,9 +60,14 @@ struct wm_server{
     struct wm_seat* wm_seat;
     struct wm_layout* wm_layout;
     struct wm_idle_inhibit* wm_idle_inhibit;
+    struct wm_protocols* wm_protocols;
+    struct wm_session_lock* wm_session_lock;
+    struct wm_input_method* wm_input_method;
+    struct wm_ipc* wm_ipc;
 
     /* Sorted by z-index (highest first) */
     struct wl_list wm_contents;  // wm_content::link
+    struct wl_list wm_composites; // wm_composite::link, the same order
 
     struct wl_listener new_input;
     struct wl_listener new_virtual_pointer;
@@ -94,8 +103,6 @@ void wm_server_destroy(struct wm_server* server);
 void wm_server_surface_at(struct wm_server* server, double at_x, double at_y, 
         struct wlr_surface** result, double* result_sx, double* result_sy, double* result_scale_x, double* result_scale_y);
 struct wm_view* wm_server_view_for_surface(struct wm_server* server, struct wlr_surface* surface);
-
-void wm_server_update_contents(struct wm_server* server);
 
 void wm_server_open_virtual_output(struct wm_server* server, const char* name);
 void wm_server_close_virtual_output(struct wm_server* server, const char* name);

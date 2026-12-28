@@ -15,6 +15,12 @@
 #include "wm/wm_composite.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_cursor.h"
+#include "wm/wm_foreign_toplevel.h"
+#include "wm/wm_ipc.h"
+#include "wm/wm_protocols.h"
+#include "wm/wm_session_lock.h"
+
+#include <wlr/types/wlr_fractional_scale_v1.h>
 
 /*
  * Callbacks
@@ -64,6 +70,14 @@ static void handle_change(struct wl_listener* listener, void* data){
     if(layout->paused) return;
 
     wm_callback_layout_change(layout);
+
+    struct wm_content* content;
+    wl_list_for_each(content, &layout->wm_server->wm_contents, link){
+        wm_layout_refresh_content_outputs(layout, content);
+    }
+    wm_protocols_layout_change(layout->wm_server->wm_protocols);
+    if(layout->wm_server->wm_session_lock) wm_session_lock_layout_change(layout->wm_server->wm_session_lock);
+    wm_ipc_output_event(layout->wm_server);
     wm_layout_damage_whole(layout);
 }
 
@@ -249,7 +263,7 @@ void wm_layout_resume(struct wm_layout* layout){
     /* Clients only know about the previous outputs */
     struct wm_content* content;
     wl_list_for_each(content, &layout->wm_server->wm_contents, link){
-        wm_layout_update_content_outputs(layout, content);
+        wm_layout_refresh_content_outputs(layout, content);
     }
     wm_layout_damage_whole(layout);
 }
@@ -303,14 +317,7 @@ void wm_layout_damage_from(struct wm_layout* layout, struct wm_content* content,
 void wm_layout_damage_output(struct wm_layout* layout, struct wm_output* output, pixman_region32_t* damage, struct wm_content* from){
     wm_output_damage(output, damage);
 
-    struct wm_content* content;
-    wl_list_for_each(content, &layout->wm_server->wm_contents, link){
-        if(!wm_content_is_composite(content)) continue;
-        struct wm_composite* comp = wm_cast(wm_composite, content);
-        if(comp->super.z_index > from->z_index && &comp->super != from){
-            wm_composite_on_damage_below(comp, output, from, damage);
-        }
-    }
+    wm_composites_propagate_damage(layout->wm_server, output, from, damage);
 
     if(layout->refresh_master_output != layout->refresh_scheduled){
         layout->refresh_scheduled = output->key;
@@ -338,17 +345,41 @@ static void send_enter_leave_it(struct wlr_surface *surface, int sx, int sy, boo
     }
 }
 
+static void send_scale_it(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
+    double scale = *(double*)data;
+    wlr_fractional_scale_v1_notify_scale(surface, scale);
+    wlr_surface_set_preferred_buffer_scale(surface, ceil(scale));
+}
+
 void wm_layout_update_content_outputs(struct wm_layout* layout, struct wm_content* content){
     if(!wm_content_is_view(content)) return;
     struct wm_view* view = wm_cast(wm_view, content);
 
+    /* Called whenever a view moves, usually it stays on the same outputs */
+    uint64_t signature = 1;
+    double scale = 0.;
     struct wm_output* output;
     wl_list_for_each(output, &layout->wm_outputs, link){
+        bool on_output = wm_content_is_on_output(content, output);
+        signature = signature * 31 + (on_output ? 2 : 1);
+        if(on_output && output->wlr_output->scale > scale) scale = output->wlr_output->scale;
+    }
+    if(signature == content->outputs_signature) return;
+    content->outputs_signature = signature;
+
+    wl_list_for_each(output, &layout->wm_outputs, link){
         struct send_enter_leave_data data = {
-            .enter = wm_content_is_on_output(&view->super, output),
+            .enter = wm_content_is_on_output(content, output),
             .output = output};
         wm_view_for_each_surface(view, send_enter_leave_it, &data);
+        wm_foreign_toplevel_update_output(view, output->wlr_output, data.enter);
     }
+    if(scale > 0.) wm_view_for_each_surface(view, send_scale_it, &scale);
+}
+
+void wm_layout_refresh_content_outputs(struct wm_layout* layout, struct wm_content* content){
+    content->outputs_signature = 0;
+    wm_layout_update_content_outputs(layout, content);
 }
 
 void wm_layout_printf(FILE* file, struct wm_layout* layout){

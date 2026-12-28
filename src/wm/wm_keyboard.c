@@ -7,10 +7,12 @@
 #include <wlr/backend/session.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include "wm/wm_ipc.h"
 #include "wm/wm_keyboard.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_server.h"
 #include "wm/wm_config.h"
+#include "wm/wm_protocols.h"
 #include "wm/wm.h"
 
 
@@ -44,6 +46,10 @@ static void remove_captured(struct wm_keyboard* keyboard, uint32_t keycode){
             return;
         }
     }
+}
+
+static bool shortcuts_inhibited(struct wm_keyboard* keyboard){
+    return wm_protocols_shortcuts_inhibited(keyboard->wm_seat->wm_server->wm_protocols, keyboard->wm_seat->wlr_seat);
 }
 
 static void handle_key(struct wl_listener* listener, void* data){
@@ -105,7 +111,7 @@ static void handle_key(struct wl_listener* listener, void* data){
         }
     }
 
-    bool captured = wm_callback_key(event, keys);
+    bool captured = !shortcuts_inhibited(keyboard) && wm_callback_key(event, keys);
     if(pressed){
         if(captured) return;
         remove_captured(keyboard, event->keycode);
@@ -120,7 +126,12 @@ static void handle_key(struct wl_listener* listener, void* data){
 static void handle_modifiers(struct wl_listener* listener, void* data){
     struct wm_keyboard* keyboard = wl_container_of(listener, keyboard, modifiers);
 
-    if(wm_callback_modifiers(&keyboard->wlr_keyboard->modifiers)){
+    if(keyboard->layout != keyboard->wlr_keyboard->modifiers.group){
+        keyboard->layout = keyboard->wlr_keyboard->modifiers.group;
+        wm_ipc_input_event(keyboard->wm_seat->wm_server, keyboard->wlr_input_device, "layout");
+    }
+
+    if(!shortcuts_inhibited(keyboard) && wm_callback_modifiers(&keyboard->wlr_keyboard->modifiers)){
         return;
     }
 
@@ -159,31 +170,37 @@ size_t wm_keyboard_get_client_keycodes(struct wm_keyboard* keyboard, uint32_t ke
 }
 
 void wm_keyboard_destroy(struct wm_keyboard* keyboard){
+    wm_ipc_input_event(keyboard->wm_seat->wm_server, keyboard->wlr_input_device, "removed");
     wl_list_remove(&keyboard->destroy.link);
     wl_list_remove(&keyboard->key.link);
     wl_list_remove(&keyboard->modifiers.link);
     wl_list_remove(&keyboard->link);
 }
 
-void wm_keyboard_reconfigure(struct wm_keyboard* keyboard){
-    struct xkb_rule_names rules = {0};
-    rules.model = keyboard->wm_seat->wm_server->wm_config->xkb_model;
-    rules.layout = keyboard->wm_seat->wm_server->wm_config->xkb_layout;
-    rules.variant = keyboard->wm_seat->wm_server->wm_config->xkb_variant;
-    rules.options = keyboard->wm_seat->wm_server->wm_config->xkb_options;
-
-    struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+static struct xkb_keymap* create_keymap(struct wm_config* config){
+    struct xkb_rule_names rules = { .model = config->xkb_model, .layout = config->xkb_layout,
+        .variant = config->xkb_variant, .options = config->xkb_options };
+    struct xkb_context* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     assert(context);
-
     struct xkb_keymap* keymap = xkb_map_new_from_names(context, &rules, XKB_KEYMAP_COMPILE_NO_FLAGS);
-    if(keymap){
-        wlr_keyboard_set_keymap(keyboard->wlr_keyboard, keymap);
-        wlr_keyboard_set_repeat_info(keyboard->wlr_keyboard, 25, 600);
-
-        xkb_keymap_unref(keymap);
-    }else{
-        wlr_log(WLR_ERROR, "Could not load keymap for %s / %s / %s", rules.model, rules.layout, rules.options);
-    }
-
     xkb_context_unref(context);
+    return keymap;
+}
+
+bool wm_keyboard_test_keymap(struct wm_config* config){
+    struct xkb_keymap* keymap = create_keymap(config);
+    xkb_keymap_unref(keymap);
+    return keymap;
+}
+
+void wm_keyboard_reconfigure(struct wm_keyboard* keyboard){
+    struct wm_config* config = keyboard->wm_seat->wm_server->wm_config;
+    struct xkb_keymap* keymap = create_keymap(config);
+    if(!keymap){
+        wlr_log(WLR_ERROR, "Could not load keymap for %s / %s / %s", config->xkb_model, config->xkb_layout, config->xkb_options);
+        return;
+    }
+    wlr_keyboard_set_keymap(keyboard->wlr_keyboard, keymap);
+    wlr_keyboard_set_repeat_info(keyboard->wlr_keyboard, 25, 600);
+    xkb_keymap_unref(keymap);
 }

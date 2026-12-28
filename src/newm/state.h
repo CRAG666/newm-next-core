@@ -1,0 +1,112 @@
+#ifndef NEWM_STATE_H
+#define NEWM_STATE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * Where everything is on the wall. Animations go from one state to the next, hence states are copied a lot: All windows are in
+ * one array, together with an index by id.
+ */
+#define NEWM_VIEW_STATE(X) \
+    X(uint64_t, id) /* wm_view::id */ \
+    X(int, ws) /* newm_ws_state::handle */ \
+    X(bool, is_tiled) \
+    X(bool, is_layer) \
+    X(bool, layer_initial) \
+    X(uint64_t, swallowed) /* By this one, 0 if not */ \
+    /* Tiled: Unit is tiles */ \
+    X(double, i) X(double, j) X(double, w) X(double, h) \
+    X(int, stack_id) X(int, stack_pos) X(int, stack_len) \
+    X(int64_t, stack_idx) /* Comparable to a z-index, to restore the order */ \
+    /* Being moved or resized: Where it came from */ \
+    X(bool, moving) X(bool, scaling) \
+    X(double, move_i) X(double, move_j) \
+    X(int, move_ws) \
+    X(double, scale_w) X(double, scale_h) \
+    /* Floating: Position in tiles, size in pixels (0 to be hidden) */ \
+    X(double, float_i) X(double, float_j) X(double, float_w) X(double, float_h)
+
+struct newm_view_state {
+#define MEMBER(type, name) type name;
+    NEWM_VIEW_STATE(MEMBER)
+#undef MEMBER
+};
+
+struct newm_lines {
+    int* at;
+    size_t n;
+};
+
+struct newm_ws_state {
+    int handle;
+    double width, height; // Of the workspace, pixels
+
+    double i, j, size;
+    double size_origin; // Windows keep the size they have at this one, 0 if not set
+
+    /* Empty rows and columns to make room for a fullscreen window which is not a square */
+    struct newm_lines rows, cols;
+
+    bool fullscreen;
+    struct { double i, j, size, fs_i, fs_j, fs_size; } before_fullscreen;
+    bool overview;
+    struct { double i, j, size, size_origin, top_bar_dy, bottom_bar_dy; } before_overview;
+
+    double top_bar_dy, bottom_bar_dy;
+    double top_excluded, bottom_excluded;
+};
+
+struct newm_state {
+    double launcher_perc, lock_perc, background_opacity;
+    bool final;
+
+    struct newm_ws_state* workspaces;
+    size_t n_workspaces;
+
+    struct newm_view_state* views; // In the order they have been added to their workspace
+    size_t n_views, views_capacity;
+    uint32_t* index; // Open addressing: position in views + 1
+    size_t index_size; // Power of two
+};
+
+struct newm_state* newm_state_new(void);
+struct newm_state* newm_state_copy(const struct newm_state* state);
+void newm_state_free(struct newm_state* state);
+bool newm_state_equal(const struct newm_state* a, const struct newm_state* b);
+
+struct newm_ws_state* newm_state_workspace(const struct newm_state* state, int ws);
+struct newm_ws_state* newm_state_add_workspace(struct newm_state* state, int ws);
+/* The windows of the removed one move on to the first one */
+void newm_state_remove_workspace(struct newm_state* state, int ws);
+
+/* Pointers are valid until views are added or removed */
+struct newm_view_state* newm_state_view(const struct newm_state* state, uint64_t id);
+struct newm_view_state* newm_state_set_view(struct newm_state* state, const struct newm_view_state* view);
+void newm_state_remove_view(struct newm_state* state, uint64_t id);
+void newm_state_move_view(struct newm_state* state, uint64_t id, int ws);
+void newm_state_unswallow(struct newm_state* state, uint64_t by);
+
+struct newm_extent { double min_i, min_j, max_i, max_j; };
+struct newm_extent newm_state_extent(const struct newm_state* state, int ws);
+bool newm_state_is_tile_free(const struct newm_state* state, int ws, int i, int j);
+/* Any part of a grid can be checked at once: Sums of what is above and to the left. To be freed by the caller */
+int* newm_tiles_sum(const bool* used, int width, int height);
+bool newm_tiles_free(const int* sums, int width, int height, int x, int y, int w, int h);
+bool newm_state_all_in_overview(const struct newm_state* state);
+
+/* All of them change state in place */
+void newm_state_constrain(struct newm_state* state, int ws);
+void newm_state_constrain_all(struct newm_state* state);
+void newm_state_validate_stacks(struct newm_state* state, int ws, uint64_t moved);
+void newm_state_validate_fullscreen(struct newm_state* state);
+/* focus: Possibly 0, view to be visible afterwards */
+void newm_state_set_overview(struct newm_state* state, int ws, bool overview, uint64_t focus);
+void newm_state_set_overview_all(struct newm_state* state, bool overview, uint64_t focus);
+/* Move the viewpoint such that this one is visible */
+void newm_state_focus(struct newm_state* state, uint64_t id);
+void newm_state_enter_fullscreen(struct newm_state* state, uint64_t id);
+void newm_state_leave_fullscreen(struct newm_state* state, int ws, bool stay);
+
+#endif

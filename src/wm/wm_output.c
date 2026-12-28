@@ -11,6 +11,9 @@
 #include "wm/wm_seat.h"
 #include "wm/wm_cursor.h"
 #include "wm/wm_composite.h"
+#include "wm/wm_ipc.h"
+#include "wm/wm_protocols.h"
+#include "wm/wm_session_lock.h"
 #include <assert.h>
 #include <time.h>
 #include <stdlib.h>
@@ -87,6 +90,77 @@ static void apply_gamma(struct wm_output *output, struct wlr_output_state *state
     }
 }
 
+static void apply_tearing(struct wm_output* output, struct wlr_output_state* state){
+    struct wlr_surface* focused = output->wm_server->wm_seat->wlr_seat->keyboard_state.focused_surface;
+    if(!focused || !wm_protocols_wants_tearing(output->wm_server->wm_protocols, focused)) return;
+
+    struct wm_view* view = wm_server_view_for_surface(output->wm_server, focused);
+    if(!view || !wm_view_is_fullscreen(view) || !wm_content_is_on_output(&view->super, output)) return;
+
+    state->tearing_page_flip = true;
+    if(!wlr_output_test_state(output->wlr_output, state)) state->tearing_page_flip = false;
+}
+
+static bool render_contents(struct wm_output* output, pixman_region32_t* damage, struct timespec now){
+    struct wm_renderer* renderer = output->wm_server->wm_renderer;
+
+    /* 
+     * This does not catch all cases, where clearing is necessary - specifically, if only the texture contains transparency,
+     * but compositor opacaity is set to 1, needs_clear will be false.
+     *
+     * In the end the assumption is there's always a background and this catches a fading out background */
+    bool needs_clear = false;
+    struct wm_content *r;
+    wl_list_for_each_reverse(r, &output->wm_server->wm_contents, link) {
+        if(wm_content_get_opacity(r) < 1. - 0.0001){
+            needs_clear=true;
+            break;
+        }
+    }
+
+    struct wm_compose_chain* chain = wm_compose_chain_from_damage(output->wm_server, output, damage);
+
+    struct wm_compose_chain* last = chain;
+    while(last->lower) last = last->lower;
+
+    if(needs_clear){
+        wm_renderer_to_buffer(renderer, 0);
+        wm_renderer_clear(renderer, damage, (float[]){ 0., 0., 0., 1.});
+
+        if(last != chain){
+            wm_renderer_to_buffer(renderer, 1);
+            wm_renderer_clear(renderer, &last->damage, (float[]){ 0., 0., 0., 1.});
+        }
+    }
+
+    if(last != chain){
+        wm_renderer_to_buffer(renderer, 1);
+    }
+
+    /* Do render */
+    struct wl_list* contents = &output->wm_server->wm_contents;
+    struct wl_list* cursor = contents->prev;
+    for(struct wm_compose_chain* at=last; at; at=at->higher){
+        struct wl_list* end = at->composite ? &at->composite->super.link : contents;
+        for(; cursor != end; cursor = cursor->prev){
+            r = wl_container_of(cursor, r, link);
+            if(wm_content_get_opacity(r) < 0.0001) continue;
+            wm_content_render(r, output, &at->damage, now);
+        }
+        if(at->composite){
+            wm_composite_apply(at->composite, output, &at->composite_output, now);
+        }
+    }
+
+    if(last != chain){
+        wm_renderer_to_buffer(renderer, 1);
+    }
+
+    bool success = wm_renderer_end(renderer, &chain->damage, output);
+    wm_compose_chain_free(chain);
+    return success;
+}
+
 static bool render(struct wm_output *output, struct timespec now) {
     struct wm_renderer *renderer = output->wm_server->wm_renderer;
 
@@ -105,9 +179,6 @@ static bool render(struct wm_output *output, struct timespec now) {
         wlr_output_state_finish(&state);
         return false;
     }
-
-    /* Ensure z-indes */
-    wm_server_update_contents(output->wm_server);
 
     /* Begin render */
     if(!wm_renderer_begin(renderer, output, buffer)){
@@ -140,66 +211,20 @@ static bool render(struct wm_output *output, struct timespec now) {
     pixman_region32_union_rect(&state.damage, &state.damage, 0, 0, buffer->width, buffer->height);
 #endif
 
-    /* 
-     * This does not catch all cases, where clearing is necessary - specifically, if only the texture contains transparency,
-     * but compositor opacaity is set to 1, needs_clear will be false.
-     *
-     * In the end the assumption is there's always a background and this catches a fading out background */
-    bool needs_clear = false;
-    struct wm_content *r;
-    wl_list_for_each_reverse(r, &output->wm_server->wm_contents, link) {
-        if(wm_content_get_opacity(r) < 1. - 0.0001){
-            needs_clear=true;
-            break;
-        }
+    bool success;
+    if(output->wm_server->wm_session_lock->active){
+        wm_session_lock_render(output->wm_server->wm_session_lock, output, &damage, now);
+        success = wm_renderer_end(renderer, &damage, output);
+    }else{
+        success = render_contents(output, &damage, now);
     }
-
-    struct wm_compose_chain* chain = wm_compose_chain_from_damage(output->wm_server, output, &damage);
-
-    struct wm_compose_chain* last = chain;
-    while(last->lower) last = last->lower;
-
-    if(needs_clear){
-        wm_renderer_to_buffer(renderer, 0);
-        wm_renderer_clear(renderer, &damage, (float[]){ 0., 0., 0., 1.});
-
-        if(last != chain){
-            wm_renderer_to_buffer(renderer, 1);
-            wm_renderer_clear(renderer, &last->damage, (float[]){ 0., 0., 0., 1.});
-        }
-    }
-
-    if(last != chain){
-        wm_renderer_to_buffer(renderer, 1);
-    }
-
-    /* Do render */
-    for(struct wm_compose_chain* at=last; at; at=at->higher){
-        wl_list_for_each_reverse(r, &output->wm_server->wm_contents, link) {
-            if(at->lower && wm_content_get_z_index(r) < at->lower->z_index) continue;
-            if(wm_content_get_z_index(r) > at->z_index) break;
-
-            if(wm_content_get_opacity(r) < 0.0001) continue;
-            wm_content_render(r, output, &at->damage, now);
-        }
-        if(at->composite){
-            wm_composite_apply(at->composite, output, &at->composite_output, now);
-        }
-    }
-
-    if(last != chain){
-        wm_renderer_to_buffer(renderer, 1);
-    }
-
-    /* End render */
-    bool success = wm_renderer_end(renderer, &chain->damage, output);
-    wm_compose_chain_free(chain);
     pixman_region32_fini(&damage);
 
     /* Commit */
     if(success){
         wlr_output_state_set_buffer(&state, buffer);
         apply_gamma(output, &state);
+        apply_tearing(output, &state);
         success = wlr_output_commit_state(output->wlr_output, &state);
     }
 
@@ -211,7 +236,7 @@ static bool render(struct wm_output *output, struct timespec now) {
 
 static void handle_frame(struct wl_listener *listener, void *data) {
     struct wm_output *output = wl_container_of(listener, output, frame);
-    if(output->disabled) return;
+    if(output->disabled || !output->wlr_output->enabled) return;
 
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -444,6 +469,18 @@ void wm_output_reconfigure(struct wm_output* output){
     wm_cursor_ensure_loaded_for_scale(output->wm_layout->wm_server->wm_seat->wm_cursor, scale);
 }
 
+void wm_output_set_power(struct wm_output* output, bool on){
+    if(output->disabled || output->wlr_output->enabled == on) return;
+
+    struct wlr_output_state state;
+    wlr_output_state_init(&state);
+    wlr_output_state_set_enabled(&state, on);
+    if(!wlr_output_commit_state(output->wlr_output, &state)) wlr_log(WLR_ERROR, "Could not turn %s %s", output->wlr_output->name, on ? "on" : "off");
+    wlr_output_state_finish(&state);
+    if(on) wm_output_damage_whole(output);
+    wm_ipc_output_event(output->wm_server);
+}
+
 void wm_output_destroy(struct wm_output *output) {
     wl_list_remove(&output->destroy.link);
     wl_list_remove(&output->commit.link);
@@ -459,5 +496,6 @@ void wm_output_destroy(struct wm_output *output) {
 
 #if WM_CUSTOM_RENDERER
     wm_renderer_buffers_destroy(output->renderer_buffers);
+    free(output->renderer_buffers);
 #endif
 }

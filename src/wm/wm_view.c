@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <wayland-server.h>
+#include <wlr/types/wlr_alpha_modifier_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
@@ -136,6 +137,9 @@ void wm_view_base_init(struct wm_view* view, struct wm_server* server){
 
     view->super.vtable = &wm_view_vtable;
 
+    static uint64_t last_id = 0;
+    view->id = ++last_id;
+
     /* Abstract class */
     view->vtable = NULL;
 
@@ -148,6 +152,8 @@ void wm_view_base_init(struct wm_view* view, struct wm_server* server){
 
     wl_array_init(&view->surfaces);
     wl_array_init(&view->surfaces_changed);
+    wl_array_init(&view->surfaces_next);
+    view->foreign_toplevel = NULL;
     view->snapshot.texture = NULL;
 }
 
@@ -155,10 +161,12 @@ static void wm_view_base_destroy(struct wm_content* super){
     struct wm_view* view = wm_cast(wm_view, super);
 
     clear_snapshot(view);
+    wm_foreign_toplevel_destroy(view);
 
     (view->vtable->destroy)(view);
     wl_array_release(&view->surfaces);
     wl_array_release(&view->surfaces_changed);
+    wl_array_release(&view->surfaces_next);
     wm_content_base_destroy(super);
 }
 
@@ -171,7 +179,9 @@ bool wm_view_shows_csd(struct wm_view* view){
 }
 
 void wm_view_set_inhibiting_idle(struct wm_view* view, bool inhibiting_idle){
+    if(view->inhibiting_idle == inhibiting_idle) return;
     view->inhibiting_idle = inhibiting_idle;
+    wm_callback_view_event(view, "inhibit_idle");
 }
 bool wm_view_is_inhibiting_idle(struct wm_view* view){
     return view->inhibiting_idle;
@@ -242,8 +252,9 @@ static void render_surface(struct wlr_surface *surface, int sx, int sy,
         return;
     }
 
+    const struct wlr_alpha_modifier_surface_v1_state* alpha = wlr_alpha_modifier_v1_get_surface_state(surface);
     wm_renderer_render_texture_at(output->wm_server->wm_renderer, rdata->damage, surface, texture, &box,
-                                  rdata->opacity,
+                                  rdata->opacity * (alpha ? alpha->multiplier : 1.),
                                   &mask,
                                   corner_radius, rdata->lock_perc);
 
@@ -369,8 +380,8 @@ static void add_surfaces(struct wl_array* dest, struct wm_view_surface* surfaces
 }
 
 void wm_view_track_surfaces(struct wm_view* view){
-    struct wl_array current;
-    wl_array_init(&current);
+    struct wl_array current = view->surfaces_next;
+    current.size = 0;
     wm_view_for_each_surface(view, track_surface, &current);
 
     struct wm_view_surface* a = view->surfaces.data;
@@ -392,7 +403,7 @@ void wm_view_track_surfaces(struct wm_view* view){
     add_surfaces(&view->surfaces_changed, a, n_a);
     add_surfaces(&view->surfaces_changed, b, n_b);
 
-    wl_array_release(&view->surfaces);
+    view->surfaces_next = view->surfaces;
     view->surfaces = current;
 }
 

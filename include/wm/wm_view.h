@@ -8,9 +8,11 @@
 #include <wlr/util/box.h>
 
 #include "wm_content.h"
+#include "wm_foreign_toplevel.h"
 
 struct wm_seat;
 struct wm_view_vtable;
+struct wlr_scene_tree;
 
 typedef void (*wm_surface_iterator_func_t)(struct wlr_surface *surface,
 	int sx, int sy, bool constrained, void *data);
@@ -19,6 +21,8 @@ struct wm_view {
     struct wm_content super;
 
     struct wm_view_vtable* vtable;
+    uint64_t id; // Unique, never reused
+    void* data; // Of the frontend
     bool mapped;
     bool inhibiting_idle;
 
@@ -37,6 +41,10 @@ struct wm_view {
     /* See wm_view_track_surfaces */
     struct wl_array surfaces; // struct wm_view_surface
     struct wl_array surfaces_changed; // struct wm_view_surface
+    struct wl_array surfaces_next; // Memory reused by wm_view_track_surfaces
+
+    /* While mapped, see wm_foreign_toplevel */
+    struct wm_foreign_toplevel* foreign_toplevel;
 
     /*
      * What the view looked like before its client resized it. While it is animated it is displayed scaled, blending into the
@@ -91,6 +99,9 @@ struct wm_view_vtable {
     void (*focus)(struct wm_view* view, struct wm_seat* seat);
     void (*request_close)(struct wm_view* view);
 
+    /* Only needed by those which are announced as toplevel, returns false on failure */
+    bool (*add_to_scene)(struct wm_view* view, struct wlr_scene_tree* tree);
+
     void (*structure_printf)(FILE* file, struct wm_view* view);
 };
 
@@ -135,16 +146,19 @@ static inline void wm_view_set_resizing(struct wm_view* view, bool resizing){
 static inline void wm_view_set_fullscreen(struct wm_view* view, bool fullscreen){
     view->fullscreen = fullscreen;
     (*view->vtable->set_fullscreen)(view, fullscreen);
+    wm_foreign_toplevel_update_state(view);
 }
 
 static inline void wm_view_set_maximized(struct wm_view* view, bool maximized){
     view->maximized = maximized;
     (*view->vtable->set_maximized)(view, maximized);
+    wm_foreign_toplevel_update_state(view);
 }
 
 static inline void wm_view_set_activated(struct wm_view* view, bool activated){
     view->focused = activated;
     (*view->vtable->set_activated)(view, activated);
+    wm_foreign_toplevel_update_state(view);
 }
 
 static inline bool wm_view_is_floating(struct wm_view* view){

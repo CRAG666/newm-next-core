@@ -175,7 +175,7 @@ static void wm_widget_render(struct wm_content* super, struct wm_output* output,
         if(!wm_renderer_check_primitive_params(output->wm_server->wm_renderer, widget->primitive.n_params_int, widget->primitive.n_params_float)){
             return;
         }
-        /* Without the pywm renderer primitives are plain rectangles, better no shadow at all then */
+        /* Without the custom renderer primitives are plain rectangles, better no shadow at all then */
         if(output->wm_server->wm_renderer->mode == WM_RENDERER_WLR && !strcmp(widget->primitive.name, "shadow")) return;
 
         wm_renderer_render_primitive(output->wm_server->wm_renderer, output_damage, &box,

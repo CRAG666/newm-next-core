@@ -44,7 +44,7 @@ void wm_config_init_default(struct wm_config *config) {
         }
     }
 
-    config->xcursor_theme = cursor_theme ? strdup(cursor_theme) : "";
+    config->xcursor_theme = strdup(cursor_theme ? cursor_theme : "");
     config->xcursor_size = cursor_size;
 
     config->natural_scroll = true;
@@ -65,6 +65,7 @@ void wm_config_reset_default(struct wm_config* config){
         wl_list_remove(&output->link);
         free(output);
     }
+    free(config->xcursor_theme);
     wm_config_init_default(config);
 }
 
@@ -82,14 +83,15 @@ enum wm_renderer_mode wm_config_get_renderer_mode(struct wm_config* config){
     if(!strcmp(config->renderer_mode, "wlr")){
         return WM_RENDERER_WLR;
     }else if(!strcmp(config->renderer_mode, "pywm")){
-        return WM_RENDERER_PYWM;
+        return WM_RENDERER_CUSTOM;
     } 
 
-    return WM_RENDERER_PYWM;
+    return WM_RENDERER_CUSTOM;
 }
 
 void wm_config_set_xcursor_theme(struct wm_config* config, const char* xcursor_theme){
-    config->xcursor_theme = xcursor_theme;
+    free(config->xcursor_theme);
+    config->xcursor_theme = strdup(xcursor_theme);
     xcursor_setenv(config);
 }
 
@@ -146,4 +148,6 @@ void wm_config_destroy(struct wm_config *config) {
         wl_list_remove(&output->link);
         free(output);
     }
+    free(config->xcursor_theme);
+    config->xcursor_theme = NULL;
 }

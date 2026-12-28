@@ -20,8 +20,8 @@ struct wm_layout {
 
     /*
      * wlroots destroys all DRM outputs as soon as the session becomes inactive (VT switch, suspend)
-     * and creates them again afterwards. This is hidden from python: Outputs are kept here in the
-     * meantime, and python is only notified if there is an actual difference in the end.
+     * and creates them again afterwards. This is hidden from the frontend: Outputs are kept here in the
+     * meantime, and the frontend is only notified if there is an actual difference in the end.
      */
     bool paused;
     struct wl_list wm_outputs_paused; // wm_output::link
@@ -29,7 +29,7 @@ struct wm_layout {
     double paused_cursor_y;
 
     /*
-     * Turned off by configuration - neither part of the layout, nor known to clients or python. If all others are
+     * Turned off by configuration - neither part of the layout, nor known to clients or the frontend. If all others are
      * gone they are used nevertheless.
      */
     struct wl_list wm_outputs_disabled; // wm_output::link
@@ -66,6 +66,8 @@ void wm_layout_start_update(struct wm_layout* layout);
 int wm_layout_get_refresh_output(struct wm_layout* layout);
 
 void wm_layout_update_content_outputs(struct wm_layout* layout, struct wm_content* content);
+/* To be used when the surfaces of the content or the outputs themselves have changed */
+void wm_layout_refresh_content_outputs(struct wm_layout* layout, struct wm_content* content);
 
 void wm_layout_printf(FILE* file, struct wm_layout* layout);
 

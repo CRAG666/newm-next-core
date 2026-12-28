@@ -48,7 +48,7 @@ struct wm_config {
 
     struct wl_list outputs;
 
-    const char *xcursor_theme;
+    char *xcursor_theme;
     int xcursor_size;
 
     int focus_follows_mouse;

@@ -14,6 +14,7 @@ struct wm_seat{
     struct wm_server* wm_server;
 
     struct wm_cursor* wm_cursor;
+    struct wm_tablet_manager* wm_tablet_manager;
 
     struct wlr_seat* wlr_seat;
     struct wl_list wm_keyboards;

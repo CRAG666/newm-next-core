@@ -30,7 +30,7 @@ struct wm_renderer_texture_shader {
     GLint width;
     GLint height;
 
-    /* pywm-defined additional parameters */
+    /* Additional parameters */
     GLint padding_l;
     GLint padding_t;
     GLint padding_r;
@@ -40,7 +40,7 @@ struct wm_renderer_texture_shader {
 };
 
 struct wm_renderer_texture_shaders {
-    const char* name;
+    char* name;
 
     struct wm_renderer_texture_shader rgba;
     struct wm_renderer_texture_shader rgbx;
@@ -49,7 +49,7 @@ struct wm_renderer_texture_shaders {
 
 struct wm_renderer_primitive_shader {
     GLuint shader;
-    const char* name;
+    char* name;
 
     /* Basic parameters */
     GLint proj;
@@ -99,7 +99,7 @@ enum wm_renderer_mode {
     WM_RENDERER_WLR,
 
     /* Use own shaders */
-    WM_RENDERER_PYWM,
+    WM_RENDERER_CUSTOM,
 };
 
 struct wm_renderer {

@@ -16,6 +16,8 @@ struct wm_content_vtable wm_composite_vtable;
 void wm_composite_init(struct wm_composite* comp, struct wm_server* server){
     wm_content_init(&comp->super, server);
     comp->super.vtable = &wm_composite_vtable;
+    wl_list_init(&comp->link);
+    wm_composite_restack(comp);
     comp->type = WM_COMPOSITE_BLUR;
 
     comp->params.n_params_float = 0;
@@ -27,6 +29,7 @@ void wm_composite_init(struct wm_composite* comp, struct wm_server* server){
 static void wm_composite_destroy(struct wm_content* super){
     wm_content_base_destroy(super);
     struct wm_composite* comp = wm_cast(wm_composite, super);
+    wl_list_remove(&comp->link);
 
     free(comp->params.params_float);
     free(comp->params.params_int);
@@ -36,6 +39,8 @@ void wm_composite_set_type(struct wm_composite* comp, const char* type, int n_pa
     assert(!strcmp(type, "blur"));
     comp->type = WM_COMPOSITE_BLUR;
 
+    free(comp->params.params_int);
+    free(comp->params.params_float);
     comp->params.n_params_int = n_params_int;
     comp->params.params_int = params_int;
     comp->params.n_params_float = n_params_float;
@@ -101,30 +106,60 @@ static void wm_composite_get_effective_box(struct wm_composite* composite, struc
     }
 }
 
-void wm_composite_on_damage_below(struct wm_composite* comp, struct wm_output* output, struct wm_content* from, pixman_region32_t* damage){
+void wm_composite_restack(struct wm_composite* comp){
+    wl_list_remove(&comp->link);
+
+    struct wl_list* above = &comp->super.wm_server->wm_composites;
+    struct wm_composite* it;
+    wl_list_for_each(it, &comp->super.wm_server->wm_composites, link){
+        if(it->super.z_index <= comp->super.z_index) break;
+        above = &it->link;
+    }
+    wl_list_insert(above, &comp->link);
+}
+
+static void get_damage_from_below(struct wm_composite* comp, struct wm_output* output, pixman_region32_t* below, pixman_region32_t* damage){
     struct wlr_box box;
     wm_composite_get_effective_box(comp, output, &box);
+    if(wlr_box_empty(&box)) return;
 
     int extend = wm_composite_extend(comp);
     int nrects;
-    pixman_box32_t* rects = pixman_region32_rectangles(damage, &nrects);
+    pixman_box32_t* rects = pixman_region32_rectangles(below, &nrects);
     for(int i = 0; i < nrects; i++){
-        struct wlr_box damage_box = {.x = rects[i].x1 - extend,
-                                     .y = rects[i].y1 - extend,
-                                     .width = rects[i].x2 - rects[i].x1 + 2*extend,
-                                     .height = rects[i].y2 - rects[i].y1 + 2*extend};
-
+        struct wlr_box extended = {
+            .x = rects[i].x1 - extend,
+            .y = rects[i].y1 - extend,
+            .width = rects[i].x2 - rects[i].x1 + 2*extend,
+            .height = rects[i].y2 - rects[i].y1 + 2*extend
+        };
         struct wlr_box inters;
-        wlr_box_intersection(&inters, &damage_box, &box);
-        if (wlr_box_empty(&inters))
-            continue;
-
-        pixman_region32_t region;
-        pixman_region32_init(&region);
-        pixman_region32_union_rect(&region, &region, inters.x, inters.y, inters.width, inters.height);
-        wm_layout_damage_output(output->wm_layout, output, &region, &comp->super);
-        pixman_region32_fini(&region);
+        if(!wlr_box_intersection(&inters, &extended, &box)) continue;
+        pixman_region32_union_rect(damage, damage, inters.x, inters.y, inters.width, inters.height);
     }
+}
+
+void wm_composites_propagate_damage(struct wm_server* server, struct wm_output* output, struct wm_content* from, pixman_region32_t* damage){
+    if(wl_list_empty(&server->wm_composites)) return;
+
+    /* From bottom to top, each composite takes into account what the ones below have damaged */
+    pixman_region32_t total, added;
+    pixman_region32_init(&total);
+    pixman_region32_init(&added);
+    pixman_region32_copy(&total, damage);
+
+    struct wm_composite* comp;
+    wl_list_for_each_reverse(comp, &server->wm_composites, link){
+        if(&comp->super == from || comp->super.z_index <= from->z_index) continue;
+        pixman_region32_clear(&added);
+        get_damage_from_below(comp, output, &total, &added);
+        if(!pixman_region32_not_empty(&added)) continue;
+        wm_output_damage(output, &added);
+        pixman_region32_union(&total, &total, &added);
+    }
+
+    pixman_region32_fini(&added);
+    pixman_region32_fini(&total);
 }
 
 void wm_composite_apply(struct wm_composite* composite, struct wm_output* output, pixman_region32_t* damage, struct timespec now){

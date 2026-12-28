@@ -54,9 +54,9 @@ primitive_shaders_c = custom_target(
     command : [prog_python, '@INPUT0@', '@OUTPUT@']
 )
 
-quad_shaders_c = custom_target(
-    'quad_shaders.c',
-    output : 'quad_shaders.c',
+quad_shaders_h = custom_target(
+    'quad_shaders.h',
+    output : 'quad_shaders.h',
     input : ['generate_quad_shaders.py'] + quad_shader_files,
     command : [prog_python, '@INPUT0@', '@OUTPUT@']
 )

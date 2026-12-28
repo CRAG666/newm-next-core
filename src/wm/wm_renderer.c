@@ -23,7 +23,7 @@
 
 #include "wm/shaders/wm_shaders.h"
 
-#include "quad_shaders.c"
+#include "quad_shaders.h"
 
 
 static const GLfloat verts[] = {
@@ -461,14 +461,16 @@ static void render_primitive_with_matrix(
     }
 
     glVertexAttribPointer(renderer->primitive_shader_selected->pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, verts);
-    glVertexAttribPointer(renderer->primitive_shader_selected->tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
+    /* Some of them do without, in this case it is optimized out */
+    bool has_texcoord = renderer->primitive_shader_selected->tex_attrib >= 0;
+    if(has_texcoord) glVertexAttribPointer(renderer->primitive_shader_selected->tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
     glEnableVertexAttribArray(renderer->primitive_shader_selected->pos_attrib);
-    glEnableVertexAttribArray(renderer->primitive_shader_selected->tex_attrib);
+    if(has_texcoord) glEnableVertexAttribArray(renderer->primitive_shader_selected->tex_attrib);
 
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     glDisableVertexAttribArray(renderer->primitive_shader_selected->pos_attrib);
-    glDisableVertexAttribArray(renderer->primitive_shader_selected->tex_attrib);
+    if(has_texcoord) glDisableVertexAttribArray(renderer->primitive_shader_selected->tex_attrib);
 
     pop_gles2_debug(gles2_renderer);
 }
@@ -492,6 +494,8 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
 
     renderer->n_primitive_shaders = 0;
     renderer->n_texture_shaders = 0;
+    renderer->primitive_shaders = NULL;
+    renderer->texture_shaders = NULL;
     renderer->texture_shaders_selected = NULL;
     renderer->primitive_shader_selected = NULL;
 
@@ -512,7 +516,7 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
         wlr_egl_restore_context(&prev_ctx);
     }else{
         renderer->mode = WM_RENDERER_WLR;
-        wlr_log(WLR_INFO, "Not using GLES2 - PyWM custom renderer disabled");
+        wlr_log(WLR_INFO, "Not using GLES2 - custom renderer disabled");
     }
 #else
     renderer->mode = WM_RENDERER_WLR;
@@ -626,6 +630,12 @@ int wm_renderer_init_output(struct wm_renderer* renderer, struct wm_output* outp
 
 void wm_renderer_destroy(struct wm_renderer *renderer) {
     wlr_renderer_destroy(renderer->wlr_renderer);
+#ifdef WM_CUSTOM_RENDERER
+    for(int i=0; i<renderer->n_texture_shaders; i++) free(renderer->texture_shaders[i].name);
+    for(int i=0; i<renderer->n_primitive_shaders; i++) free(renderer->primitive_shaders[i].name);
+    free(renderer->texture_shaders);
+    free(renderer->primitive_shaders);
+#endif
 }
 
 #ifdef WM_CUSTOM_RENDERER
@@ -641,7 +651,7 @@ static void wm_renderer_scissor(struct wm_renderer* renderer, struct wlr_box* bo
 
 void wm_renderer_to_buffer(struct wm_renderer* renderer, unsigned int buffer){
 #ifdef WM_CUSTOM_RENDERER
-    if(renderer->mode == WM_RENDERER_PYWM){
+    if(renderer->mode == WM_RENDERER_CUSTOM){
         if(buffer == 0){
             glBindFramebuffer(GL_FRAMEBUFFER, renderer->output_frame_buffer);
         }else{
@@ -669,7 +679,7 @@ static void output_matrix(float mat[static 9], struct wlr_output* output){
 
 bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer) {
 #ifdef WM_CUSTOM_RENDERER
-    if(renderer->mode == WM_RENDERER_PYWM){
+    if(renderer->mode == WM_RENDERER_CUSTOM){
         wm_renderer_buffers_ensure(renderer, output);
     }
 #endif
@@ -681,7 +691,7 @@ bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, s
     renderer->current = output;
 
 #ifdef WM_CUSTOM_RENDERER
-    if(renderer->mode == WM_RENDERER_PYWM){
+    if(renderer->mode == WM_RENDERER_CUSTOM){
         renderer->output_frame_buffer = wlr_gles2_renderer_get_buffer_fbo(renderer->wlr_renderer, buffer);
         matrix_projection(renderer->projection, buffer->width, buffer->height, WL_OUTPUT_TRANSFORM_FLIPPED_180);
         output_matrix(renderer->output_matrix, output->wlr_output);
@@ -757,7 +767,7 @@ bool wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
                      struct wm_output *output) {
 
 #ifdef WM_CUSTOM_RENDERER
-    if(renderer->mode == WM_RENDERER_PYWM){
+    if(renderer->mode == WM_RENDERER_CUSTOM){
         if(renderer->selected_buffer == 1){
             blit_framebuffer(renderer, damage);
         }
@@ -936,7 +946,7 @@ void wm_renderer_render_primitive(struct wm_renderer* renderer,
 }
 
 void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* damage, int extend_damage, struct wlr_box* box, int radius, int passes, double cornerradius){
-    if(renderer->mode != WM_RENDERER_PYWM) return;
+    if(renderer->mode != WM_RENDERER_CUSTOM) return;
 
 #ifdef WM_CUSTOM_RENDERER
     if(passes > WM_RENDERER_DOWNSAMPLE_BUFFERS) passes = WM_RENDERER_DOWNSAMPLE_BUFFERS;
@@ -1180,15 +1190,15 @@ void wm_renderer_clear(struct wm_renderer* renderer, pixman_region32_t* damage, 
 
 void wm_renderer_ensure_mode(struct wm_renderer* renderer, enum wm_renderer_mode mode){
     if(mode == WM_RENDERER_WLR){
-        wlr_log(WLR_INFO, "Disabling PyWM custom renderer");
+        wlr_log(WLR_INFO, "Disabling custom renderer");
         renderer->mode = WM_RENDERER_WLR;
     }else{
 #ifdef WM_CUSTOM_RENDERER
         if(wlr_renderer_is_gles2(renderer->wlr_renderer)){
-            wlr_log(WLR_INFO, "Enabling PyWM custom renderer");
+            wlr_log(WLR_INFO, "Enabling custom renderer");
             renderer->mode = mode;
         }else{
-            wlr_log(WLR_INFO, "Not using GLES2 - PyWM custom renderer disabled");
+            wlr_log(WLR_INFO, "Not using GLES2 - custom renderer disabled");
             renderer->mode = WM_RENDERER_WLR;
         }
 #else

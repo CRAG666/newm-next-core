@@ -5,6 +5,7 @@
 #include <wayland-server.h>
 #include <wlr/util/log.h>
 #include <wlr/xwayland.h>
+#include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_subcompositor.h>
 
 #include "wm/wm_util.h"
@@ -98,6 +99,7 @@ static void child_handle_map(struct wl_listener* listener, void* data){
     struct wm_view_xwayland_child* child = wl_container_of(listener, child, map);
     child->mapped = true;
 
+    wm_layout_refresh_content_outputs(child->parent->super.super.wm_server->wm_layout, &child->parent->super.super);
     wm_layout_damage_from(
         child->parent->super.super.wm_server->wm_layout,
         &child->parent->super.super, child->wlr_xwayland_surface->surface);
@@ -126,6 +128,7 @@ static void child_handle_associate(struct wl_listener* listener, void* data){
 
     struct wlr_surface* surface = child->wlr_xwayland_surface->surface;
 
+    surface->data = &child->parent->super;
     wl_signal_add(&surface->events.map, &child->map);
     wl_signal_add(&surface->events.unmap, &child->unmap);
     wl_signal_add(&surface->events.commit, &child->surface_commit);
@@ -135,6 +138,8 @@ static void child_handle_associate(struct wl_listener* listener, void* data){
 static void child_handle_dissociate(struct wl_listener* listener, void* data){
     struct wm_view_xwayland_child* child = wl_container_of(listener, child, dissociate);
     if(!child->associated) return;
+
+    child->wlr_xwayland_surface->surface->data = NULL;
 
     wl_list_remove(&child->map.link);
     wl_list_remove(&child->unmap.link);
@@ -179,6 +184,7 @@ static void handle_associate(struct wl_listener* listener, void* data){
 
     struct wlr_surface* surface = view->wlr_xwayland_surface->surface;
 
+    surface->data = &view->super;
     wl_signal_add(&surface->events.map, &view->map);
     wl_signal_add(&surface->events.unmap, &view->unmap);
     wl_signal_add(&surface->events.commit, &view->surface_commit);
@@ -192,6 +198,10 @@ static void handle_associate(struct wl_listener* listener, void* data){
 static void handle_dissociate(struct wl_listener* listener, void* data){
     struct wm_view_xwayland* view = wl_container_of(listener, view, dissociate);
     if(!view->associated) return;
+
+    /* Possibly taken over by a child, see try_to_find_parent */
+    struct wlr_surface* surface = view->wlr_xwayland_surface->surface;
+    if(surface->data == &view->super) surface->data = NULL;
 
     wl_list_remove(&view->map.link);
     wl_list_remove(&view->unmap.link);
@@ -241,14 +251,22 @@ static void handle_map(struct wl_listener* listener, void* data){
         view->initialized = true;
     }
     view->super.mapped = true;
+    if(!view->wlr_xwayland_surface->override_redirect){
+        wm_foreign_toplevel_create(&view->super, &view->wlr_xwayland_surface->events.set_title,
+                &view->wlr_xwayland_surface->events.set_class);
+    }
 
-    /* Python gets to know about this with the next frame - there has to be one, even if there is nothing to be seen (yet) */
+    /* Its surfaces have not been told about their outputs yet */
+    wm_layout_refresh_content_outputs(view->super.super.wm_server->wm_layout, &view->super.super);
+
+    /* The frontend gets to know about this with the next frame - there has to be one, even if there is nothing to be seen (yet) */
     wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
 }
 
 static void handle_unmap(struct wl_listener* listener, void* data){
     struct wm_view_xwayland* view = wl_container_of(listener, view, unmap);
     view->super.mapped = false;
+    wm_foreign_toplevel_destroy(&view->super);
 
     wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
 }
@@ -575,7 +593,13 @@ static void wm_view_xwayland_structure_printf(FILE* file, struct wm_view* super)
     fprintf(file, "  wm_view_xwayland\n");
 }
 
+static bool wm_view_xwayland_add_to_scene(struct wm_view* super, struct wlr_scene_tree* tree){
+    struct wm_view_xwayland* view = wm_cast(wm_view_xwayland, super);
+    return wlr_scene_subsurface_tree_create(tree, view->wlr_xwayland_surface->surface) != NULL;
+}
+
 struct wm_view_vtable wm_view_xwayland_vtable = {
+    .add_to_scene = wm_view_xwayland_add_to_scene,
     .destroy = wm_view_xwayland_destroy,
     .get_credentials = wm_view_xwayland_get_credentials,
     .get_info = wm_view_xwayland_get_info,

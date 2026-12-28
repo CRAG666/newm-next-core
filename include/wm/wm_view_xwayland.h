@@ -59,6 +59,8 @@ struct wm_view_xwayland {
     struct wl_listener surface_commit;
 };
 
+extern struct wm_view_vtable wm_view_xwayland_vtable;
+
 void wm_view_xwayland_init(struct wm_view_xwayland* view, struct wm_server* server, struct wlr_xwayland_surface* surface);
 
 int wm_view_is_xwayland(struct wm_view* view);

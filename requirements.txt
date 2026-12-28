@@ -1,4 +1,0 @@
-imageio
-numpy
-pycairo
-evdev

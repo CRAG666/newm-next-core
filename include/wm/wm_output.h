@@ -57,6 +57,9 @@ void wm_output_destroy(struct wm_output* output);
 
 void wm_output_reconfigure(struct wm_output* output);
 
+/* Turn the panel off or on, the output stays part of the layout */
+void wm_output_set_power(struct wm_output* output, bool on);
+
 /* Add damage and schedule a frame - region is in (transformed) output coordinates */
 void wm_output_damage(struct wm_output* output, const pixman_region32_t* region);
 void wm_output_damage_whole(struct wm_output* output);

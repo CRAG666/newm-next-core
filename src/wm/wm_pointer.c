@@ -8,6 +8,7 @@
 #include <assert.h>
 #include "wm/wm_server.h"
 #include "wm/wm_config.h"
+#include "wm/wm_ipc.h"
 #include "wm/wm_pointer.h"
 #include "wm/wm_seat.h"
 
@@ -33,6 +34,7 @@ void wm_pointer_init(struct wm_pointer* pointer, struct wm_seat* seat, struct wl
 }
 
 void wm_pointer_destroy(struct wm_pointer* pointer){
+    wm_ipc_input_event(pointer->wm_seat->wm_server, pointer->wlr_input_device, "removed");
     wl_list_remove(&pointer->destroy.link);
     wl_list_remove(&pointer->link);
 }

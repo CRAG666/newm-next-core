@@ -28,6 +28,8 @@ static inline double secs_now(){
     return ((double)now.tv_sec) + (double)now.tv_nsec / 1000000000.;
 }
 
+#ifdef DEBUG_PERFORMANCE_ENABLED
+
 #define TIMER_DEFINE(TNAME) \
     static struct timespec TIMER_ ## TNAME ## _start; \
     static struct timespec TIMER_ ## TNAME ## _end; \
@@ -69,6 +71,12 @@ static inline double secs_now(){
         TIMER_ ## TNAME ## _nsec_agg = 0; \
         TIMER_ ## TNAME ## _last_print = TIMER_ ## TNAME ## _print; \
     }
+
+#else
+#define TIMER_START(TNAME)
+#define TIMER_STOP(TNAME)
+#define TIMER_PRINT(TNAME)
+#endif
 
 #ifdef DEBUG_PERFORMANCE_ENABLED
 #define DEBUG_PERFORMANCE(name, output) wlr_log(WLR_DEBUG, "DEBUGPERFORMANCE[%s(%d)]: %.6f", #name, output, secs_now());

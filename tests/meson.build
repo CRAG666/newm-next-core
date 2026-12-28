@@ -1,0 +1,28 @@
+client_protocols = []
+foreach xml : [
+	'stable/xdg-shell/xdg-shell.xml',
+	'staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml',
+	'staging/ext-image-capture-source/ext-image-capture-source-v1.xml',
+	'staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml',
+	'staging/ext-session-lock/ext-session-lock-v1.xml',
+]
+	name = fs.stem(xml)
+	client_protocols += custom_target(
+		name + '-client-header',
+		output: name + '-client-protocol.h',
+		command: [wayland_scanner, 'client-header', wl_protocol_dir / xml, '@OUTPUT@'],
+	)
+	client_protocols += custom_target(
+		name + '-client-code',
+		output: name + '-client-protocol.c',
+		command: [wayland_scanner, 'private-code', wl_protocol_dir / xml, '@OUTPUT@'],
+	)
+endforeach
+
+test_host = executable('test-host', 'host.c', dependencies: newm_core_dep)
+test_client = executable('test-client', 'client.c', client_protocols, dependencies: dependency('wayland-client'))
+
+test('core', find_program('python3'), args: ['-B', files('test_core.py'), test_host, test_client, newmctl], timeout: 120)
+
+test_newm_host = executable('test-newm-host', 'newm_host.c', dependencies: [newm_dep, json_c], c_args: '-D_GNU_SOURCE')
+test('newm', find_program('python3'), args: ['-B', files('test_newm.py'), test_newm_host, test_client, newmctl, newm_panel], timeout: 120)

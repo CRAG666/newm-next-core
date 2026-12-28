@@ -6,6 +6,7 @@
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_subcompositor.h>
 
 #include "wm/wm_view_xdg.h"
@@ -40,6 +41,7 @@ static void subsurface_handle_map(struct wl_listener* listener, void* data){
 
     if(!subsurface->toplevel) return;
 
+    wm_layout_refresh_content_outputs(subsurface->toplevel->super.super.wm_server->wm_layout, &subsurface->toplevel->super.super);
     wm_layout_damage_from(
         subsurface->toplevel->super.super.wm_server->wm_layout,
         &subsurface->toplevel->super.super,
@@ -85,6 +87,7 @@ static void popup_handle_map(struct wl_listener* listener, void* data){
 
     if(!popup->toplevel) return;
 
+    wm_layout_refresh_content_outputs(popup->toplevel->super.super.wm_server->wm_layout, &popup->toplevel->super.super);
     wm_layout_damage_from(
         popup->toplevel->super.super.wm_server->wm_layout,
         &popup->toplevel->super.super,
@@ -178,8 +181,13 @@ static void handle_map(struct wl_listener* listener, void* data){
     struct wm_view_xdg* view = wl_container_of(listener, view, map);
 
     view->super.mapped = true;
+    wm_foreign_toplevel_create(&view->super, &view->wlr_xdg_surface->toplevel->events.set_title,
+            &view->wlr_xdg_surface->toplevel->events.set_app_id);
 
-    /* Python gets to know about this with the next frame - there has to be one, even if there is nothing to be seen (yet) */
+    /* Its surfaces have not been told about their outputs yet */
+    wm_layout_refresh_content_outputs(view->super.super.wm_server->wm_layout, &view->super.super);
+
+    /* The frontend gets to know about this with the next frame - there has to be one, even if there is nothing to be seen (yet) */
     wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
 }
 
@@ -187,6 +195,7 @@ static void handle_map(struct wl_listener* listener, void* data){
 static void handle_unmap(struct wl_listener* listener, void* data){
     struct wm_view_xdg* view = wl_container_of(listener, view, unmap);
     view->super.mapped = false;
+    wm_foreign_toplevel_destroy(&view->super);
 
     wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
 }
@@ -232,7 +241,17 @@ static void handle_new_subsurface(struct wl_listener* listener, void* data){
  * wlroots allows configures only from the initial commit on until unmapped - in the
  * meantime the scheduled state is kept and sent out with the next initial commit
  */
+static void apply_next_size(struct wm_view_xdg* view){
+    if(!view->next_width && !view->next_height) return;
+    view->wlr_xdg_surface->toplevel->scheduled.width = view->next_width;
+    view->wlr_xdg_surface->toplevel->scheduled.height = view->next_height;
+    view->next_width = view->next_height = 0;
+    if(view->wlr_xdg_surface->initialized) view->size_serial = wlr_xdg_surface_schedule_configure(view->wlr_xdg_surface);
+}
+
+/* Something else than the size has changed, which possibly belongs together */
 static void schedule_configure(struct wm_view_xdg* view){
+    apply_next_size(view);
     if(view->wlr_xdg_surface->initialized){
         wlr_xdg_surface_schedule_configure(view->wlr_xdg_surface);
     }
@@ -297,6 +316,7 @@ static void handle_surface_configure(struct wl_listener* listener, void* data){
 
 static void handle_surface_ack_configure(struct wl_listener* listener, void* data){
     struct wm_view_xdg* view = wl_container_of(listener, view, surface_ack_configure);
+    const struct wlr_xdg_surface_configure* configure = data;
 
 #ifdef DEBUG_SIZE
     const char *title, *app_id, *role;
@@ -306,6 +326,10 @@ static void handle_surface_ack_configure(struct wl_listener* listener, void* dat
     }
 #endif
 
+    if(view->size_serial && (int32_t)(configure->serial - view->size_serial) >= 0){
+        view->size_serial = 0;
+        apply_next_size(view);
+    }
     possibly_update_size(view);
 }
 
@@ -518,6 +542,7 @@ void wm_view_xdg_init(struct wm_view_xdg* view, struct wm_server* server, struct
     view->floating_set = -1;
 
     view->wlr_xdg_surface = surface;
+    surface->surface->data = &view->super;
     view->wlr_deco = NULL;
     view->wlr_server_deco = NULL;
 
@@ -605,6 +630,7 @@ void wm_view_xdg_init(struct wm_view_xdg* view, struct wm_server* server, struct
 static void wm_view_xdg_destroy(struct wm_view* super){
     struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
 
+    view->wlr_xdg_surface->surface->data = NULL;
     destroy_subsurfaces(&view->subsurfaces);
     wl_list_remove(&view->popups);
 
@@ -658,9 +684,10 @@ static void wm_view_xdg_request_size(struct wm_view* super, int width, int heigh
             wlr_log(WLR_DEBUG, "DEBUG_SIZE: Request %dx%d", width, height);
         }
 #endif
-        view->wlr_xdg_surface->toplevel->scheduled.width = width;
-        view->wlr_xdg_surface->toplevel->scheduled.height = height;
-        schedule_configure(view);
+        view->next_width = width;
+        view->next_height = height;
+        /* If there is a configure not sent yet it is still possible to change it */
+        if(!view->size_serial || view->wlr_xdg_surface->configure_idle) apply_next_size(view);
     }else{
         wlr_log(WLR_DEBUG, "Warning: Not toplevel");
     }
@@ -801,26 +828,8 @@ static void wm_view_xdg_for_each_surface(struct wm_view* super, wm_surface_itera
 
 static struct wm_view* wm_view_xdg_get_parent(struct wm_view* super){
     struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
-    struct wlr_xdg_surface* parent_surface = (view->wlr_xdg_surface->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL && view->wlr_xdg_surface->toplevel->parent) ? view->wlr_xdg_surface->toplevel->parent->base : NULL;
-    if(!parent_surface){
-        return NULL;
-    }
-
-    struct wm_content* parent;
-    wl_list_for_each(parent, &view->super.super.wm_server->wm_contents, link){
-        if(parent->vtable == view->super.super.vtable){
-            struct wm_view* parent_view = wm_cast(wm_view, parent);
-            if(parent_view->vtable == view->super.vtable){
-                struct wm_view_xdg* parent_xdg = wm_cast(wm_view_xdg, parent_view);
-                if(parent_xdg->wlr_xdg_surface == parent_surface){
-                    return parent_view;
-                }
-            }
-        }
-    }
-
-    wlr_log(WLR_DEBUG, "Warning! Could not find parent surface");
-    return NULL;
+    struct wlr_xdg_toplevel* parent = view->wlr_xdg_surface->toplevel->parent;
+    return parent ? parent->base->surface->data : NULL;
 }
 
 static void wm_xdg_subsurface_printf(FILE* file, struct wm_xdg_subsurface* subsurface, int indent){
@@ -942,7 +951,13 @@ void wm_view_xdg_register_decoration(struct wm_view_xdg* view, struct wlr_xdg_to
     wl_signal_add(&wlr_deco->events.destroy, &view->deco_destroy);
 }
 
+static bool wm_view_xdg_add_to_scene(struct wm_view* super, struct wlr_scene_tree* tree){
+    struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
+    return wlr_scene_xdg_surface_create(tree, view->wlr_xdg_surface) != NULL;
+}
+
 struct wm_view_vtable wm_view_xdg_vtable = {
+    .add_to_scene = wm_view_xdg_add_to_scene,
     .destroy = wm_view_xdg_destroy,
     .get_credentials = wm_view_xdg_get_credentials,
     .get_info = wm_view_xdg_get_info,

@@ -51,7 +51,7 @@ struct wm_cursor {
 
     uint32_t msec_delta;
 
-    /* Set from python - final say about whether a cursor is displayed */
+    /* Set by the frontend - final say about whether a cursor is displayed */
     int cursor_visible;
 
     /* Displayed unless client_image is set, NULL to hide the cursor */

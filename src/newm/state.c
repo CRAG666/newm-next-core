@@ -1,0 +1,641 @@
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "config.h"
+#include "state.h"
+#include "minmax.h"
+
+#define MIN_INDEX 16
+#define EPSILON .01
+
+static void* allocate(size_t n, size_t size){
+    void* memory = calloc(n ? n : 1, size);
+    if(!memory) abort();
+    return memory;
+}
+
+/*
+ * Index
+ */
+static size_t hash(const struct newm_state* state, uint64_t id){
+    return (id * 0x9E3779B97F4A7C15ull >> 32) & (state->index_size - 1);
+}
+
+static void index_insert(struct newm_state* state, size_t position){
+    size_t slot = hash(state, state->views[position].id);
+    while(state->index[slot]) slot = (slot + 1) & (state->index_size - 1);
+    state->index[slot] = position + 1;
+}
+
+static void index_rebuild(struct newm_state* state){
+    size_t size = MIN_INDEX;
+    while(size < 2 * (state->n_views + 1)) size *= 2;
+    if(size > state->index_size){
+        free(state->index);
+        state->index = allocate(size, sizeof(uint32_t));
+        state->index_size = size;
+    }else{
+        memset(state->index, 0, state->index_size * sizeof(uint32_t));
+    }
+    for(size_t i=0; i<state->n_views; i++) index_insert(state, i);
+}
+
+struct newm_view_state* newm_state_view(const struct newm_state* state, uint64_t id){
+    for(size_t slot = hash(state, id); state->index[slot]; slot = (slot + 1) & (state->index_size - 1)){
+        struct newm_view_state* view = &state->views[state->index[slot] - 1];
+        if(view->id == id) return view;
+    }
+    return NULL;
+}
+
+/*
+ * Lifetime
+ */
+struct newm_state* newm_state_new(void){
+    struct newm_state* state = allocate(1, sizeof(struct newm_state));
+    index_rebuild(state);
+    return state;
+}
+
+static struct newm_lines lines_copy(struct newm_lines lines){
+    struct newm_lines copy = { NULL, lines.n };
+    if(lines.n){
+        copy.at = allocate(lines.n, sizeof(int));
+        memcpy(copy.at, lines.at, lines.n * sizeof(int));
+    }
+    return copy;
+}
+
+struct newm_state* newm_state_copy(const struct newm_state* state){
+    struct newm_state* copy = allocate(1, sizeof(struct newm_state));
+    *copy = *state;
+
+    copy->workspaces = allocate(state->n_workspaces, sizeof(struct newm_ws_state));
+    if(state->n_workspaces) memcpy(copy->workspaces, state->workspaces, state->n_workspaces * sizeof(struct newm_ws_state));
+    for(size_t i=0; i<copy->n_workspaces; i++){
+        copy->workspaces[i].rows = lines_copy(state->workspaces[i].rows);
+        copy->workspaces[i].cols = lines_copy(state->workspaces[i].cols);
+    }
+
+    copy->views_capacity = state->n_views + 1;
+    copy->views = allocate(copy->views_capacity, sizeof(struct newm_view_state));
+    if(state->n_views) memcpy(copy->views, state->views, state->n_views * sizeof(struct newm_view_state));
+
+    copy->index = allocate(state->index_size, sizeof(uint32_t));
+    if(state->index_size) memcpy(copy->index, state->index, state->index_size * sizeof(uint32_t));
+    return copy;
+}
+
+void newm_state_free(struct newm_state* state){
+    if(!state) return;
+    for(size_t i=0; i<state->n_workspaces; i++){
+        free(state->workspaces[i].rows.at);
+        free(state->workspaces[i].cols.at);
+    }
+    free(state->workspaces);
+    free(state->views);
+    free(state->index);
+    free(state);
+}
+
+static bool lines_equal(struct newm_lines a, struct newm_lines b){
+    return a.n == b.n && (!a.n || !memcmp(a.at, b.at, a.n * sizeof(int)));
+}
+
+static bool workspace_equal(const struct newm_ws_state* a, const struct newm_ws_state* b){
+    return a->handle == b->handle && a->i == b->i && a->j == b->j && a->size == b->size && a->size_origin == b->size_origin &&
+        lines_equal(a->rows, b->rows) && lines_equal(a->cols, b->cols) &&
+        a->fullscreen == b->fullscreen && !memcmp(&a->before_fullscreen, &b->before_fullscreen, sizeof(a->before_fullscreen)) &&
+        a->overview == b->overview && !memcmp(&a->before_overview, &b->before_overview, sizeof(a->before_overview)) &&
+        a->top_bar_dy == b->top_bar_dy && a->bottom_bar_dy == b->bottom_bar_dy &&
+        a->top_excluded == b->top_excluded && a->bottom_excluded == b->bottom_excluded;
+}
+
+static bool view_equal(const struct newm_view_state* a, const struct newm_view_state* b){
+#define EQUAL(type, name) && a->name == b->name
+    return true NEWM_VIEW_STATE(EQUAL);
+#undef EQUAL
+}
+
+bool newm_state_equal(const struct newm_state* a, const struct newm_state* b){
+    if(a->launcher_perc != b->launcher_perc || a->lock_perc != b->lock_perc || a->background_opacity != b->background_opacity ||
+            a->final != b->final || a->n_workspaces != b->n_workspaces || a->n_views != b->n_views) return false;
+    for(size_t i=0; i<a->n_workspaces; i++) if(!workspace_equal(&a->workspaces[i], &b->workspaces[i])) return false;
+    for(size_t i=0; i<a->n_views; i++) if(!view_equal(&a->views[i], &b->views[i])) return false;
+    return true;
+}
+
+/*
+ * Workspaces and views
+ */
+struct newm_ws_state* newm_state_workspace(const struct newm_state* state, int ws){
+    for(size_t i=0; i<state->n_workspaces; i++) if(state->workspaces[i].handle == ws) return &state->workspaces[i];
+    return NULL;
+}
+
+struct newm_ws_state* newm_state_add_workspace(struct newm_state* state, int ws){
+    state->workspaces = realloc(state->workspaces, (state->n_workspaces + 1) * sizeof(struct newm_ws_state));
+    if(!state->workspaces) abort();
+    struct newm_ws_state* added = &state->workspaces[state->n_workspaces++];
+    memset(added, 0, sizeof(*added));
+    added->handle = ws;
+    added->i = added->j = -.5;
+    added->size = 2.;
+    return added;
+}
+
+void newm_state_remove_workspace(struct newm_state* state, int ws){
+    struct newm_ws_state* removed = newm_state_workspace(state, ws);
+    if(!removed || state->n_workspaces == 1) return;
+
+    free(removed->rows.at);
+    free(removed->cols.at);
+    size_t position = removed - state->workspaces;
+    state->n_workspaces--;
+    memmove(removed, removed + 1, (state->n_workspaces - position) * sizeof(struct newm_ws_state));
+
+    for(size_t i=0; i<state->n_views; i++) if(state->views[i].ws == ws) state->views[i].ws = state->workspaces[0].handle;
+}
+
+struct newm_view_state* newm_state_set_view(struct newm_state* state, const struct newm_view_state* view){
+    struct newm_view_state* existing = newm_state_view(state, view->id);
+    if(existing && existing->ws == view->ws){
+        *existing = *view;
+        return existing;
+    }
+    if(existing) newm_state_remove_view(state, view->id);
+
+    if(state->n_views == state->views_capacity){
+        state->views_capacity = 2 * state->views_capacity + 4;
+        state->views = realloc(state->views, state->views_capacity * sizeof(struct newm_view_state));
+        if(!state->views) abort();
+    }
+    state->views[state->n_views++] = *view;
+    if(2 * (state->n_views + 1) > state->index_size) index_rebuild(state);
+    else index_insert(state, state->n_views - 1);
+    return &state->views[state->n_views - 1];
+}
+
+void newm_state_remove_view(struct newm_state* state, uint64_t id){
+    struct newm_view_state* view = newm_state_view(state, id);
+    if(!view) return;
+    size_t position = view - state->views;
+    state->n_views--;
+    memmove(view, view + 1, (state->n_views - position) * sizeof(struct newm_view_state));
+    index_rebuild(state);
+}
+
+void newm_state_move_view(struct newm_state* state, uint64_t id, int ws){
+    struct newm_view_state* view = newm_state_view(state, id);
+    if(!view || view->ws == ws) return;
+    struct newm_view_state moved = *view;
+    moved.ws = ws;
+    newm_state_set_view(state, &moved);
+}
+
+void newm_state_unswallow(struct newm_state* state, uint64_t by){
+    for(size_t i=0; i<state->n_views; i++) if(state->views[i].swallowed == by) state->views[i].swallowed = 0;
+}
+
+/*
+ * Information
+ */
+struct newm_extent newm_state_extent(const struct newm_state* state, int ws){
+    const struct newm_ws_state* ws_state = newm_state_workspace(state, ws);
+    struct newm_extent extent = { INFINITY, INFINITY, -INFINITY, -INFINITY };
+
+    for(size_t n=0; n<state->n_views; n++){
+        const struct newm_view_state* s = &state->views[n];
+        if(s->ws != ws || s->swallowed || (s->moving && s->move_ws != ws)) continue;
+
+        double i, j, w, h;
+        if(s->is_tiled){
+            i = s->i; j = s->j; w = s->w; h = s->h;
+        }else if(!s->is_layer){
+            i = s->float_i;
+            j = s->float_j;
+            w = s->float_w * ws_state->size / ws_state->width;
+            h = s->float_h * ws_state->size / ws_state->height;
+        }else{
+            continue;
+        }
+
+        extent.min_i = min(extent.min_i, i);
+        extent.min_j = min(extent.min_j, j);
+        extent.max_i = max(extent.max_i, i + w - 1.);
+        extent.max_j = max(extent.max_j, j + h - 1.);
+    }
+    return isinf(extent.min_i) ? (struct newm_extent){ 0 } : extent;
+}
+
+bool newm_state_is_tile_free(const struct newm_state* state, int ws, int i, int j){
+    for(size_t n=0; n<state->n_views; n++){
+        const struct newm_view_state* s = &state->views[n];
+        if(s->ws != ws || !s->is_tiled || s->swallowed) continue;
+        if(floor(s->i) <= i && i <= ceil(s->i + s->w - 1.) && floor(s->j) <= j && j <= ceil(s->j + s->h - 1.)) return false;
+    }
+    return true;
+}
+
+bool newm_state_all_in_overview(const struct newm_state* state){
+    for(size_t i=0; i<state->n_workspaces; i++) if(!state->workspaces[i].overview) return false;
+    return true;
+}
+
+/* Without a move or resize in progress */
+static void settled(const struct newm_view_state* s, double* i, double* j, double* w, double* h){
+    *i = s->moving ? s->move_i : s->i;
+    *j = s->moving ? s->move_j : s->j;
+    *w = s->scaling ? s->scale_w : s->w;
+    *h = s->scaling ? s->scale_h : s->h;
+}
+
+/*
+ * Tiles in use
+ */
+int* newm_tiles_sum(const bool* used, int width, int height){
+    int* sums = allocate(((size_t)width + 1) * (height + 1), sizeof(int));
+    for(int y=0; y<height; y++){
+        const int* above = &sums[y * (width + 1)];
+        int* row = &sums[(y + 1) * (width + 1)], line = 0;
+        for(int x=0; x<width; x++){
+            line += used[y * width + x];
+            row[x + 1] = above[x + 1] + line;
+        }
+    }
+    return sums;
+}
+
+bool newm_tiles_free(const int* sums, int width, int height, int x, int y, int w, int h){
+    int x1 = min(x + w, width), y1 = min(y + h, height);
+    const int* top = &sums[y * (width + 1)], *bottom = &sums[y1 * (width + 1)];
+    return bottom[x1] - bottom[x] - top[x1] + top[x] == 0;
+}
+
+/*
+ * Rows and columns
+ */
+struct range {
+    int from, to; // Excluding to
+    int before; // Lines in all ranges before this one
+};
+
+/* Number of lines in the ranges (sorted, disjoint) which are <= at */
+static int count_lines(const struct range* ranges, size_t n, double at){
+    size_t lower = 0, upper = n;
+    while(lower < upper){
+        size_t middle = (lower + upper) / 2;
+        if(ranges[middle].from <= at) lower = middle + 1;
+        else upper = middle;
+    }
+    if(lower == 0) return 0;
+    const struct range* last = &ranges[lower - 1];
+    int within = floor(at) >= last->to ? last->to - last->from : (int)floor(at) - last->from + 1;
+    return last->before + within;
+}
+
+static void remove_from(double* position, double* extent, const struct range* ranges, size_t n){
+    int before = count_lines(ranges, n, *position);
+    int within = count_lines(ranges, n, *position + *extent - 1.) - before;
+    if(within > 0) *extent = max(1., *extent - within);
+    *position -= before;
+}
+
+static int compare_ranges(const void* a, const void* b){
+    const struct range* x = a, *y = b;
+    return (x->from > y->from) - (x->from < y->from);
+}
+
+static size_t number_ranges(struct range* ranges, size_t n){
+    int before = 0;
+    for(size_t i=0; i<n; i++){
+        ranges[i].before = before;
+        before += ranges[i].to - ranges[i].from;
+    }
+    return n;
+}
+
+/* Turns what is used into the empty ranges in between */
+static size_t find_gaps(struct range* used, size_t n){
+    if(!n) return 0;
+    qsort(used, n, sizeof(struct range), compare_ranges);
+    size_t n_gaps = 0;
+    int end = used[0].to;
+    for(size_t i=1; i<n; i++){
+        struct range next = used[i];
+        if(next.from > end) used[n_gaps++] = (struct range){ end, next.from, 0 };
+        if(next.to > end) end = next.to;
+    }
+    return number_ranges(used, n_gaps);
+}
+
+static void remove_empty_lines(struct newm_state* state, int ws){
+    struct range* cols = allocate(2 * state->n_views, sizeof(struct range));
+    struct range* rows = cols + state->n_views;
+    size_t n = 0;
+    for(size_t v=0; v<state->n_views; v++){
+        const struct newm_view_state* s = &state->views[v];
+        if(s->ws != ws || !s->is_tiled) continue;
+        double i, j, w, h;
+        settled(s, &i, &j, &w, &h);
+        int col = rint(i), row = rint(j);
+        /* Rounded to nothing: Uses no line. The first one has to stay in place, as nothing before is removed */
+        cols[n] = (struct range){ col, col + (int)rint(w), 0 };
+        rows[n] = (struct range){ row, row + (int)rint(h), 0 };
+        if(cols[n].to > cols[n].from && rows[n].to > rows[n].from) n++;
+    }
+
+    size_t n_cols = find_gaps(cols, n), n_rows = find_gaps(rows, n);
+    if(n_cols || n_rows){
+        for(size_t v=0; v<state->n_views; v++){
+            struct newm_view_state* s = &state->views[v];
+            if(s->ws != ws) continue;
+            remove_from(&s->i, &s->w, cols, n_cols);
+            remove_from(&s->j, &s->h, rows, n_rows);
+        }
+    }
+    free(cols);
+}
+
+void newm_state_constrain(struct newm_state* state, int ws){
+    struct newm_ws_state* s = newm_state_workspace(state, ws);
+    struct newm_extent extent = newm_state_extent(state, ws);
+    double min_i = floor(extent.min_i), min_j = floor(extent.min_j), max_i = ceil(extent.max_i), max_j = ceil(extent.max_j);
+    double i_size = max_i - min_i + 1., j_size = max_j - min_j + 1.;
+
+    if(s->size > i_size){
+        s->i = min_i + .5 * i_size - .5 * s->size;
+    }else{
+        s->i = min(max(s->i, min_i), max_i - s->size + 1.);
+    }
+    if(s->size > j_size){
+        s->j = min_j + .5 * j_size - .5 * s->size;
+    }else{
+        s->j = min(max(s->j, min_j), max_j - s->size + 1.);
+    }
+
+    remove_empty_lines(state, ws);
+}
+
+void newm_state_constrain_all(struct newm_state* state){
+    for(size_t i=0; i<state->n_workspaces; i++) newm_state_constrain(state, state->workspaces[i].handle);
+}
+
+static void insert_line(struct newm_state* state, struct newm_ws_state* ws, bool row, int at){
+    for(size_t v=0; v<state->n_views; v++){
+        struct newm_view_state* s = &state->views[v];
+        if(s->ws != ws->handle) continue;
+        double* position = row ? &s->j : &s->i;
+        double* extent = row ? &s->h : &s->w;
+        if(*position >= at) *position += 1.;
+        else if(*position + *extent - 1. >= at) *extent += 1.;
+    }
+    struct newm_lines* lines = row ? &ws->rows : &ws->cols;
+    lines->at = realloc(lines->at, (lines->n + 1) * sizeof(int));
+    if(!lines->at) abort();
+    lines->at[lines->n++] = at;
+}
+
+static struct range* lines_to_ranges(struct newm_lines lines){
+    struct range* ranges = allocate(lines.n, sizeof(struct range));
+    for(size_t i=0; i<lines.n; i++) ranges[i] = (struct range){ lines.at[i], lines.at[i] + 1, 0 };
+    qsort(ranges, lines.n, sizeof(struct range), compare_ranges);
+    number_ranges(ranges, lines.n);
+    return ranges;
+}
+
+/* Returns how many of the lines have been up to the given ones */
+static void remove_intermediate(struct newm_state* state, struct newm_ws_state* ws, double at_i, double at_j, int* before_i, int* before_j){
+    struct range* cols = lines_to_ranges(ws->cols);
+    struct range* rows = lines_to_ranges(ws->rows);
+    for(size_t v=0; v<state->n_views; v++){
+        struct newm_view_state* s = &state->views[v];
+        if(s->ws != ws->handle) continue;
+        remove_from(&s->i, &s->w, cols, ws->cols.n);
+        remove_from(&s->j, &s->h, rows, ws->rows.n);
+    }
+    *before_i = count_lines(cols, ws->cols.n, at_i);
+    *before_j = count_lines(rows, ws->rows.n, at_j);
+
+    free(cols);
+    free(rows);
+    free(ws->cols.at);
+    free(ws->rows.at);
+    ws->cols = ws->rows = (struct newm_lines){ 0 };
+}
+
+/*
+ * Stacks: Windows (at least partially) on the same tiles
+ */
+#define OVERLAP_BEFORE .2 // Tiles
+#define OVERLAP_WITHIN .8
+
+struct stacked {
+    struct newm_view_state* view;
+    double i, j, w, h;
+    size_t parent;
+};
+
+static int compare_position(const void* a, const void* b){
+    const struct stacked* x = a, *y = b;
+    if(x->i != y->i) return x->i < y->i ? -1 : 1;
+    return (x->view > y->view) - (x->view < y->view);
+}
+
+static size_t find_root(struct stacked* views, size_t at){
+    while(views[at].parent != at){
+        views[at].parent = views[views[at].parent].parent;
+        at = views[at].parent;
+    }
+    return at;
+}
+
+static bool overlaps(double a, double a_extent, double b, double b_extent){
+    return (b - OVERLAP_BEFORE <= a && a < b + b_extent - OVERLAP_WITHIN) || (a - OVERLAP_BEFORE <= b && b < a + a_extent - OVERLAP_WITHIN);
+}
+
+/* By stack, and within from bottom to top */
+static int compare_stacked(const void* a, const void* b){
+    const struct stacked* x = a, *y = b;
+    if(x->parent != y->parent) return x->parent < y->parent ? -1 : 1;
+    if(x->view->stack_idx != y->view->stack_idx) return x->view->stack_idx < y->view->stack_idx ? -1 : 1;
+    return (x->view > y->view) - (x->view < y->view);
+}
+
+void newm_state_validate_stacks(struct newm_state* state, int ws, uint64_t moved){
+    struct stacked* views = allocate(state->n_views, sizeof(struct stacked));
+    size_t n = 0;
+    for(size_t v=0; v<state->n_views; v++){
+        struct newm_view_state* s = &state->views[v];
+        if(s->ws != ws || !s->is_tiled || s->swallowed) continue;
+        views[n].view = s;
+        settled(s, &views[n].i, &views[n].j, &views[n].w, &views[n].h);
+        n++;
+    }
+
+    /* From left to right, only those not ending before the next one starts have to be compared */
+    qsort(views, n, sizeof(struct stacked), compare_position);
+    for(size_t a=0; a<n; a++) views[a].parent = a;
+    for(size_t a=0; a<n; a++){
+        double end = views[a].i + max(views[a].w - OVERLAP_WITHIN, OVERLAP_BEFORE);
+        for(size_t b=a+1; b<n && views[b].i <= end; b++){
+            if(!overlaps(views[a].i, views[a].w, views[b].i, views[b].w) || !overlaps(views[a].j, views[a].h, views[b].j, views[b].h)) continue;
+            size_t root_a = find_root(views, a), root_b = find_root(views, b);
+            if(root_a < root_b) views[root_b].parent = root_a;
+            else views[root_a].parent = root_b;
+        }
+    }
+    for(size_t a=0; a<n; a++) views[a].parent = find_root(views, a);
+    qsort(views, n, sizeof(struct stacked), compare_stacked);
+
+    for(size_t start=0, end, id=0; start<n; start=end, id++){
+        for(end=start+1; end<n && views[end].parent == views[start].parent; end++);
+
+        for(size_t a=start; a+1<end; a++){
+            if(views[a].view->id != moved) continue;
+            struct stacked top = views[a];
+            top.view->stack_idx = views[end - 1].view->stack_idx + 1;
+            memmove(&views[a], &views[a + 1], (end - a - 1) * sizeof(struct stacked));
+            views[end - 1] = top;
+            break;
+        }
+
+        for(size_t a=start; a<end; a++){
+            views[a].view->stack_id = id;
+            views[a].view->stack_pos = a - start;
+            views[a].view->stack_len = end - start;
+        }
+        if(end - start == 1) views[start].view->stack_idx = views[start].view->id;
+    }
+    free(views);
+}
+
+/*
+ * Fullscreen, overview, viewpoint
+ */
+static void validate_fullscreen(struct newm_state* state, struct newm_ws_state* ws){
+    if(!ws->fullscreen) return;
+
+    double moved = fabs(ws->i - ws->before_fullscreen.fs_i) + fabs(ws->j - ws->before_fullscreen.fs_j);
+    double resized = fabs(ws->size - ws->before_fullscreen.fs_size);
+    if(moved + resized <= EPSILON) return;
+
+    if(moved > EPSILON && resized < EPSILON){
+        /* Possibly there is another window which happens to be fullscreen */
+        for(size_t v=0; v<state->n_views; v++){
+            if(state->views[v].ws != ws->handle) continue;
+            double i, j, w, h;
+            settled(&state->views[v], &i, &j, &w, &h);
+            if(fabs(w - ws->size) + fabs(h - ws->size) + fabs(i - ws->i) + fabs(j - ws->j) < EPSILON){
+                ws->before_fullscreen.fs_i = i;
+                ws->before_fullscreen.fs_j = j;
+                return;
+            }
+        }
+    }
+
+    ws->fullscreen = false;
+    memset(&ws->before_fullscreen, 0, sizeof(ws->before_fullscreen));
+    int before_i, before_j;
+    remove_intermediate(state, ws, rint(ws->i), rint(ws->j), &before_i, &before_j);
+    ws->i -= before_i;
+    ws->j -= before_j;
+    newm_state_constrain(state, ws->handle);
+}
+
+void newm_state_validate_fullscreen(struct newm_state* state){
+    if(conf.view_sticky_fullscreen) return;
+    for(size_t i=0; i<state->n_workspaces; i++) validate_fullscreen(state, &state->workspaces[i]);
+}
+
+void newm_state_set_overview(struct newm_state* state, int ws, bool overview, uint64_t focus){
+    struct newm_ws_state* s = newm_state_workspace(state, ws);
+    if(!s || s->overview == overview) return;
+
+    if(overview){
+        struct newm_extent extent = newm_state_extent(state, ws);
+        double width = extent.max_i - extent.min_i + 1., height = extent.max_j - extent.min_j + 1.;
+        double size = max(width, height) + 2.;
+
+        s->overview = true;
+        s->before_overview.i = s->i;
+        s->before_overview.j = s->j;
+        s->before_overview.size = s->size;
+        s->before_overview.size_origin = s->size_origin;
+        s->before_overview.top_bar_dy = s->top_bar_dy;
+        s->before_overview.bottom_bar_dy = s->bottom_bar_dy;
+
+        s->i = extent.min_i - (size - width) / 2.;
+        s->j = extent.min_j - (size - height) / 2.;
+        s->size_origin = s->size;
+        s->size = size;
+        s->top_bar_dy = s->bottom_bar_dy = 1.;
+    }else{
+        s->i = s->before_overview.i;
+        s->j = s->before_overview.j;
+        s->size = s->before_overview.size;
+        s->size_origin = s->before_overview.size_origin;
+        s->top_bar_dy = s->before_overview.top_bar_dy;
+        s->bottom_bar_dy = s->before_overview.bottom_bar_dy;
+        s->overview = false;
+        memset(&s->before_overview, 0, sizeof(s->before_overview));
+
+        const struct newm_view_state* view = focus ? newm_state_view(state, focus) : NULL;
+        if(view && view->ws == ws) newm_state_focus(state, focus);
+    }
+}
+
+void newm_state_set_overview_all(struct newm_state* state, bool overview, uint64_t focus){
+    for(size_t i=0; i<state->n_workspaces; i++) newm_state_set_overview(state, state->workspaces[i].handle, overview, focus);
+}
+
+void newm_state_focus(struct newm_state* state, uint64_t id){
+    const struct newm_view_state* view = newm_state_view(state, id);
+    if(!view) return;
+    struct newm_ws_state* ws = newm_state_workspace(state, view->ws);
+    ws->size = max(ws->size, max(view->w, view->h));
+    ws->i = max(min(ws->i, view->i), view->i + view->w - ws->size);
+    ws->j = max(min(ws->j, view->j), view->j + view->h - ws->size);
+}
+
+void newm_state_enter_fullscreen(struct newm_state* state, uint64_t id){
+    struct newm_view_state* view = newm_state_view(state, id);
+    struct newm_ws_state* ws = newm_state_workspace(state, view->ws);
+    int i = rint(view->i), j = rint(view->j), w = rint(view->w), h = rint(view->h);
+    int size = w > h ? w : h;
+
+    ws->fullscreen = true;
+    ws->before_fullscreen.i = ws->i;
+    ws->before_fullscreen.j = ws->j;
+    ws->before_fullscreen.size = ws->size;
+    ws->before_fullscreen.fs_i = ws->i = i;
+    ws->before_fullscreen.fs_j = ws->j = j;
+    ws->before_fullscreen.fs_size = ws->size = size;
+
+    for(int n=w; n<size; n++) insert_line(state, ws, false, i + n);
+    for(int n=h; n<size; n++) insert_line(state, ws, true, j + n);
+    view->w = view->h = size;
+}
+
+void newm_state_leave_fullscreen(struct newm_state* state, int ws, bool stay){
+    struct newm_ws_state* s = newm_state_workspace(state, ws);
+    if(!s->fullscreen) return;
+
+    if(!stay){
+        double i = s->before_fullscreen.i, j = s->before_fullscreen.j, size = s->before_fullscreen.size;
+        /* Has been moved in the meantime */
+        if(s->i < i || s->i > i + size - 1. || s->j < j || s->j > j + size - 1.){
+            i = s->i;
+            j = s->j;
+        }
+        s->i = i;
+        s->j = j;
+        s->size = size;
+    }
+    s->fullscreen = false;
+    memset(&s->before_fullscreen, 0, sizeof(s->before_fullscreen));
+
+    int before_i, before_j;
+    remove_intermediate(state, s, 0., 0., &before_i, &before_j);
+}

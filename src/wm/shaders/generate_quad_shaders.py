@@ -11,9 +11,6 @@ files = [
 ]
 
 with open(sys.argv[1], "w") as out:
-    out.write("#define _POSIX_C_SOURCE 200809L\n")
-
-
     for f in files:
         print("Generating %s" % f)
         src = ""

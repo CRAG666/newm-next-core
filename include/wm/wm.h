@@ -10,6 +10,7 @@ struct wm_view;
 struct wm_server;
 struct wm_layout;
 struct wm_widget;
+struct wm_config;
 
 #define WM_CURSOR_MIN -1000000
 
@@ -29,12 +30,13 @@ struct wm {
     bool (*callback_gesture_pinch_begin)(struct wlr_pointer_pinch_begin_event* event);
     bool (*callback_gesture_pinch_update)(struct wlr_pointer_pinch_update_event* event);
     bool (*callback_gesture_pinch_end)(struct wlr_pointer_pinch_end_event* event);
-    bool (*callback_gesture_hold_begin)(struct wlr_pointer_hold_begin_event* event);
-    bool (*callback_gesture_hold_end)(struct wlr_pointer_hold_end_event* event);
 
     void (*callback_init_view)(struct wm_view*);
     void (*callback_destroy_view)(struct wm_view*);
     void (*callback_view_event)(struct wm_view*, const char* event);
+
+    /* A client has locked or unlocked the session (ext-session-lock), or it is gone without unlocking. Until then there is no input but keys and modifiers */
+    void (*callback_session_lock)(bool locked);
 
     /* Once the server is ready, and we can create new threads */
     void (*callback_ready)(void);
@@ -43,9 +45,19 @@ struct wm {
 
     /* Synchronous update once per frame */
     void (*callback_update)(void);
+
+    /*
+     * Requests of newmctl not handled by the core, see wm_ipc.h. The strings returned are freed by the caller.
+     *
+     * callback_command: Returns true on success, *message (possibly NULL) is the output or the error
+     * callback_query: Returns JSON, or NULL if name is unknown. Used by the core itself as well:
+     *     "workspaces": [{"name": "1", "outputs": ["eDP-1"], "windows": [<wm_view::id>, ..], "active": true, ..}, ..]
+     */
+    bool (*callback_command)(size_t argc, const char** argv, char** message);
+    char* (*callback_query)(const char* name);
 };
 
-void wm_init();
+void wm_init(struct wm_config* config);
 void wm_destroy();
 int wm_run();
 void wm_terminate();
@@ -54,6 +66,8 @@ void wm_focus_view(struct wm_view* view);
 void wm_update_cursor(int cursor_visible, int pos_x, int pos_y);
 
 void wm_set_locked(double locked);
+bool wm_is_session_locked();
+bool wm_has_lock_client(); // False if it is gone without unlocking
 
 void wm_open_virtual_output(const char* name);
 void wm_close_virtual_output(const char* name);
@@ -81,8 +95,6 @@ bool wm_callback_gesture_swipe_end(struct wlr_pointer_swipe_end_event* event);
 bool wm_callback_gesture_pinch_begin(struct wlr_pointer_pinch_begin_event* event);
 bool wm_callback_gesture_pinch_update(struct wlr_pointer_pinch_update_event* event);
 bool wm_callback_gesture_pinch_end(struct wlr_pointer_pinch_end_event* event);
-bool wm_callback_gesture_hold_begin(struct wlr_pointer_hold_begin_event* event);
-bool wm_callback_gesture_hold_end(struct wlr_pointer_hold_end_event* event);
 
 /*
  * Should set display_x, display_y, display_height, display_width
@@ -95,3 +107,6 @@ void wm_callback_view_event(struct wm_view* view, const char* event);
 void wm_callback_update_view(struct wm_view* view);
 void wm_callback_update();
 void wm_callback_ready();
+void wm_callback_session_lock(bool locked);
+bool wm_callback_command(size_t argc, const char** argv, char** message);
+char* wm_callback_query(const char* name);

@@ -32,7 +32,12 @@
 #include <wlr/xwayland.h>
 #endif
 
+#include <wlr/types/wlr_session_lock_v1.h>
 #include "wm/wm_server.h"
+#include "wm/wm_protocols.h"
+#include "wm/wm_session_lock.h"
+#include "wm/wm_input_method.h"
+#include "wm/wm_ipc.h"
 #include "wm/wm_util.h"
 #include "wm/wm.h"
 #include "wm/wm_seat.h"
@@ -105,6 +110,7 @@ static void handle_new_output(struct wl_listener* listener, void* data){
     struct wm_server* server = wl_container_of(listener, server, new_output);
     struct wlr_output* output = data;
 
+    if(wm_protocols_lease_output(server->wm_protocols, output)) return;
     wm_layout_add_output(server->wm_layout, output);
 }
 
@@ -377,7 +383,7 @@ static int handle_damage_request(int fd, uint32_t mask, void* data){
 }
 
 /*
- * Python calls this from its own threads, but nothing of libwayland may be used outside of the one running the event loop:
+ * The frontend may call this from its own threads, but nothing of libwayland may be used outside of the one running the event loop:
  * Changing a timer while it is dispatching corrupts its timers
  */
 void wm_server_set_constant_damage_mode(struct wm_server* server, int mode){
@@ -397,6 +403,7 @@ void wm_server_set_constant_damage_mode(struct wm_server* server, int mode){
  */
 void wm_server_init(struct wm_server* server, struct wm_config* config){
     wl_list_init(&server->wm_contents);
+    wl_list_init(&server->wm_composites);
     server->wm_config = config;
 
     /* Display */
@@ -424,8 +431,11 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
 
     /* Compositor and protocols */
     server->wlr_compositor = 
-        wlr_compositor_create(server->wl_display, 5, server->wm_renderer->wlr_renderer);
+        wlr_compositor_create(server->wl_display, 6, server->wm_renderer->wlr_renderer);
     assert(server->wlr_compositor);
+
+    server->wm_protocols = calloc(1, sizeof(struct wm_protocols));
+    wm_protocols_init(server->wm_protocols, server);
 
     server->wlr_subcompositor = 
         wlr_subcompositor_create(server->wl_display);
@@ -438,16 +448,17 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
 
     server->wlr_layer_shell = wlr_layer_shell_v1_create(server->wl_display, 4);
     assert(server->wlr_layer_shell);
+    wm_protocols_add_privileged(server->wm_protocols, server->wlr_layer_shell->global);
 
     server->wlr_server_decoration_manager = wlr_server_decoration_manager_create(server->wl_display);
 
     server->wlr_xdg_decoration_manager = wlr_xdg_decoration_manager_v1_create(server->wl_display);
     assert(server->wlr_xdg_decoration_manager);
 
-    wlr_export_dmabuf_manager_v1_create(server->wl_display);
-    wlr_screencopy_manager_v1_create(server->wl_display);
-    wlr_data_control_manager_v1_create(server->wl_display);
-    wlr_ext_data_control_manager_v1_create(server->wl_display, 1);
+    wm_protocols_add_privileged(server->wm_protocols, wlr_export_dmabuf_manager_v1_create(server->wl_display)->global);
+    wm_protocols_add_privileged(server->wm_protocols, wlr_screencopy_manager_v1_create(server->wl_display)->global);
+    wm_protocols_add_privileged(server->wm_protocols, wlr_data_control_manager_v1_create(server->wl_display)->global);
+    wm_protocols_add_privileged(server->wm_protocols, wlr_ext_data_control_manager_v1_create(server->wl_display, 1)->global);
     wlr_presentation_create(server->wl_display, server->wlr_backend, 2);
     server->wlr_idle_notifier = wlr_idle_notifier_v1_create(server->wl_display);
     server->wlr_xdg_activation = wlr_xdg_activation_v1_create(server->wl_display);
@@ -455,6 +466,7 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     wlr_primary_selection_v1_device_manager_create(server->wl_display);
     server->wlr_gamma_control_manager = wlr_gamma_control_manager_v1_create(server->wl_display);
     assert(server->wlr_gamma_control_manager);
+    wm_protocols_add_privileged(server->wm_protocols, server->wlr_gamma_control_manager->global);
     wlr_viewporter_create(server->wl_display);
 
 #ifdef WM_HAS_XWAYLAND
@@ -467,6 +479,8 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
 
     server->wlr_virtual_keyboard_manager = wlr_virtual_keyboard_manager_v1_create(server->wl_display);
     server->wlr_virtual_pointer_manager = wlr_virtual_pointer_manager_v1_create(server->wl_display);
+    wm_protocols_add_privileged(server->wm_protocols, server->wlr_virtual_keyboard_manager->global);
+    wm_protocols_add_privileged(server->wm_protocols, server->wlr_virtual_pointer_manager->global);
 
 
     /* Children */
@@ -477,6 +491,16 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
 
     server->wm_seat = calloc(1, sizeof(struct wm_seat));
     wm_seat_init(server->wm_seat, server, server->wm_layout);
+
+    server->wm_ipc = calloc(1, sizeof(struct wm_ipc));
+    wm_ipc_init(server->wm_ipc, server);
+
+    server->wm_session_lock = calloc(1, sizeof(struct wm_session_lock));
+    wm_session_lock_init(server->wm_session_lock, server);
+    wm_protocols_add_privileged(server->wm_protocols, server->wm_session_lock->manager->global);
+
+    server->wm_input_method = calloc(1, sizeof(struct wm_input_method));
+    wm_input_method_init(server->wm_input_method, server);
 
 #ifdef WM_HAS_XWAYLAND
     if(server->wlr_xwayland){
@@ -586,6 +610,11 @@ void wm_server_destroy(struct wm_server* server){
     wl_list_remove(&server->new_xdg_decoration.link);
     wl_list_remove(&server->set_gamma.link);
     wl_list_remove(&server->request_activate.link);
+    /* No events about everything going away one by one */
+    wm_ipc_destroy(server->wm_ipc);
+    free(server->wm_ipc);
+    server->wm_ipc = NULL;
+
     wl_event_source_remove(server->callback_timer);
     wl_event_source_remove(server->damage_request_source);
     close(server->damage_request_fd);
@@ -610,6 +639,9 @@ void wm_server_destroy(struct wm_server* server){
         free(content);
     }
 
+    wm_input_method_destroy(server->wm_input_method);
+    wm_session_lock_destroy(server->wm_session_lock);
+    wm_protocols_destroy(server->wm_protocols);
     wm_idle_inhibit_destroy(server->wm_idle_inhibit);
     wm_seat_destroy(server->wm_seat);
     wm_layout_destroy(server->wm_layout);
@@ -618,16 +650,28 @@ void wm_server_destroy(struct wm_server* server){
     wlr_xcursor_manager_destroy(server->wlr_xcursor_manager);
     wm_config_destroy(server->wm_config);
 
+    free(server->wm_input_method);
+    free(server->wm_session_lock);
+    free(server->wm_protocols);
     free(server->wm_idle_inhibit);
     free(server->wm_seat);
     free(server->wm_layout);
     free(server->wm_renderer);
 
+    wl_display_set_global_filter(server->wl_display, NULL, NULL);
     wl_display_destroy(server->wl_display);
 }
 
 void wm_server_surface_at(struct wm_server* server, double at_x, double at_y, 
         struct wlr_surface** result, double* result_sx, double* result_sy, double* result_scale_x, double* result_scale_y){
+    if(server->wm_session_lock->active){
+        double sx, sy;
+        *result = wm_session_lock_surface_at(server->wm_session_lock, at_x, at_y, result_sx ? result_sx : &sx, result_sy ? result_sy : &sy);
+        if(result_scale_x) *result_scale_x = 1.;
+        if(result_scale_y) *result_scale_y = 1.;
+        return;
+    }
+
     struct wm_content* content;
     wl_list_for_each(content, &server->wm_contents, link){
         if(!wm_content_is_view(content)) continue;
@@ -677,40 +721,15 @@ void wm_server_surface_at(struct wm_server* server, double at_x, double at_y,
     *result = NULL;
 }
 
-struct _view_for_surface_data {
-    struct wlr_surface* surface;
-    bool result;
-};
-
-static void _view_for_surface(struct wlr_surface* surface, int sx, int sy, bool constrained, void* _data){
-    struct _view_for_surface_data* data = _data;
-    if(surface == data->surface){
-        data->result = true;
-        return;
-    }
-}
-
+/* Views set wlr_surface::data of their root surface */
 struct wm_view* wm_server_view_for_surface(struct wm_server* server, struct wlr_surface* surface){
-    struct wm_content* content;
-    wl_list_for_each(content, &server->wm_contents, link){
-        if(!wm_content_is_view(content)) continue;
-        struct wm_view* view = wm_cast(wm_view, content);
-
-        struct _view_for_surface_data data = { 0 };
-        data.surface = surface;
-        wm_view_for_each_surface(view, _view_for_surface, &data);
-        if(data.result){
-            return view;
-        }
+    while(surface){
+        surface = wlr_surface_get_root_surface(surface);
+        struct wlr_xdg_popup* popup = wlr_xdg_popup_try_from_wlr_surface(surface);
+        if(!popup) return surface->data;
+        surface = popup->parent;
     }
-
     return NULL;
-}
-
-struct wm_widget* wm_server_create_widget(struct wm_server* server){
-    struct wm_widget* widget = calloc(1, sizeof(struct wm_widget));
-    wm_widget_init(widget, server);
-    return widget;
 }
 
 void wm_server_open_virtual_output(struct wm_server* server, const char* name){
@@ -749,42 +768,6 @@ void wm_server_close_virtual_output(struct wm_server* server, const char* name){
     }
 }
 
-void wm_server_update_contents(struct wm_server* server){
-    /* Empty or only one element */
-    if(server->wm_contents.next == server->wm_contents.prev) return;
-
-    int swapped = 1;
-    do {
-        swapped = 0;
-
-        struct wl_list* cur1 = server->wm_contents.next;
-        struct wl_list* cur2 = cur1->next;
-        for(;cur1 != server->wm_contents.prev; 
-                cur1 = cur1->next, cur2 = cur2->next){
-
-            struct wm_content* content1 = wl_container_of(cur1, content1, link);
-            struct wm_content* content2 = wl_container_of(cur2, content2, link);
-
-            if(wm_content_get_z_index(content1)<wm_content_get_z_index(content2)){
-                cur1->prev->next = cur2;
-                cur2->next->prev = cur1;
-
-                cur1->next = cur2->next;
-                cur2->prev = cur1->prev;
-
-                cur2->next = cur1;
-                cur1->prev = cur2;
-
-                cur1 = cur1->prev;
-                cur2 = cur1;
-                swapped = 1;
-            }
-        }
-
-    } while(swapped);
-}
-
-
 void wm_server_schedule_update(struct wm_server* server, struct wm_output* from_output){
     if(from_output->key == wm_layout_get_refresh_output(server->wm_layout)){
         wl_event_source_timer_update(server->callback_timer, 1);
@@ -794,8 +777,10 @@ void wm_server_schedule_update(struct wm_server* server, struct wm_output* from_
 void wm_server_set_locked(struct wm_server* server, double lock_perc){
     if(fabs(lock_perc - server->lock_perc) < 0.001) return;
 
+    bool was_locked = wm_server_is_locked(server);
     server->lock_perc = lock_perc;
     wm_layout_damage_whole(server->wm_layout);
+    if(was_locked != wm_server_is_locked(server)) wm_ipc_lock_event(server);
 
     if(wm_server_is_locked(server)){
         wm_seat_clear_focus(server->wm_seat);

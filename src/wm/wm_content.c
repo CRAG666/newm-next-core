@@ -9,8 +9,22 @@
 #include "wm/wm_output.h"
 #include "wm/wm_server.h"
 #include "wm/wm_layout.h"
+#include "wm/wm_composite.h"
+#include "wm/wm_util.h"
 
 struct wm_content_vtable wm_content_base_vtable;
+
+/* wm_contents is always sorted: O(1) as long as the order stays the same */
+static void restack(struct wm_content* content){
+    struct wl_list* head = &content->wm_server->wm_contents;
+    struct wl_list* above = content->link.prev;
+    wl_list_remove(&content->link);
+
+    struct wm_content* it;
+    while(above != head && (it = wl_container_of(above, it, link))->z_index < content->z_index) above = above->prev;
+    while(above->next != head && (it = wl_container_of(above->next, it, link))->z_index > content->z_index) above = above->next;
+    wl_list_insert(above, &content->link);
+}
 
 void wm_content_init(struct wm_content* content, struct wm_server* server) {
     content->vtable = &wm_content_base_vtable;
@@ -20,6 +34,10 @@ void wm_content_init(struct wm_content* content, struct wm_server* server) {
     content->display_y = 0.;
     content->display_width = 0.;
     content->display_height = 0.;
+    content->mask_x = 0.;
+    content->mask_y = 0.;
+    content->mask_w = -1.;
+    content->mask_h = -1.;
     content->corner_radius = 0.;
 
     content->fixed_output = NULL;
@@ -31,6 +49,8 @@ void wm_content_init(struct wm_content* content, struct wm_server* server) {
 
     content->z_index = 0;
     wl_list_insert(&content->wm_server->wm_contents, &content->link);
+    restack(content);
+    content->outputs_signature = 0;
 
     content->lock_enabled = false;
 }
@@ -148,6 +168,8 @@ void wm_content_set_z_index(struct wm_content* content, double z_index){
     if(fabs(z_index - content->z_index) < 0.0001) return;
 
     content->z_index = z_index;
+    restack(content);
+    if(wm_content_is_composite(content)) wm_composite_restack(wm_cast(wm_composite, content));
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
 }
 
@@ -186,7 +208,7 @@ void wm_content_get_mask(struct wm_content* content, double* mask_x, double* mas
     *mask_h = content->mask_h;
 
     if(*mask_w < 0) *mask_w = -*mask_x + content->display_width + 1;
-    if(*mask_h < 0) *mask_h = -*mask_h + content->display_height + 1;
+    if(*mask_h < 0) *mask_h = -*mask_y + content->display_height + 1;
 }
 
 void wm_content_set_corner_radius(struct wm_content* content, double corner_radius){

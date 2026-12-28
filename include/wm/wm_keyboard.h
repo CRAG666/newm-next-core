@@ -5,6 +5,7 @@
 #include <wlr/types/wlr_keyboard.h>
 
 struct wm_seat;
+struct wm_config;
 
 struct wm_keyboard {
     struct wl_list link;   // wm_seat::wm_keyboards
@@ -20,11 +21,16 @@ struct wm_keyboard {
     /* Pressed, but kept from clients - i.e. part of a shortcut. They do not get to know about the release either */
     uint32_t captured[WLR_KEYBOARD_KEYS_CAP];
     size_t n_captured;
+
+    uint32_t layout; // As of the last event
 };
 
 void wm_keyboard_init(struct wm_keyboard* keyboard, struct wm_seat* seat, struct wlr_input_device* input_device);
 void wm_keyboard_destroy(struct wm_keyboard* keyboard);
 void wm_keyboard_reconfigure(struct wm_keyboard* keyboard);
+
+/* Returns false if there is no keymap with these names */
+bool wm_keyboard_test_keymap(struct wm_config* config);
 
 /* Keys which are pressed as far as clients are concerned, returns their number */
 size_t wm_keyboard_get_client_keycodes(struct wm_keyboard* keyboard, uint32_t keycodes[WLR_KEYBOARD_KEYS_CAP]);

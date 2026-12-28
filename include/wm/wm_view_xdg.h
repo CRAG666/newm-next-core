@@ -70,6 +70,10 @@ struct wm_view_xdg {
 
     int size_constraints[4];
 
+    /* One size at a time: The next one is only sent once the client has noticed the last, a slow one would never catch up */
+    uint32_t size_serial; // Not yet acknowledged, 0 if there is none
+    int next_width, next_height; // 0 if nothing else has been requested meanwhile
+
     struct wl_listener map;
     struct wl_listener unmap;
     struct wl_listener destroy;
