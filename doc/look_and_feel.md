@@ -137,10 +137,6 @@ Handle several windows as one, and arrange them on the wall: [Blocks](./blocks.m
 
 ## Configure Bar
 
-### newm shell
-
-Bar, launcher, notifications and lock screen in one, a repository of its own: newm-next-shell. The installer sets it up if it is next to newm-next-core.
-
 ### Native bar
 
 newm has a built-in bar, whose main feature is simplicity. Here is a configuration that might be to your liking:

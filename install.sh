@@ -14,8 +14,6 @@ Usage: ./install.sh [install|update|uninstall] [options]
 
   --terminal NAME        ${TERMINALS[*]}, or any command supporting -e
   --keyboard LAYOUT      qwerty (default), azerty, or an xkb layout like de or us:intl
-  --shell | --no-shell   with or without newm-next-shell (bar, launcher, notifications, lock screen), which has to be next to
-                         newm-next-core or in \$NEWM_SHELL
   --config keep|new      what to do with an existing configuration (new: a backup is made)
   --skip-packages        do not install system packages
   --no-session           do not add newm to the login screen
@@ -89,7 +87,7 @@ terminal_run() {
     esac
 }
 
-# Without the shell the lock screen runs in a terminal. Not every one is suitable: newm recognizes it by its pid, and it has to
+# The lock screen runs in a terminal. Not every one is suitable: newm recognizes it by its pid, and it has to
 # get the keyboard while locked (ghostty does not) - nobody wants to find out in front of a locked screen
 panel_terminal() {
     case $TERMINAL in
@@ -114,12 +112,6 @@ choose() {
         if [ -z "$YES" ]; then ask KEYBOARD "Which keyboard?" qwerty "qwerty|" "azerty|" "other|give an xkb layout"; fi
         if [ "$KEYBOARD" = other ]; then ask_text KEYBOARD "Layout, optionally with a variant (e.g. de, us:intl):"; fi
     fi
-    if [ -z "$SHELL_UI" ]; then
-        SHELL_UI=no
-        if [ -f "$SHELL_SRC/shell.qml" ]; then SHELL_UI=yes; fi
-        if [ -z "$YES" ] && [ "$SHELL_UI" = yes ]; then ask SHELL_UI "Install the desktop shell?" yes "yes|bar, launcher, notifications, quick settings, lock screen" \
-            "no|only what comes with newm: simple bars, launcher and lock screen in the terminal"; fi
-    fi
 
     case $KEYBOARD in
     qwerty) LAYOUT=us VARIANT='' ;;
@@ -129,7 +121,6 @@ choose() {
     esac
     [[ $LAYOUT$VARIANT =~ ^[A-Za-z0-9_,()-]+$ ]] || die "Not a keyboard layout: $KEYBOARD"
     [[ $TERMINAL =~ ^[A-Za-z0-9_./-]+$ ]] || die "Not a command: $TERMINAL"
-    [[ $SHELL_UI = yes || $SHELL_UI = no ]] || die "Unexpected: $SHELL_UI"
 
     # Ours and never edited: nothing to lose
     if [ -e "$CONF/config.$EXT" ] && [ "$(checksum)" != "$CONFIG_SUM" ]; then
@@ -145,11 +136,9 @@ choose() {
 checksum() { [ -f "$CONF/config.$EXT" ] && sha256sum < "$CONF/config.$EXT" | cut -d' ' -f1; }
 
 packages() {
-    local features=(base "$LANGUAGE")
-    if [ "$SHELL_UI" = yes ]; then features+=(shell); fi
+    local features=(base "$LANGUAGE" "$(panel_terminal)")
     # Any other one is up to the user
     if ! command -v "$TERMINAL" > /dev/null && [[ " ${TERMINALS[*]} " = *" $TERMINAL "* ]]; then features+=("$TERMINAL"); fi
-    if [ "$SHELL_UI" = no ]; then features+=("$(panel_terminal)"); fi
     # shellcheck disable=SC2046
     distro_install $(distro_packages "${features[@]}")
 }
@@ -170,7 +159,6 @@ build() {
     rm -rf "$PREFIX"
     logged meson install --no-rebuild --skip-subprojects -C "$DATA/build/core"
     logged meson install --no-rebuild -C "$DATA/build/frontend"
-    if [ "$SHELL_UI" = yes ]; then install -Dm644 -t "$PREFIX/share/newm/shell" "$SHELL_SRC"/*.qml; fi
     rm -rf "$DATA/build"
 }
 
@@ -193,22 +181,20 @@ session() {
 
 configure() {
     mkdir -p "$CONF"
-    local text part=basic run
+    local text run
     run=$(terminal_run "$TERMINAL")
-    if [ "$SHELL_UI" = yes ]; then part=shell; fi
     if [ "$CONFIG" = new ] && [ -e "$CONF/config.$EXT" ] && [ "$(checksum)" != "$CONFIG_SUM" ]; then
         local backup; backup=$CONF/config.$EXT.$(date +%Y%m%d-%H%M%S)
         mv "$CONF/config.$EXT" "$backup"
         echo "Your previous configuration is now $backup"
     fi
-    text=$(cat "$FRONTEND/installer/head.$EXT" "$FRONTEND/installer/$part.$EXT")
+    text=$(cat "$FRONTEND/installer/head.$EXT" "$FRONTEND/installer/basic.$EXT")
     text=${text//@DATE@/"$(date +%F)"}
     text=${text//@TERMINAL@/"$TERMINAL"}
     text=${text//@TERMINAL_RUN@/"$run"}
     text=${text//@PANEL_RUN@/"$(terminal_run "$(panel_terminal)")"}
     text=${text//@XKB_LAYOUT@/"$LAYOUT"}
     text=${text//@XKB_VARIANT@/"$VARIANT"}
-    text=${text//@SHELL@/"$PREFIX/share/newm/shell"}
     text=${text//@BIN@/"$PREFIX/bin"}
     if [ "$CONFIG" = keep ]; then
         printf '%s\n' "$text" > "$CONF/config.example.$EXT"
@@ -220,23 +206,10 @@ configure() {
     if [ -d "$PREFIX/share/newm-$EXT/types" ] && [ ! -e "$CONF/.luarc.json" ]; then
         printf '{ "workspace.library": ["%s"] }\n' "$PREFIX/share/newm-$EXT/types" > "$CONF/.luarc.json"
     fi
-    if [ "$SHELL_UI" = yes ] && [ ! -e "$CONF/shell.json" ]; then
-        cat > "$CONF/shell.json" <<EOF
-{
-    "accent": "#5cc8c0",
-    "font": "Inter",
-    "clock": "HH:mm",
-    "terminal": "$run",
-    "notificationTimeout": 6000
-}
-EOF
-    elif [ "$SHELL_UI" = yes ]; then
-        sed -i "s#\(\"terminal\": *\)\"[^\"]*\"#\1\"$run\"#" "$CONF/shell.json"
-    fi
 }
 
 save_options() {
-    declare -p TERMINAL KEYBOARD SHELL_UI CONFIG_SUM SESSION_ENTRY | sed 's/^declare -[^ ]* //' > "$OPTIONS"
+    declare -p TERMINAL KEYBOARD CONFIG_SUM SESSION_ENTRY | sed 's/^declare -[^ ]* //' > "$OPTIONS"
 }
 
 cmd_install() {
@@ -248,7 +221,6 @@ cmd_install() {
         echo
         echo "  terminal  $TERMINAL"
         echo "  keyboard  $KEYBOARD"
-        echo "  shell     $SHELL_UI"
         echo "  config    $CONFIG"
         echo
         if [ -z "$YES" ]; then
@@ -275,11 +247,7 @@ cmd_install() {
     echo "  Super                overview             Super+Enter      terminal"
     echo "  Super+Space          launcher             Super+q          close window"
     echo "  Super+arrows/hjkl    change window        Super+f          fullscreen"
-    if [ "$SHELL_UI" = yes ]; then
-    echo "  Super+a              quick settings       Super+p          lock"
-    else
     echo "  Super+p              lock"
-    fi
     echo "  Super+Shift+p        quit"
     echo
     echo "All shortcuts and settings: $CONF/config.$EXT"
@@ -291,7 +259,7 @@ cmd_update() {
     if [ -z "$RESTARTED" ]; then
         local dir
         step "Sources"
-        for dir in "$SRC" "$FRONTEND" "$SHELL_SRC"; do
+        for dir in "$SRC" "$FRONTEND"; do
             git -C "$dir" rev-parse '@{upstream}' > /dev/null 2>&1 || continue
             git -C "$dir" pull --ff-only --recurse-submodules || warn "Could not update $dir, using it as it is"
         done
@@ -318,7 +286,7 @@ cmd_uninstall() {
 
 main() {
     ARGS=("$@")
-    local action=install given_terminal='' given_keyboard='' given_shell='' given_session=''
+    local action=install given_terminal='' given_keyboard='' given_session=''
     YES='' CONFIG='' CONFIG_SUM='' SKIP_PACKAGES='' RESTARTED=${RESTARTED:-}
     USER_NAME=$(id -un)
     value() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
@@ -328,8 +296,6 @@ main() {
             action=$1 ;;
         --terminal) value "$@"; given_terminal=$2; shift ;;
         --keyboard) value "$@"; given_keyboard=$2; shift ;;
-        --shell) given_shell=yes ;;
-        --no-shell) given_shell=no ;;
         --config) value "$@"; CONFIG=$2; shift; [[ $CONFIG = keep || $CONFIG = new ]] || die "--config: keep or new" ;;
         --frontend) shift ;;
         --skip-packages) SKIP_PACKAGES=1 ;;
@@ -344,19 +310,18 @@ main() {
     [ "$(id -u)" != 0 ] || die "Please run this as your user, it asks for more rights when needed"
     [[ $DATA$CONF$BIN != *[[:space:]\"\\]* ]] || die "newm does not support paths with spaces: $DATA"
 
-    TERMINAL='' KEYBOARD='' SHELL_UI='' SESSION_ENTRY=yes
+    TERMINAL='' KEYBOARD='' SESSION_ENTRY=yes
     if [ -f "$OPTIONS" ]; then
         # shellcheck source=/dev/null
         . "$OPTIONS"
         # Installing again: ask again
-        if [ "$action" = install ]; then TERMINAL='' KEYBOARD='' SHELL_UI=''; fi
+        if [ "$action" = install ]; then TERMINAL='' KEYBOARD=''; fi
     fi
-    TERMINAL=${given_terminal:-$TERMINAL} KEYBOARD=${given_keyboard:-$KEYBOARD} SHELL_UI=${given_shell:-$SHELL_UI}
+    TERMINAL=${given_terminal:-$TERMINAL} KEYBOARD=${given_keyboard:-$KEYBOARD}
     SESSION_ENTRY=${given_session:-$SESSION_ENTRY}
 
     if [ "$action" = uninstall ]; then cmd_uninstall; return; fi
-    [ "$SHELL_UI" != yes ] || [ -f "$SHELL_SRC/shell.qml" ] || die "The desktop shell is a repository of its own: newm-next-shell is expected next to newm-next-core, or in \$NEWM_SHELL. Otherwise use install --no-shell"
-    [ "$action" = install ] || [ -z "$given_terminal$given_keyboard$given_shell$CONFIG" ] || die "To change options, run install again instead of update"
+    [ "$action" = install ] || [ -z "$given_terminal$given_keyboard$CONFIG" ] || die "To change options, run install again instead of update"
     [ -n "$SKIP_PACKAGES" ] || load_distro
     "cmd_$action" "$([ "$action" = update ] && echo update || true)"
 }
@@ -364,7 +329,6 @@ main() {
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ "${1:-}" = --frontend ] && [ -d "${2:-}/installer" ] || die "Please run install.sh of newm-next-py or newm-next-lua instead"
 FRONTEND=$(realpath "$2")
-SHELL_SRC=${NEWM_SHELL:-$SRC/../newm-next-shell}
 if [ -f "$FRONTEND/installer/head.py" ]; then LANGUAGE=python EXT=py UPDATE=newm-py-update; else LANGUAGE=lua EXT=lua UPDATE=newm-lua-update; fi
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}/newm-$LANGUAGE
 PREFIX=$DATA/prefix

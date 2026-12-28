@@ -269,7 +269,7 @@ Panels mean UI elements, or clients with some special behaviour:
 These are in general separate apps and can be developed independently of newm; they are started (and restarted, if necessary) by newm and talk to it using a local socket or D-Bus. For the bars, there is a newm-included simple implementation
 which can be configured using `panels.top_bar.native` (`panels.bottom_bar.native`). It is, however, not nearly as powerful, as e.g. `waybar`.
 
-By default `newm-panel` is used for the first two, which runs in a terminal. newm-next-shell replaces all of them.
+By default `newm-panel` is used for the first two, which runs in a terminal. Any other program can take their place, see [components](./components.md).
 
 | Configuration key                       | Default value                            | Description                                                                                     |
 | --------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------- |

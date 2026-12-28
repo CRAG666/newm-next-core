@@ -1,7 +1,7 @@
 # Arch Linux and derivatives (EndeavourOS, Manjaro, CachyOS, ...)
 #
 # Another distribution needs a file like this one, named after ID or ID_LIKE in its /etc/os-release:
-#   distro_packages <feature>...   print the packages for: base, python, lua, shell, or the name of a terminal
+#   distro_packages <feature>...   print the packages for: base, python, lua, or the name of a terminal
 #   distro_install <package>...    install the ones which are missing
 
 distro_packages() {
@@ -13,7 +13,6 @@ distro_packages() {
             xorg-xwayland xcb-util-wm xcb-util-errors xcb-util-renderutil brightnessctl ttf-dejavu ;;
         python) echo python ;;
         lua) echo lua ;;
-        shell) echo quickshell qt6-svg inter-font ttf-material-symbols-variable ;;
         *) echo "$feature" ;;
         esac
     done
