@@ -1,128 +1,61 @@
-# pywm-next - a fork of pywm
+# newm-next-core
 
-This is a fork of [pywm](https://github.com/jbuchermn/pywm).
+newm-next, a Wayland compositor which arranges windows on an endless wall, as two C libraries built on top of [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots) 0.20.3 (submodule). They are not tied to any programming language:
 
-pywm-next is an abstraction layer for [newm-next](https://github.com/newm-next/newm-next) encapsulating all c code.
+- `newm-core`: The compositor. Calls back through `struct wm` (see `include/wm/wm.h`), `tests/host.c` is the smallest user.
+- `newm`: The window manager on top of it: layout, animations, gestures, keys, panels, lock, configuration. See `include/newm/newm.h`.
 
-Basically this is a very tiny compositor built on top of [wlroots](https://github.com/swaywm/wlroots), making all the assumptions that wlroots does not.
-On the Python side pywm exposes Wayland clients (XDG and XWayland) as so-called views and passes along all input. 
-This way, handling the positioning of views, animating their movement, ... based on keystrokes or touchpad inputs (i.e. the logical, not performance-critical part of any compositor) is possible Python-side,
- whereas rendering and all other performance-critical aspects are handled by C code.
+A frontend only turns a configuration file into a `struct newm_value` and calls `newm_main`. There are [newm-next-py](https://github.com/CRAG666/newm-next-py) and [newm-next-lua](https://github.com/CRAG666/newm-next-lua), use the `install.sh` of one of them to install newm. `tests/newm_host.c` is a frontend for JSON.
 
-Check the Python class `PyWM` and c struct `wm_server` for a start, as well as newms `Layout`. 
+## Build
 
-## BUT WHY PYTHON?????
-
-when you use a custom configuration DSL, i.e sway/i3/hyprland, you can set values but not do anything creative to get said values.
-
-With python, you can do lots of complex(or not so complex) and creative things to get values to set.
-
-
-## Install
-
-you should have no reason to install this, it is installed as a dependency of newm-next
-
-
-### Build Dependenices
-
-Prerequisites for PyWM, apart from Python, are given by [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/) (currently 0.20.3, included as a submodule):
-
-* python and pip
-* gcc, meson (>= 1.3) and ninja
-* pkg-config
-* wayland (>= 1.24)
-* wayland-protocols (>= 1.47)
-* xorg-xwayland
-* EGL
-* GLESv2
-* libdrm (>= 2.4.129)
-* hwdata and libdisplay-info (without these wlroots is built without the DRM backend, i.e. does not run from a TTY)
-* GBM
-* libinput
-* xkbcommon (>= 1.8)
-* udev
-* pixman (>= 0.43)
-* libseat
-
+Needs meson (>= 1.3), ninja, a C compiler, python (generates the shaders), json-c, cairo, gdk-pixbuf, pam, libsystemd and the [dependencies of wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/0.20.3/README.md#building), including EGL, GLESv2, libinput, libseat, hwdata, libdisplay-info and xwayland.
 
 ```
-pip3 install git+https://github.com/newm-next/pywm-next
+git submodule update --init
+meson setup build
+ninja -C build
+meson test -C build
 ```
 
-If meson fails with `No module named 'mesonbuild'` (meson installed by the distribution, e.g. on Arch), add `--no-build-isolation`; `setuptools` then has to be installed as well.
+The tests run without a display.
 
-In case of issues, clone the repo and execute `git submodule update --init --recursive && meson setup build && ninja -C build` in order to debug.
+## newmctl
+
+Queries and controls a running newm, `newmctl --help` lists everything:
+
+```
+newmctl outputs                                      # also: newmctl -t get_outputs
+newmctl -j windows | jq '.[].title'
+newmctl output eDP-1 mode 1920x1080@60 scale 1.5     # until the configuration is reloaded
+newmctl window app:firefox focus
+newmctl --batch 'output eDP-1 power off ; lock'
+newmctl -m subscribe window workspace
+```
+
+Programs made for sway work as well (`swaymsg`, `Quickshell.I3`, waybar), see [components](./doc/components.md#programs-made-for-sway).
+
+It prints text on a terminal and JSON otherwise. The protocol of the socket is described in `include/wm/wm_ipc.h`.
+
+`newm-panel lock` and `newm-panel launcher` are the lock screen and the launcher for a terminal, used if there is no desktop shell.
+
+## Documentation
+
+- [Configuration](./doc/config.md) and [actions](./doc/actions.md)
+- [Blocks](./doc/blocks.md), [look and feel](./doc/look_and_feel.md), [tips and tricks](./doc/tips_and_tricks.md)
+- [Desktop shell](./shell/README.md), or [components of your own](./doc/components.md): lock screen, launcher, bar, Quickshell
+- [Environment variables for Wayland](./doc/env_wayland.md), [systemd](./doc/systemd.md)
 
 ## Wayland protocols
 
-Besides the core protocol and `xdg-shell`:
-
-| For                          | Protocols                                                                                         |
-|------------------------------|---------------------------------------------------------------------------------------------------|
-| Bars, launchers, ...         | `wlr-layer-shell`                                                                                 |
-| Games, virtual machines      | `pointer-constraints`, `relative-pointer`                                                         |
-| Cursor, touchpad             | `cursor-shape`, `pointer-gestures`                                                                |
-| Focusing on behalf of the user | `xdg-activation` (event `request_activate` of the view, only with a token stemming from input; otherwise, as well as for XWayland, `request_attention`)  |
-| Clipboard                    | `primary-selection`, `ext-data-control`, `wlr-data-control`                                       |
-| Idle                         | `idle-inhibit`, `ext-idle-notify`                                                                 |
-| Screenshots, recording       | `wlr-screencopy`, `wlr-export-dmabuf`                                                             |
-| Rendering                    | `linux-dmabuf`, `viewporter`, `presentation-time`                                                 |
-| Outputs                      | `xdg-output`, `wlr-gamma-control`                                                                 |
-| Virtual input                | `virtual-keyboard`, `wlr-virtual-pointer`                                                         |
-| Decorations                  | `xdg-decoration`, `kde-server-decoration`                                                         |
-
-## Configuration
-
-Configuration is handled via key-value pairs given to the `PyWM` contructor:
-
-| Key                             | Default    | Description                                                                                             |
-|---------------------------------|------------|---------------------------------------------------------------------------------------------------------|
-| `enable_xwayland`               | `False`    | Boolean: Start `XWayland`                                                                               |
-| `xkb_model`                     | 	       | String: Keyboard model (`xkb`)                                                                          |
-| `xkb_layout`                    |            | String: Keyboard layout (`xkb`)                                                                         |
-| `xkb_variant`                   |            | String: Keyboard variant (`xkb`)                                                                        |
-| `xkb_options`                   |            | String: Keyboard options (`xkb`)                                                                        |
-| `outputs`                       |            | List of dicts: Output configuration (see next lines)                                                    |
-| `output.name`                   | `""`       | String: Name of output to attach config to actual output                                                |
-| `output.scale`                  | `1.0`      | Number: HiDPI scale of output                                                                           |
-| `output.width`                  | `0`        | Integer: Output width (or zero to use preferred)                                                        |
-| `output.height`                 | `0`        | Integer: Output height (or zero to use preferred)                                                       |
-| `output.mHz`                    | `0`        | Integer: Output refresh rate in milli Hertz (or zero to use preferred)                                  |
-| `output.pos_x`                  | `None`     | Integer: Output position x in layout (or None to be placed automatically)                               |
-| `output.pos_y`                  | `None`     | Integer: Output position y in layout (or None to be placed automatically)                               |
-| `output.transform`              | `0`        | Integer: Rotation of the output as `wl_output.transform` (0 to 3: 0, 90, 180, 270 degrees counter-clockwise) |
-| `output.enabled`                | `True`     | Boolean: Turn it off if False, as if it was not there. Ignored as long as there is no other output       |
-| `xcursor_theme`                 |            | String: `XCursor` theme (if not set, read from; if set, exported to `XCURSOR_THEME`)                    |
-| `xcursor_size`                  | `24`       | Integer: `XCursor` size  (if not set, read from; if set, exported to `XCURSOR_SIZE`)                    |
-| `tap_to_click`                  | `True`     | Boolean: On tocuhpads use tap for click enter                                                           |
-| `natural_scroll`                | `True`     | Boolean: On touchpads use natural scrolling enter                                                       |
-| `focus_follows_mouse`           | `True`     | Boolean: `Focus` window upon mouse enter                                                                |
-| `focus_on_enter_only`           | `False`    | Boolean: Do so only if the mouse gets to another window, not with every movement                        |
-| `resize_blend_time`             | `0.15`     | Number: Seconds to blend from the old into the new contents of a window resized while animated (or 0)   |
-| `contstrain_popups_to_toplevel` | `False`    | Boolean: Try to keep popups contrained within their window                                              |
-| `encourage_csd`                 | `True`     | Boolean: Encourage clients to show client-side-decorations (see `wlr_server_decoration_manager`)        |
-| `debug`                         | `False`    | Boolean: Loglevel debug plus output debug information to stdout on every F1 press                       |
-| `texture_shaders`               | `basic`    | String: Shaders to use for texture rendering (see `src/wm/shaders/texture`)                             |
-| `renderer_mode`                 | `pywm`     | String: Renderer mode, `pywm` (enable pywm renderer, and therefore blur), `wlr` (disable pywm renderer) |
-
-
-### Troubleshooting
-
-#### seatd
-
-Be aware that current wlroots requires `seatd` under certain circumstances. Example systemd service (be sure to place your user in group `_seatd`):
-
-```
-[Unit]
-Description=Seat management daemon
-Documentation=man:seatd(1)
-
-[Service]
-Type=simple
-ExecStart=seatd -g _seatd
-Restart=always
-RestartSec=1
-
-[Install]
-WantedBy=multi-user.target
-```
+| For                      | Protocols                                                                                                  |
+|--------------------------|------------------------------------------------------------------------------------------------------------|
+| Screen sharing, capture  | `ext-image-copy-capture`, `ext-image-capture-source` (outputs and windows), `wlr-screencopy`, `wlr-export-dmabuf` |
+| Bars, launchers          | `wlr-layer-shell`, `wlr-foreign-toplevel-management`, `ext-foreign-toplevel-list`                          |
+| Lock, idle               | `ext-session-lock`, `idle-inhibit`, `ext-idle-notify`                                                      |
+| Outputs                  | `wlr-output-management`, `wlr-output-power-management`, `xdg-output`, `wlr-gamma-control`, `drm-lease`     |
+| Input                    | `text-input-v3`, `input-method-v2`, `tablet-v2`, `keyboard-shortcuts-inhibit`, `pointer-constraints`, `relative-pointer`, `pointer-gestures`, `cursor-shape`, `virtual-keyboard`, `wlr-virtual-pointer` |
+| Rendering                | `linux-dmabuf`, `viewporter`, `presentation-time`, `fractional-scale`, `single-pixel-buffer`, `alpha-modifier`, `content-type`, `tearing-control` |
+| Windows                  | `xdg-activation`, `xdg-foreign` v1 and v2, `xdg-decoration`, `kde-server-decoration`                       |
+| Clipboard                | `primary-selection`, `ext-data-control`, `wlr-data-control`                                                |
+| Sandboxes                | `security-context`, which hides the privileged protocols from sandboxed clients                            |
