@@ -4,7 +4,7 @@
 #include <stdbool.h>
 
 /*
- * NVIDIA's shader compiler keeps 42 MB from the first shader on. Between begin and end, programs are taken
+ * NVIDIA's shader compiler keeps 42 MB from the first shader on, the one of Mesa less. Between begin and end, programs are taken
  * from a file of linked ones, and only compiled if they are not in there - wlroots' own as well, see --wrap in meson.build
  */
 void wm_shader_cache_begin();

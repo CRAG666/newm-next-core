@@ -627,7 +627,7 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     bool nvidia_env_set[N_NVIDIA_ENV];
     set_nvidia_env(nvidia_env_set);
     const char* requested = getenv("WLR_RENDERER");
-    bool cached = only_nvidia() && (!requested || !strcmp(requested, "gles2"));
+    bool cached = !requested || !strcmp(requested, "gles2");
     if(cached && !wm_shader_cache_valid()) fill_shader_cache(renderer, server);
     if(cached && wm_shader_cache_valid()) wm_shader_cache_begin();
 

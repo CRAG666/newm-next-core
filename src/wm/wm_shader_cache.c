@@ -58,17 +58,19 @@ static uint64_t hash_sources(const GLuint* shaders, GLsizei n_shaders){
     return sources;
 }
 
-/* Of the driver and of this library, 0 if one of them is unknown */
+/* Of the driver and of this library, 0 if it is unknown. Mesa has no version here, but refuses programs of another one itself */
 static uint64_t build_key(){
     char version[64];
+    size_t length = 0;
     FILE* file = fopen("/sys/module/nvidia/version", "r");
-    if(!file) return 0;
-    size_t length = fread(version, 1, sizeof(version), file);
-    fclose(file);
+    if(file){
+        length = fread(version, 1, sizeof(version), file);
+        fclose(file);
+    }
 
     Dl_info library;
     struct stat info;
-    if(!length || !dladdr(&cache, &library) || stat(library.dli_fname, &info)) return 0;
+    if(!dladdr(&cache, &library) || stat(library.dli_fname, &info)) return 0;
     uint64_t key = hash(HASH_SEED, version, length);
     key = hash(key, &info.st_mtim, sizeof(info.st_mtim));
     return hash(key, &info.st_size, sizeof(info.st_size));
@@ -124,7 +126,7 @@ bool wm_shader_cache_valid(){
 }
 
 void wm_shader_cache_begin(){
-    cache.active = true;
+    cache.active = cache.size > 0; // Not every driver hands out its programs
 }
 
 void wm_shader_cache_end(){
@@ -188,7 +190,7 @@ static void record(GLuint program, uint64_t sources){
     free(binary);
 }
 
-/* To be written again at the next start, e.g. if it is from another GPU */
+/* To be written again at the next start, e.g. if it is from another GPU or version of Mesa */
 static void discard(){
     wlr_log(WLR_INFO, "Compiling a shader which is not in the cache");
     char* path = cache_path("");
