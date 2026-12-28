@@ -111,9 +111,9 @@ static enum outcome process_press(struct newm_press* press, const struct event* 
             press->armed = false;
             return NO_MATCH;
         }
-        if((event->modifiers & ~event->last) == press->modifiers){
-            press->armed = true;
-            return PARTIAL;
+        if(event->modifiers & ~event->last){
+            press->armed = event->modifiers == press->modifiers;
+            return press->armed ? PARTIAL : NO_MATCH;
         }
         if(press->armed && (event->last & ~event->modifiers) == press->modifiers){
             press->armed = false;
