@@ -204,14 +204,11 @@ static void handle_surface_commit(struct wl_listener* listener, void* data){
     int width = view->wlr_layer_surface->surface->current.width;
     int height = view->wlr_layer_surface->surface->current.height;
 
-    if(width != view->width || height != view->height){
-        view->width = width;
-        view->height = height;
-        wm_callback_update_view(&view->super);
-    }else{
-        view->width = width;
-        view->height = height;
-    }
+    /* Some are always mapped, to be shown they only change their layer and ask for the keyboard */
+    bool changed = width != view->width || height != view->height || view->wlr_layer_surface->current.committed;
+    view->width = width;
+    view->height = height;
+    if(changed) wm_callback_update_view(&view->super);
 
     /*
      * A bit hacky: Take care of setting output here
@@ -442,6 +439,14 @@ bool wm_view_layer_refuses_keyboard(struct wm_view* super){
 
     struct wm_view_layer* view = wm_cast(wm_view_layer, super);
     return view->wlr_layer_surface->current.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
+}
+
+bool wm_view_layer_holds_keyboard(struct wm_view* super){
+    if(super->vtable != &wm_view_layer_vtable || !super->mapped) return false;
+
+    struct wm_view_layer* view = wm_cast(wm_view_layer, super);
+    return view->wlr_layer_surface->current.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE &&
+        view->wlr_layer_surface->current.layer >= ZWLR_LAYER_SHELL_V1_LAYER_TOP;
 }
 
 static void wm_view_layer_focus(struct wm_view* super, struct wm_seat* seat){

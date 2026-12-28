@@ -50,6 +50,7 @@ static double get_snapshot_opacity(struct wm_view* view){
 }
 
 struct snapshot_data {
+    struct wm_renderer* renderer;
     struct wlr_render_pass* pass;
     int offset_x, offset_y;
     double scale;
@@ -74,6 +75,7 @@ static void add_to_snapshot(struct wlr_surface* surface, int sx, int sy, bool co
         .filter_mode = WLR_SCALE_FILTER_BILINEAR
     };
     wlr_surface_get_buffer_source_box(surface, &options.src_box);
+    wm_renderer_sync_surface(sdata->renderer, surface, &options);
     wlr_render_pass_add_texture(sdata->pass, &options);
 }
 
@@ -89,6 +91,7 @@ static struct wlr_texture* take_snapshot(struct wm_view* view, struct wlr_surfac
     if(!format) return NULL;
 
     struct snapshot_data data = {
+        .renderer = server->wm_renderer,
         .offset_x = offset_x, .offset_y = offset_y,
         .scale = surface->current.scale
     };
@@ -99,14 +102,14 @@ static struct wlr_texture* take_snapshot(struct wm_view* view, struct wlr_surfac
     if(!buffer) return NULL;
 
     struct wlr_texture* result = NULL;
-    data.pass = wlr_renderer_begin_buffer_pass(renderer, buffer, NULL);
+    data.pass = wm_renderer_begin_pass(server->wm_renderer, buffer);
     if(data.pass){
         wlr_render_pass_add_rect(data.pass, &(struct wlr_render_rect_options){
             .box = { .width = width, .height = height },
             .blend_mode = WLR_RENDER_BLEND_MODE_NONE
         });
         wm_view_for_each_surface(view, add_to_snapshot, &data);
-        if(wlr_render_pass_submit(data.pass)){
+        if(wm_renderer_submit_pass(server->wm_renderer, data.pass)){
             result = wlr_texture_from_buffer(renderer, buffer);
         }
     }

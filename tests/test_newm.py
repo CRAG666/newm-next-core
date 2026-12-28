@@ -5,6 +5,7 @@ import re
 import select
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -117,6 +118,29 @@ class NewmTest(Test):
         self.ctl("output", "HEADLESS-1", "mode", "1280x720")
         self.wait_for(lambda: [layer["size"] for layer in self.query("layers")] == [{"width": 1280, "height": 720}])
         self.assertEqual(json.loads(self.query("views")), [])
+
+    def test_resident_launcher(self) -> None:
+        launcher = subprocess.Popen([CLIENT, "launcher"], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(launcher.stdout.close)
+        self.children.append(launcher)
+        self.wait_for(lambda: self.query("layers"))
+        time.sleep(.2)
+        launcher.send_signal(signal.SIGUSR1)
+        self.assertEqual(launcher.stdout.readline(), "enter\n")
+        launcher.send_signal(signal.SIGUSR1)
+        self.assertEqual(launcher.stdout.readline(), "leave\n")
+
+        self.open_window("a", "ff0000")
+        self.wait_for(lambda: self.focused() == "a")
+        launcher.send_signal(signal.SIGUSR1)
+        self.assertEqual(launcher.stdout.readline(), "enter\n")
+        self.open_window("b", "00ff00")
+        self.ctl("window", "title:a", "focus")
+        time.sleep(.3)
+        self.assertEqual(self.focused(), "")
+        launcher.send_signal(signal.SIGUSR1)
+        self.assertEqual(launcher.stdout.readline(), "leave\n")
+        self.wait_for(lambda: self.focused() == "b")
 
     def test_configuration(self) -> None:
         self.open_two()

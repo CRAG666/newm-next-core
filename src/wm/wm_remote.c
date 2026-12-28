@@ -105,6 +105,7 @@ static bool describe_capture(const struct wlr_buffer* buffer, char** message){
 }
 
 struct capture {
+    struct wm_renderer* renderer;
     struct wlr_render_pass* pass; // NULL while measuring
     int offset_x, offset_y;
     double width, height, scale;
@@ -134,7 +135,10 @@ static void capture_surface(struct wlr_surface* surface, int sx, int sy, bool co
         .filter_mode = WLR_SCALE_FILTER_BILINEAR
     };
     wlr_surface_get_buffer_source_box(surface, &options.src_box);
-    if(options.dst_box.width > 0 && options.dst_box.height > 0) wlr_render_pass_add_texture(capture->pass, &options);
+    if(options.dst_box.width > 0 && options.dst_box.height > 0){
+        wm_renderer_sync_surface(capture->renderer, surface, &options);
+        wlr_render_pass_add_texture(capture->pass, &options);
+    }
 
     /* Out of sight, clients do not draw anything new without */
     wlr_surface_send_frame_done(surface, &capture->now);
@@ -143,7 +147,7 @@ static void capture_surface(struct wlr_surface* surface, int sx, int sy, bool co
 static bool capture_view(struct wm_view* view, size_t argc, const char** argv, char** message){
     struct wm_server* server = view->super.wm_server;
     int width, height;
-    struct capture capture = { 0 };
+    struct capture capture = { .renderer = server->wm_renderer };
     wm_view_get_size(view, &width, &height);
     wm_view_get_offset(view, &capture.offset_x, &capture.offset_y);
     double scale;
@@ -155,7 +159,7 @@ static bool capture_view(struct wm_view* view, size_t argc, const char** argv, c
     wm_view_for_each_surface(view, measure_surface, &capture);
 
     struct wlr_buffer* buffer = create_buffer(server, fmin(MAX_SIDE, round(capture.width * scale)), fmin(MAX_SIDE, round(capture.height * scale)));
-    capture.pass = buffer ? wlr_renderer_begin_buffer_pass(server->wm_renderer->wlr_renderer, buffer, NULL) : NULL;
+    capture.pass = buffer ? wm_renderer_begin_pass(server->wm_renderer, buffer) : NULL;
     if(!capture.pass){
         wlr_buffer_drop(buffer);
         return fail(message, "Could not render the window");
@@ -163,7 +167,7 @@ static bool capture_view(struct wm_view* view, size_t argc, const char** argv, c
     wlr_render_pass_add_rect(capture.pass, &(struct wlr_render_rect_options){
         .box = { .width = buffer->width, .height = buffer->height }, .blend_mode = WLR_RENDER_BLEND_MODE_NONE });
     wm_view_for_each_surface(view, capture_surface, &capture);
-    bool success = wlr_render_pass_submit(capture.pass) ? write_pixels(server, buffer, argv[0], message) : fail(message, "Could not render the window");
+    bool success = wm_renderer_submit_pass(server->wm_renderer, capture.pass) ? write_pixels(server, buffer, argv[0], message) : fail(message, "Could not render the window");
     if(success) success = describe_capture(buffer, message);
     wlr_buffer_drop(buffer);
     return success;

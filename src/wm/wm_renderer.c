@@ -16,6 +16,7 @@
 #include <wlr/render/gles2.h>
 #include <wlr/render/pixman.h>
 #include <wlr/render/wlr_renderer.h>
+#include <wlr/types/wlr_linux_drm_syncobj_v1.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
@@ -582,6 +583,12 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
 
     wlr_renderer_init_wl_display(renderer->wlr_renderer, server->wl_display);
 
+    int drm_fd = wlr_renderer_get_drm_fd(renderer->wlr_renderer);
+    if(drm_fd >= 0 && renderer->wlr_renderer->features.timeline && server->wlr_backend->features.timeline){
+        renderer->timeline = wlr_drm_syncobj_timeline_create(drm_fd);
+    }
+    wl_array_init(&renderer->sampled);
+
     renderer->current = NULL;
     renderer->pass = NULL;
     renderer->mode = wm_config_get_renderer_mode(server->wm_config);
@@ -737,6 +744,8 @@ int wm_renderer_init_output(struct wm_renderer* renderer, struct wm_output* outp
 }
 
 void wm_renderer_destroy(struct wm_renderer *renderer) {
+    wlr_drm_syncobj_timeline_unref(renderer->timeline);
+    wl_array_release(&renderer->sampled);
     wlr_renderer_destroy(renderer->wlr_renderer);
 #ifdef WM_CUSTOM_RENDERER
     for(int i=0; i<renderer->n_texture_shaders; i++) free(renderer->texture_shaders[i].name);
@@ -786,9 +795,60 @@ static void output_matrix(float mat[static 9], struct wlr_output* output){
 }
 #endif
 
+struct wlr_render_pass* wm_renderer_begin_pass(struct wm_renderer* renderer, struct wlr_buffer* buffer){
+    return wlr_renderer_begin_buffer_pass(renderer->wlr_renderer, buffer, &(struct wlr_buffer_pass_options){
+        .signal_timeline = renderer->timeline,
+        .signal_point = renderer->point + 1,
+    });
+}
+
+void wm_renderer_sync_surface(struct wm_renderer* renderer, struct wlr_surface* surface, struct wlr_render_texture_options* options){
+    struct wlr_linux_drm_syncobj_surface_v1_state* sync = wlr_linux_drm_syncobj_v1_get_surface_state(surface);
+    if(!sync) return;
+    options->wait_timeline = sync->acquire_timeline;
+    options->wait_point = sync->acquire_point;
+
+    struct wlr_linux_drm_syncobj_surface_v1_state** sampled = wl_array_add(&renderer->sampled, sizeof(*sampled));
+    if(!sampled) abort();
+    *sampled = sync;
+}
+
+bool wm_renderer_submit_pass(struct wm_renderer* renderer, struct wlr_render_pass* pass){
+    bool success = wlr_render_pass_submit(pass);
+    if(success && renderer->timeline){
+        renderer->point++;
+        /* Only now, as wlroots needs an event source for every point without a fence yet */
+        struct wlr_linux_drm_syncobj_surface_v1_state** sampled;
+        wl_array_for_each(sampled, &renderer->sampled){
+            wlr_linux_drm_syncobj_v1_state_add_release_point(*sampled, renderer->timeline, renderer->point, renderer->wm_server->wl_event_loop);
+        }
+    }
+    renderer->sampled.size = 0;
+    return success;
+}
+
+#ifdef WM_CUSTOM_RENDERER
+/* Only the GPU does, before anything drawn from now on */
+static void wait_for_client(struct wm_renderer* renderer, struct wlr_surface* surface){
+    struct wlr_render_texture_options options = { 0 };
+    wm_renderer_sync_surface(renderer, surface, &options);
+    bool ready = false;
+    if(!options.wait_timeline || (wlr_drm_syncobj_timeline_check(options.wait_timeline, options.wait_point, 0, &ready) && ready)) return;
+
+    int fence = wlr_drm_syncobj_timeline_export_sync_file(options.wait_timeline, options.wait_point);
+    if(fence < 0) return;
+    struct wlr_egl* egl = wlr_gles2_renderer_get_egl(renderer->wlr_renderer);
+    EGLSyncKHR sync = wlr_egl_create_sync(egl, fence);
+    close(fence);
+    if(sync == EGL_NO_SYNC_KHR) return;
+    wlr_egl_wait_sync(egl, sync);
+    wlr_egl_destroy_sync(egl, sync);
+}
+#endif
+
 bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer) {
     /* If using GLES2, this makes the context current until submit */
-    renderer->pass = wlr_renderer_begin_buffer_pass(renderer->wlr_renderer, buffer, NULL);
+    renderer->pass = wm_renderer_begin_pass(renderer, buffer);
     if(!renderer->pass) return false;
 
     renderer->current = output;
@@ -886,7 +946,7 @@ bool wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
     wlr_output_add_software_cursors_to_render_pass(output->wlr_output, renderer->pass, &buffer_damage);
     pixman_region32_fini(&buffer_damage);
 
-    bool success = wlr_render_pass_submit(renderer->pass);
+    bool success = wm_renderer_submit_pass(renderer, renderer->pass);
     renderer->pass = NULL;
     renderer->current = NULL;
 
@@ -900,7 +960,7 @@ static void init_clip(struct wm_renderer* renderer, pixman_region32_t* clip, pix
     region_to_buffer(renderer, clip, clip);
 }
 
-static void pass_add_texture(struct wm_renderer* renderer, pixman_region32_t* damage, struct wlr_texture* texture,
+static void pass_add_texture(struct wm_renderer* renderer, pixman_region32_t* damage, struct wlr_surface* surface, struct wlr_texture* texture,
         struct wlr_fbox* src, struct wlr_box* box, double opacity){
     pixman_region32_t clip;
     init_clip(renderer, &clip, damage, box);
@@ -918,6 +978,7 @@ static void pass_add_texture(struct wm_renderer* renderer, pixman_region32_t* da
     };
     wlr_box_transform(&options.dst_box, box,
             wlr_output_transform_invert(renderer->current->wlr_output->transform), width, height);
+    if(surface) wm_renderer_sync_surface(renderer, surface, &options);
 
     wlr_render_pass_add_texture(renderer->pass, &options);
     pixman_region32_fini(&clip);
@@ -962,7 +1023,7 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
     }
 
     if(renderer->mode == WM_RENDERER_WLR){
-        pass_add_texture(renderer, damage, texture, &fbox, box, opacity);
+        pass_add_texture(renderer, damage, surface, texture, &fbox, box, opacity);
         return;
     }
 
@@ -991,6 +1052,8 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
         wlr_box_transform(&inters, &inters, transform, ow, oh);
         wm_renderer_scissor(renderer, &inters);
 
+        if(surface) wait_for_client(renderer, surface);
+        surface = NULL;
         render_subtexture_with_matrix(
             renderer, texture, &fbox, matrix, opacity, box, mask->x - box->x,
             mask->y - box->y, box->x + box->width - mask->x - mask->width,

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <wlr/types/wlr_compositor.h>
+#include <wlr/render/drm_syncobj.h>
 #include <wlr/render/wlr_renderer.h>
 #include <pixman.h>
 
@@ -108,6 +109,14 @@ struct wm_renderer {
     struct wm_output* current;
     struct wlr_render_pass* pass;
 
+    /*
+     * Explicit synchronization, NULL if not supported. NVIDIA has no other one: Without, buffers of clients are
+     * drawn and outputs display ours before the GPU is done with them. Every pass signals the next point
+     */
+    struct wlr_drm_syncobj_timeline* timeline;
+    uint64_t point;
+    struct wl_array sampled; // struct wlr_linux_drm_syncobj_surface_v1_state*, by the current pass
+
     enum wm_renderer_mode mode;
 
 #ifdef WM_CUSTOM_RENDERER
@@ -188,6 +197,11 @@ void wm_renderer_select_primitive_shader(struct wm_renderer* renderer, const cha
 bool wm_renderer_check_primitive_params(struct wm_renderer* renderer, int n_int, int n_float);
 
 void wm_renderer_to_buffer(struct wm_renderer* renderer, unsigned int buffer);
+
+/* Synchronized with the clients, given that every surface is passed to wm_renderer_sync_surface before it is drawn */
+struct wlr_render_pass* wm_renderer_begin_pass(struct wm_renderer* renderer, struct wlr_buffer* buffer);
+void wm_renderer_sync_surface(struct wm_renderer* renderer, struct wlr_surface* surface, struct wlr_render_texture_options* options);
+bool wm_renderer_submit_pass(struct wm_renderer* renderer, struct wlr_render_pass* pass);
 
 /* Start rendering to buffer - end needs to be called iff this returns true */
 bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer);

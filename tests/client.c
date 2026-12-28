@@ -4,11 +4,13 @@
  * client capture <title>            Prints the color in the middle of the window, captured by ext-image-copy-capture
  * client capture-output             The same at 10, 10 of the first output
  * client wallpaper <rrggbb>          Covers the background layer until SIGTERM
+ * client launcher                    A layer surface of a single pixel, taking the keyboard on SIGUSR1 and returning it with the next one
  * client tiny                        A layer surface of a single pixel, until it is told to draw the next frame
  * client lock <rrggbb>              Locks the session until SIGTERM, then unlocks
  */
 #define _GNU_SOURCE
 
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/signalfd.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -245,6 +248,34 @@ static void run_wallpaper(void){
     while(wl_display_dispatch(display) >= 0);
 }
 
+static void launcher_enter(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* entered, struct wl_array* pressed){ puts("enter"); }
+static void launcher_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* left){ puts("leave"); }
+static const struct wl_keyboard_listener launcher_listener = { .keymap = noop, .enter = launcher_enter, .leave = launcher_leave, .key = noop, .modifiers = noop, .repeat_info = noop };
+
+static void run_launcher(void){
+    setlinebuf(stdout);
+    wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &launcher_listener, NULL);
+    struct zwlr_layer_surface_v1* layer_surface = create_layer();
+    zwlr_layer_surface_v1_set_size(layer_surface, 1, 1);
+    wl_surface_commit(surface);
+    sigset_t toggle;
+    sigemptyset(&toggle);
+    sigaddset(&toggle, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &toggle, NULL);
+    struct pollfd fds[] = { { .fd = wl_display_get_fd(display), .events = POLLIN }, { .fd = signalfd(-1, &toggle, SFD_CLOEXEC), .events = POLLIN } };
+    for(bool shown = false;;){
+        wl_display_flush(display);
+        if(poll(fds, 2, -1) < 0 || (fds[0].revents && wl_display_dispatch(display) < 0)) return;
+        if(!fds[1].revents) continue;
+        struct signalfd_siginfo info;
+        if(read(fds[1].fd, &info, sizeof(info)) != sizeof(info)) die("No signal");
+        shown = !shown;
+        zwlr_layer_surface_v1_set_layer(layer_surface, shown ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND);
+        zwlr_layer_surface_v1_set_keyboard_interactivity(layer_surface, shown);
+        wl_surface_commit(surface);
+    }
+}
+
 static bool drawn;
 static void frame_done(void* data, struct wl_callback* callback, uint32_t time){ drawn = true; }
 static const struct wl_callback_listener frame_done_listener = { .done = frame_done };
@@ -349,6 +380,8 @@ int main(int argc, char** argv){
     }else if(!strcmp(argv[1], "wallpaper") && argc == 3){
         color = strtoul(argv[2], NULL, 16);
         run_wallpaper();
+    }else if(!strcmp(argv[1], "launcher")){
+        run_launcher();
     }else if(!strcmp(argv[1], "tiny")){
         run_tiny();
     }else if(!strcmp(argv[1], "capture-output")){

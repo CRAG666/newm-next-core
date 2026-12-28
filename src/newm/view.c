@@ -7,6 +7,7 @@
 
 #include "wm/wm.h"
 #include "wm/wm_output.h"
+#include "wm/wm_seat.h"
 #include "wm/wm_server.h"
 #include "wm/wm_view.h"
 #ifdef WM_HAS_XWAYLAND
@@ -849,6 +850,26 @@ static void wait_for_map(struct newm_view* view){
     }
 }
 
+static struct newm_view* find_next(const struct newm_view* view, const struct newm_view_state* s);
+
+/* Launchers which are always mapped ask for it when they are shown, and give it back when they are hidden */
+static void handle_keyboard_interactivity(struct newm_view* view){
+    struct newm_layout* layout = view->layout;
+    if(view->up.constraints[9]){
+        newm_view_focus(view);
+        newm_focus_update(layout, view, NULL);
+    }else if(view->up.focused){
+        struct newm_view* next = find_next(view, newm_state_view(layout->state, view->id));
+        if(next){
+            newm_view_focus(next);
+            newm_focus_update(layout, next, NULL);
+        }else{
+            wm_seat_clear_focus(view->wm_view->super.wm_server->wm_seat);
+            newm_focus_clear(layout);
+        }
+    }
+}
+
 void newm_view_update(struct newm_view* view){
     struct newm_up last = view->up;
     bool changed = update_up(view);
@@ -857,6 +878,10 @@ void newm_view_update(struct newm_view* view){
         return;
     }
     view->damaged = false;
+
+    if(view->mapped && view->initial_kind == NEWM_KIND_LAYER && view->panel == NEWM_PANEL_NONE && view->up.constraints[9] != last.constraints[9]){
+        handle_keyboard_interactivity(view);
+    }
 
     bool decorations = false;
     if(view->up.focused != last.focused){
@@ -957,7 +982,9 @@ static struct newm_view* find_next(const struct newm_view* view, const struct ne
 
     const struct newm_ws_state* ws_state = newm_state_workspace(layout->state, s->ws);
     if(s->is_layer){
-        /* E.g. a launcher has been closed, go back to where we were */
+        /* E.g. a launcher has been closed, go to what it has opened, or back to where we were */
+        struct newm_view* opened = newm_view_find(layout, layout->focus.view);
+        if(opened && opened != view && newm_state_view(layout->state, opened->id)) return opened;
         const struct newm_workspace* ws = newm_layout_workspace(layout, s->ws);
         struct newm_view* before = ws ? newm_view_find(layout, ws->focus_before_layer) : NULL;
         const struct newm_view_state* before_state = before ? newm_state_view(layout->state, before->id) : NULL;

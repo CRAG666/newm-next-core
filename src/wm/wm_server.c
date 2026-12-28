@@ -20,6 +20,7 @@
 #include <wlr/types/wlr_presentation_time.h>
 #include <wlr/types/wlr_export_dmabuf_v1.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
+#include <wlr/types/wlr_linux_drm_syncobj_v1.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_screencopy_v1.h>
 #include <wlr/types/wlr_primary_selection_v1.h>
@@ -451,6 +452,9 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->wlr_compositor = 
         wlr_compositor_create(server->wl_display, 6, server->wm_renderer->wlr_renderer);
     assert(server->wlr_compositor);
+    if(server->wm_renderer->timeline){
+        wlr_linux_drm_syncobj_manager_v1_create(server->wl_display, 1, wlr_renderer_get_drm_fd(server->wm_renderer->wlr_renderer));
+    }
 
     server->wm_protocols = calloc(1, sizeof(struct wm_protocols));
     wm_protocols_init(server->wm_protocols, server);

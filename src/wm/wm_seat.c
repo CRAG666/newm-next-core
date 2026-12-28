@@ -280,6 +280,7 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
 
     /* Bars, notifications, ... and their menus - whatever is focused keeps the keyboard while the pointer is on them */
     if(view && wm_view_layer_refuses_keyboard(view)) return;
+    if(view && prev_view && wm_view_layer_holds_keyboard(prev_view) && !wm_view_layer_holds_keyboard(view)) return;
 
     if(prev_view && view && prev_view == view){
         return;

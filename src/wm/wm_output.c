@@ -17,6 +17,7 @@
 #include <assert.h>
 #include <time.h>
 #include <stdlib.h>
+#include <wlr/backend.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
@@ -218,6 +219,10 @@ static bool render(struct wm_output *output, struct timespec now) {
     /* Commit */
     if(success){
         wlr_output_state_set_buffer(&state, buffer);
+        /* Refused by virtual outputs, there is nothing to wait for */
+        if(renderer->timeline && wlr_backend_get_drm_fd(output->wlr_output->backend) >= 0){
+            wlr_output_state_set_wait_timeline(&state, renderer->timeline, renderer->point);
+        }
         apply_gamma(output, &state);
         apply_tearing(output, &state);
         success = wlr_output_commit_state(output->wlr_output, &state);
