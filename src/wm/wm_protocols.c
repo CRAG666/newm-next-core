@@ -78,11 +78,7 @@ static void handle_output_manager_test(struct wl_listener* listener, void* data)
 
 /* The same as if it had been configured that way, i.e. valid until the configuration is reloaded */
 static void set_output_config(struct wm_config* wm_config, struct wlr_output_head_v1_state* state){
-    struct wm_config_output* output = wm_config_find_output(wm_config, state->output->name);
-    if(!output){
-        wm_config_add_output(wm_config, state->output->name, 0., 0, 0, 0, 0, 0, WL_OUTPUT_TRANSFORM_NORMAL, false);
-        output = wm_config_find_output(wm_config, state->output->name);
-    }
+    struct wm_config_output* output = wm_config_own_output(wm_config, state->output);
 
     output->disabled = !state->enabled;
     if(!state->enabled) return;
@@ -94,6 +90,7 @@ static void set_output_config(struct wm_config* wm_config, struct wlr_output_hea
     output->pos_y = state->y;
     output->scale = state->scale;
     output->transform = state->transform;
+    output->adaptive_sync = state->adaptive_sync_enabled;
 }
 
 static void handle_output_manager_apply(struct wl_listener* listener, void* data){

@@ -5,6 +5,7 @@
 #include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_primary_selection.h>
+#include <wlr/types/wlr_switch.h>
 #include <wlr/util/log.h>
 #include "wm/wm.h"
 #include "wm/wm_util.h"
@@ -116,6 +117,40 @@ static void handle_destroy(struct wl_listener* listener, void* data){
     wm_seat_destroy(seat);
 }
 
+/* The lid of a laptop */
+struct wm_switch {
+    struct wm_seat* wm_seat;
+    struct wlr_input_device* wlr_input_device;
+    struct wl_listener toggle;
+    struct wl_listener destroy;
+};
+
+static void handle_switch_toggle(struct wl_listener* listener, void* data){
+    struct wm_switch* device = wl_container_of(listener, device, toggle);
+    const struct wlr_switch_toggle_event* event = data;
+    wm_seat_notify_activity(device->wm_seat);
+    if(event->switch_type == WLR_SWITCH_TYPE_LID) wm_callback_lid(event->switch_state == WLR_SWITCH_STATE_ON);
+}
+
+static void handle_switch_destroy(struct wl_listener* listener, void* data){
+    struct wm_switch* device = wl_container_of(listener, device, destroy);
+    wm_ipc_input_event(device->wm_seat->wm_server, device->wlr_input_device, "removed");
+    wl_list_remove(&device->toggle.link);
+    wl_list_remove(&device->destroy.link);
+    free(device);
+}
+
+static void add_switch(struct wm_seat* seat, struct wlr_switch* wlr_switch){
+    struct wm_switch* device = calloc(1, sizeof(struct wm_switch));
+    assert(device);
+    device->wm_seat = seat;
+    device->wlr_input_device = &wlr_switch->base;
+    device->toggle.notify = handle_switch_toggle;
+    wl_signal_add(&wlr_switch->events.toggle, &device->toggle);
+    device->destroy.notify = handle_switch_destroy;
+    wl_signal_add(&wlr_switch->base.events.destroy, &device->destroy);
+}
+
 /*
  * Class implementation
  */
@@ -216,7 +251,8 @@ void wm_seat_add_input_device(struct wm_seat* seat, struct wlr_input_device* inp
         wm_tablet_manager_add_pad(seat->wm_tablet_manager, input_device);
         break;
     case WLR_INPUT_DEVICE_SWITCH:
-        wlr_log(WLR_DEBUG, "Unsupported input device");
+        add_switch(seat, wlr_switch_from_input_device(input_device));
+        break;
     }
 
     wm_ipc_input_event(seat->wm_server, input_device, "added");

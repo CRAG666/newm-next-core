@@ -27,6 +27,7 @@ struct newm_widget;
 
 struct newm_output {
     char* name;
+    char* description;
     int key;
     double scale;
     int x, y, width, height; // Logical pixels
@@ -189,7 +190,7 @@ struct newm_layout {
     struct wm_config core_config;
     bool debug;
     bool ready;
-    bool was_locked;
+    bool was_locked, was_fullscreen;
     struct wl_event_loop* loop;
 
     double now; // Of the current frame, seconds
@@ -314,6 +315,7 @@ void newm_layout_terminate(struct newm_layout* layout);
 void newm_layout_toggle_fullscreen(struct newm_layout* layout, int fullscreen);
 void newm_layout_focus_view(struct newm_layout* layout, struct newm_view* view);
 void newm_layout_activity(struct newm_layout* layout);
+void newm_layout_inhibit_idle(struct newm_layout* layout, bool inhibit);
 void newm_layout_restart_idle(struct newm_layout* layout); // What inhibits it has changed
 /* Opened by the launcher, which is closed */
 void newm_layout_launch(struct newm_layout* layout, const char* command);
@@ -490,7 +492,7 @@ struct newm_value* newm_script_on(struct newm_layout* layout, const char* event,
 struct newm_value* newm_script_after(struct newm_layout* layout, double seconds, bool repeats, struct newm_value* function);
 bool newm_script_cancel(int id);
 bool newm_script_exec(struct newm_layout* layout, const char* command, struct newm_value* function); // Given output and exit status
-void newm_script_tell(struct newm_layout* layout, const char* event, const char* argument); // Possibly NULL
+void newm_script_tell(struct newm_layout* layout, const char* event, struct newm_value* argument); // Consumed, possibly NULL
 void newm_script_tell_view(struct newm_view* view, const char* event);
 void newm_script_tell_closed(struct newm_view* view); // While title and app_id are still known
 void newm_script_finish(void);

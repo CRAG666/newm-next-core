@@ -179,8 +179,9 @@ static void add_event(struct newm_layout* layout, const char* name, uint64_t vie
     if(!deliver_source) deliver_source = wl_event_loop_add_idle(layout->loop, deliver, layout);
 }
 
-void newm_script_tell(struct newm_layout* layout, const char* event, const char* argument){
-    if(is_wanted(event)) add_event(layout, event, 0, newm_string(argument));
+void newm_script_tell(struct newm_layout* layout, const char* event, struct newm_value* argument){
+    if(is_wanted(event)) add_event(layout, event, 0, argument);
+    else newm_unref(argument);
 }
 
 void newm_script_tell_view(struct newm_view* view, const char* event){

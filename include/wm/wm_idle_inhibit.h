@@ -18,6 +18,7 @@ void wm_idle_inhibitor_destroy(struct wm_idle_inhibitor* inhibitor);
 
 struct wm_idle_inhibit {
     int n_inhibitors;
+    bool by_frontend;
     struct wm_server* wm_server;
 
     struct wlr_idle_inhibit_manager_v1* wlr_idle_inhibit_manager;
@@ -25,4 +26,5 @@ struct wm_idle_inhibit {
 };
 
 void wm_idle_inhibit_init(struct wm_idle_inhibit* inhibit, struct wm_server* server);
+void wm_idle_inhibit_set(struct wm_idle_inhibit* inhibit, bool by_frontend);
 void wm_idle_inhibit_destroy(struct wm_idle_inhibit* inhibit);

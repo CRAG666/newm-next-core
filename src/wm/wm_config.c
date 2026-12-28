@@ -1,7 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <wlr/util/log.h>
 
 #include "wm/wm_config.h"
@@ -51,6 +55,8 @@ void wm_config_init_default(struct wm_config *config) {
 
     config->natural_scroll = true;
     config->tap_to_click = true;
+    config->mouse = config->touchpad = (struct wm_config_pointer){ .flat_accel = -1, .accel_speed = NAN, .natural_scroll = -1, .tap_to_click = -1, .middle_emulation = -1, .disable_while_typing = -1 };
+    config->hide_cursor_while_typing = false;
 
     config->focus_follows_mouse = true;
     config->focus_on_enter_only = false;
@@ -102,46 +108,56 @@ void wm_config_set_xcursor_size(struct wm_config* config, int xcursor_size){
     xcursor_setenv(config);
 }
 
-void wm_config_add_output(struct wm_config *config, const char *name,
-                          double scale, int width, int height, int mHz,
-                          int pos_x, int pos_y, enum wl_output_transform transform, bool disabled) {
-    if(!name){
-        wlr_log(WLR_ERROR, "Cannot add output config without name");
-        return;
-    }
-    struct wm_config_output *new = calloc(1, sizeof(struct wm_config_output));
-
-    strncpy(new->name, name, WM_CONFIG_STRLEN-1);
-    new->scale = scale;
-    new->width = width;
-    new->height = height;
-    new->mHz = mHz;
-    new->pos_x = pos_x;
-    new->pos_y = pos_y;
-    new->transform = transform;
-    new->disabled = disabled;
-    wl_list_insert(&config->outputs, &new->link);
+void wm_config_describe_output(char description[static WM_OUTPUT_STRLEN], const struct wlr_output* output){
+    snprintf(description, WM_OUTPUT_STRLEN, "%s %s %s", output->make ? output->make : "Unknown",
+            output->model ? output->model : "Unknown", output->serial ? output->serial : "Unknown");
 }
 
-struct wm_config_output *wm_config_find_output(struct wm_config *config,
-                                               const char *name) {
-    if(!name){
-        return NULL;
-    }
+bool wm_config_names_output(const char* name, const char* connector, const char* description){
+    return !strcmp(name, "*") || !strcmp(name, connector) || !strcmp(name, description);
+}
 
-    bool found = false;
-    struct wm_config_output *output;
-    wl_list_for_each(output, &config->outputs, link) {
-        if (!strcmp(output->name, name)) {
-            found = true;
-            break;
-        }
-    }
+struct wm_config_output* wm_config_add_output(struct wm_config* config, const struct wm_config_output* output){
+    struct wm_config_output* new = calloc(1, sizeof(struct wm_config_output));
+    if(!new) abort();
+    *new = *output;
+    wl_list_insert(&config->outputs, &new->link);
+    return new;
+}
 
-    if (found)
-        return output;
-    else
-        return NULL;
+struct wm_config_output* wm_config_find_output(struct wm_config* config, const char* connector, const char* description){
+    struct wm_config_output* output;
+    wl_list_for_each(output, &config->outputs, link) if(wm_config_names_output(output->name, connector, description)) return output;
+    return NULL;
+}
+
+struct wm_config_output* wm_config_own_output(struct wm_config* config, const struct wlr_output* output){
+    char description[WM_OUTPUT_STRLEN];
+    wm_config_describe_output(description, output);
+    struct wm_config_output* found = wm_config_find_output(config, output->name, description);
+    if(found && !strcmp(found->name, output->name)) return found;
+
+    struct wm_config_output own = { 0 };
+    if(found) own = *found;
+    snprintf(own.name, sizeof(own.name), "%s", output->name);
+    return wm_config_add_output(config, &own);
+}
+
+bool wm_config_parse_mode(const char* text, struct wm_config_output* output){
+    int width, height, end = 0;
+    if(sscanf(text, "%dx%d%n", &width, &height, &end) != 2 || width <= 0 || height <= 0) return false;
+
+    double refresh = 0.;
+    if(text[end] == '@'){
+        char* suffix;
+        refresh = strtod(text + end + 1, &suffix);
+        if(suffix == text + end + 1 || !(refresh > 0. && refresh < 10000.) || (*suffix && strcasecmp(suffix, "Hz"))) return false;
+    }else if(text[end]) return false;
+
+    output->width = width;
+    output->height = height;
+    output->mHz = round(refresh * 1000.);
+    return true;
 }
 
 void wm_config_destroy(struct wm_config *config) {

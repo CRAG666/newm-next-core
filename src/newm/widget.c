@@ -573,14 +573,10 @@ static bool reduce_depth_background(struct newm_widget* widget, const struct new
 static void create_background(struct newm_layout* layout, const struct newm_output* output, const struct newm_workspace* ws){
     const char* path = conf.background_path;
     bool anim = conf.background_anim && !ws->prevent_anim;
-    for(size_t i=0; i<newm_length(conf.outputs); i++){
-        const struct newm_value* output_conf = newm_at(conf.outputs, i);
-        if(strcmp(newm_to_string(newm_get(output_conf, "name"), ""), output->name)) continue;
-        const struct newm_value* background = newm_get(output_conf, "background");
-        const struct newm_value* own_path = newm_get(background, "path");
-        path = newm_type(own_path) == NEWM_BOOL && !own_path->boolean ? NULL : newm_to_string(own_path, path);
-        anim = anim && newm_to_bool(newm_get(background, "anim"), true);
-    }
+    const struct newm_value* background = newm_get(newm_config_output(output->name, output->description), "background");
+    const struct newm_value* own_path = newm_get(background, "path");
+    path = newm_type(own_path) == NEWM_BOOL && !own_path->boolean ? NULL : newm_to_string(own_path, path);
+    anim = anim && newm_to_bool(newm_get(background, "anim"), true);
 
     const struct wallpaper* wallpaper = find_wallpaper(layout, path);
     if(!wallpaper) return;

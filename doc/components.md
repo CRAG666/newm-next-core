@@ -54,7 +54,7 @@ end
 
 ## Quickshell
 
-newm comes with a [desktop shell](../shell/README.md) made with Quickshell. One of your own can use:
+newm-next-shell is a desktop shell made with Quickshell, in a repository of its own. Yours can use:
 
 - `PanelWindow` and `WlrLayershell` for bars, notifications, menus
 - `WlSessionLock` for the lock screen

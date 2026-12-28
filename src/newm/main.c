@@ -80,6 +80,10 @@ static bool handle_swipe_end(struct wlr_pointer_swipe_end_event* event){
     return newm_gestures_swipe_end(&layout);
 }
 
+static void handle_lid(bool closed){
+    newm_script_tell(&layout, "lid", newm_bool(closed));
+}
+
 static void handle_session_lock(bool locked){
     newm_layout_session_lock(&layout, locked);
 }
@@ -124,6 +128,7 @@ static void set_callbacks(void){
     wm->callback_view_event = handle_view_event;
     wm->callback_ready = handle_ready;
     wm->callback_session_lock = handle_session_lock;
+    wm->callback_lid = handle_lid;
     wm->callback_update_view = handle_update_view;
     wm->callback_update = handle_update;
     wm->callback_command = handle_command;

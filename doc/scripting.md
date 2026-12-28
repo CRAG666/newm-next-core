@@ -16,11 +16,33 @@ end)
 |-----------------------------------------------|---------------------------------------------------------|
 | `window_open`, `window_close`, `window_focus` | The window, as in `newm.views()`                        |
 | `window_title`                                | The same, its title has changed                         |
+| `window_urgent`                               | The same, it wants attention                            |
+| `fullscreen`                                  | Whether there is a fullscreen window now                |
 | `outputs`                                     | Nothing. A monitor has come or gone, or its size changed |
+| `lid`                                         | Whether the lid of the laptop has been closed           |
 | `lock`, `unlock`                              | Nothing                                                 |
 | `idle`                                        | What `energy.idle_callback` gets, e.g. `"idle"`, `"active"`, `"sleep"`, `"wakeup"` |
 
 There can be any number of functions for each of them.
+
+The panel of a laptop is off as long as a certain monitor is there:
+
+```lua
+local desk = "Shenzhen KTC Technology Group H32S17 0x00000001"
+
+local function find_outputs()
+    local docked = false
+    for _, output in ipairs(newm.outputs()) do
+        docked = docked or output.description == desk
+    end
+    return { { name = desk, mode = "2560x1440@165Hz" }, { name = "eDP-1", enabled = not docked } }
+end
+
+outputs = find_outputs()
+newm.on("outputs", function() newm.set { outputs = find_outputs() } end)
+```
+
+Setting what is set already changes nothing. With `{ name = "eDP-1", enabled = false }` alone it is off with any other monitor.
 
 ## Time
 

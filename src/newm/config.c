@@ -121,12 +121,38 @@ static void copy_string(char target[static WM_CONFIG_STRLEN], const char* key){
     else wlr_log(WLR_ERROR, "Config: '%s' is too long", key);
 }
 
-static void add_output(struct wm_config* config, const struct newm_value* output){
-#define NUMBER(key, fallback) newm_to_number(newm_get(output, key), fallback)
-    wm_config_add_output(config, newm_to_string(newm_get(output, "name"), ""), NUMBER("scale", 0.), NUMBER("width", 0.),
-            NUMBER("height", 0.), NUMBER("mHz", 0.), NUMBER("pos_x", WM_CONFIG_POS_MIN - 1.), NUMBER("pos_y", WM_CONFIG_POS_MIN - 1.),
-            NUMBER("transform", 0.), !newm_to_bool(newm_get(output, "enabled"), true));
+const struct newm_value* newm_config_output(const char* connector, const char* description){
+    for(size_t i=newm_length(conf.outputs); i-- > 0;){
+        const struct newm_value* output = newm_at(conf.outputs, i);
+        if(wm_config_names_output(newm_to_string(newm_get(output, "name"), ""), connector, description)) return output;
+    }
+    return NULL;
+}
+
+static void add_output(struct wm_config* config, const struct newm_value* value){
+#define NUMBER(key, fallback) newm_to_number(newm_get(value, key), fallback)
+    struct wm_config_output output = { .scale = NUMBER("scale", 0.), .width = NUMBER("width", 0.), .height = NUMBER("height", 0.), .mHz = NUMBER("mHz", 0.),
+        .pos_x = NUMBER("pos_x", WM_CONFIG_POS_MIN - 1.), .pos_y = NUMBER("pos_y", WM_CONFIG_POS_MIN - 1.), .transform = NUMBER("transform", 0.),
+        .disabled = !newm_to_bool(newm_get(value, "enabled"), true), .adaptive_sync = newm_to_bool(newm_get(value, "adaptive_sync"), false) };
 #undef NUMBER
+    snprintf(output.name, sizeof(output.name), "%s", newm_to_string(newm_get(value, "name"), ""));
+    const char* mode = newm_to_string(newm_get(value, "mode"), NULL);
+    if(mode && !wm_config_parse_mode(mode, &output)) wlr_log(WLR_ERROR, "Config: Expected a mode like 1920x1080@60Hz instead of '%s'", mode);
+    wm_config_add_output(config, &output);
+}
+
+static void set_pointer(struct wm_config_pointer* pointer, const char* key){
+    const struct newm_value* table = newm_get(conf.core, key), *value;
+#define SWITCH(name) pointer->name = (value = newm_get(table, #name)) ? newm_to_bool(value, false) : -1;
+    SWITCH(natural_scroll)
+    SWITCH(tap_to_click)
+    SWITCH(middle_emulation)
+    SWITCH(disable_while_typing)
+#undef SWITCH
+    pointer->accel_speed = newm_to_number(newm_get(table, "accel_speed"), NAN);
+    const char* profile = newm_to_string(newm_get(table, "accel_profile"), NULL);
+    pointer->flat_accel = profile ? !strcmp(profile, "flat") : -1;
+    if(profile && strcmp(profile, "flat") && strcmp(profile, "adaptive")) wlr_log(WLR_ERROR, "Config: Expected 'flat' or 'adaptive' for wm.%s.accel_profile", key);
 }
 
 void newm_config_apply_core(struct wm_config* config, bool debug){
@@ -151,8 +177,11 @@ void newm_config_apply_core(struct wm_config* config, bool debug){
     BOOL(encourage_csd)
     BOOL(tap_to_click)
     BOOL(natural_scroll)
+    BOOL(hide_cursor_while_typing)
     BOOL(debug)
 #undef BOOL
+    set_pointer(&config->mouse, "mouse");
+    set_pointer(&config->touchpad, "touchpad");
     config->debug |= debug;
     config->repeat_rate = max(0., newm_to_number(newm_get(conf.core, "repeat_rate"), config->repeat_rate));
     config->repeat_delay = max(0., newm_to_number(newm_get(conf.core, "repeat_delay"), config->repeat_delay));

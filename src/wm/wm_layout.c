@@ -119,7 +119,7 @@ void wm_layout_destroy(struct wm_layout* layout) {
 }
 
 static void place(struct wm_layout* layout, struct wm_output* output){
-    struct wm_config_output* config = wm_config_find_output(layout->wm_server->wm_config, output->wlr_output->name);
+    struct wm_config_output* config = wm_config_find_output(layout->wm_server->wm_config, output->wlr_output->name, output->description);
     if(!config || (config->pos_x < WM_CONFIG_POS_MIN || config->pos_y < WM_CONFIG_POS_MIN)){
         wlr_log(WLR_INFO, "Layout: Placing automatically");
         wlr_output_layout_add_auto(layout->wlr_output_layout, output->wlr_output);
@@ -129,21 +129,21 @@ static void place(struct wm_layout* layout, struct wm_output* output){
     }
 }
 
-static bool is_disabled(struct wm_layout* layout, const char* name){
-    struct wm_config_output* config = wm_config_find_output(layout->wm_server->wm_config, name);
-    return config && !strcmp(config->name, name) && config->disabled;
+static bool is_disabled(struct wm_layout* layout, const char* name, const char* description){
+    struct wm_config_output* config = wm_config_find_output(layout->wm_server->wm_config, name, description);
+    return config && config->disabled;
 }
 
 /* There has to be something to look at */
-static bool should_disable(struct wm_layout* layout, const char* name){
-    if(!is_disabled(layout, name)) return false;
+static bool should_disable(struct wm_layout* layout, const char* name, const char* description){
+    if(!is_disabled(layout, name, description)) return false;
 
     struct wm_output* it;
     wl_list_for_each(it, &layout->wm_outputs, link){
-        if(!is_disabled(layout, it->wlr_output->name)) return true;
+        if(!is_disabled(layout, it->wlr_output->name, it->description)) return true;
     }
     wl_list_for_each(it, &layout->wm_outputs_paused, link){
-        if(it->paused_name && !is_disabled(layout, it->paused_name)) return true;
+        if(it->paused_name && !is_disabled(layout, it->paused_name, it->description)) return true;
     }
     return false;
 }
@@ -154,7 +154,7 @@ static void update_disabled(struct wm_layout* layout){
     struct wm_output *it, *tmp;
     /* On first, at no time there should be none at all */
     wl_list_for_each_safe(it, tmp, &layout->wm_outputs_disabled, link){
-        if(should_disable(layout, it->wlr_output->name)) continue;
+        if(should_disable(layout, it->wlr_output->name, it->description)) continue;
         it->disabled = false;
         wl_list_remove(&it->link);
         wl_list_insert(&layout->wm_outputs, &it->link);
@@ -162,7 +162,7 @@ static void update_disabled(struct wm_layout* layout){
         place(layout, it);
     }
     wl_list_for_each_safe(it, tmp, &layout->wm_outputs, link){
-        if(!should_disable(layout, it->wlr_output->name)) continue;
+        if(!should_disable(layout, it->wlr_output->name, it->description)) continue;
         it->disabled = true;
         wl_list_remove(&it->link);
         wl_list_insert(&layout->wm_outputs_disabled, &it->link);
@@ -202,7 +202,8 @@ void wm_layout_add_output(struct wm_layout* layout, struct wlr_output* out){
         output->key = -1;
     }
 
-    output->disabled = should_disable(layout, out->name);
+    wm_config_describe_output(output->description, out);
+    output->disabled = should_disable(layout, out->name, output->description);
     if(!wm_output_init(output, layout->wm_server, layout, out)){
         wm_layout_free_output(layout, output);
         return;

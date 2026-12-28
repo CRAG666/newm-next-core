@@ -200,6 +200,15 @@ class NewmTest(Test):
         self.ctl("finish-inhibit-idle")
         self.wait_for(lambda: os.path.exists(path))
 
+    def test_inhibit_idle(self) -> None:
+        self.configure(CONFIG | {"energy": {"idle_times": [.2]}, "log": ["idle"]})
+        self.eval("inhibit_idle", True)
+        self.ctl("update-config")
+        time.sleep(.5)
+        self.assertNotIn(["idle"], self.printed("idle"))
+        self.eval("inhibit_idle", False)
+        self.wait_for(lambda: ["idle"] in self.printed("idle"))
+
     def test_slow_client(self) -> None:
         self.env["WAYLAND_DEBUG"] = "client"
         self.open_window("a", "ff0000")
@@ -259,13 +268,54 @@ class NewmTest(Test):
         self.ctl("close-virtual-output", "virt-1")
         self.wait_for(lambda: [sorted(w["windows"]) for w in self.query("workspaces")] == [[1, 2]])
 
+    def test_output_names(self) -> None:
+        output, = json.loads(self.eval("outputs"))
+        self.assertEqual((output["name"], output["description"]), ("HEADLESS-1", "Unknown Unknown Unknown"))
+
+        def mode_with(*outputs) -> str:
+            self.eval("set", {"outputs": outputs})
+            mode = self.query("outputs")[0]["current_mode"]
+            return f"{mode['width']}x{mode['height']}@{mode['refresh']}"
+
+        named = {"name": output["description"], "mode": "800x600@59.94Hz"}
+        self.assertEqual(mode_with(named), "800x600@59940")
+        self.assertEqual(mode_with({"name": "*", "mode": "640x480@60"}, named), "800x600@59940")
+        self.assertEqual(mode_with(named, {"name": "HEADLESS-1", "mode": "640x480@60"}), "640x480@60000")
+        self.assertEqual(mode_with(named, {"name": "DP-7", "mode": "640x480@60"}), "800x600@59940")
+
+        self.ctl("output", output["description"], "scale", "2")
+        after, = self.query("outputs")
+        self.assertEqual((after["scale"], after["current_mode"]["width"]), (2.0, 800))
+        self.assertEqual(mode_with(named | {"mode": "nonsense"}), "1920x1280@0")
+
+    def test_dock(self) -> None:
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("workspaces")) == 2)
+        docked = {"outputs": [{"name": "HEADLESS-1", "enabled": False}]}
+        self.eval("on", "outputs", "print")
+        for _ in range(3):
+            self.eval("set", docked)
+        self.wait_for(lambda: [o["name"] for o in json.loads(self.eval("outputs"))] == ["virt-1"])
+        time.sleep(.1)
+        self.assertEqual(len(self.printed("on")), 1, "Setting the same again changes nothing")
+        self.ctl("close-virtual-output", "virt-1")
+        self.wait_for(lambda: [o["name"] for o in json.loads(self.eval("outputs"))] == ["HEADLESS-1"])
+
+    def test_fullscreen_event(self) -> None:
+        self.open_two()
+        self.eval("on", "fullscreen", "print")
+        for _ in range(2):
+            self.ctl("toggle_fullscreen")
+            time.sleep(.3)
+        self.wait_for(lambda: self.printed("on") == [[True], [False]])
+
     def eval(self, *words) -> str:
         return self.ctl("-p", "eval", json.dumps(words)).stdout.strip()
 
     def printed(self, name: str) -> list:
         self.log.flush()
         with open(self.log.name) as log:
-            lines = [json.loads(line.removeprefix("PRINT ")) for line in log if line.startswith("PRINT ")]
+            lines = [json.loads(line.removeprefix("PRINT ")) for line in log if line.startswith("PRINT ") and line.endswith("\n")]
         return [line[1:] for line in lines if line[0] == name]
 
     def test_events(self) -> None:

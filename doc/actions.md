@@ -67,6 +67,7 @@ See [scripting](./scripting.md) for what to do with them. All but `exec` are pos
 | `spawn(command)`                         | Run it in a shell, without waiting                                            |
 | `launch_app(command)`                    | The same, closing the launcher                                                |
 | `ensure_locked(anim, dim)`               | Lock the screen, by default with an animation and without dimming             |
+| `inhibit_idle(on)`                       | Neither dim, lock nor suspend, until `inhibit_idle(False)`. Also for `swayidle` and the like |
 | `set(options)`                           | Change options until the configuration is loaded again, e.g. `newm.set { view = { padding = 0 } }` |
 | `arrange(windows)`                       | Move and resize any number of windows at once, see [scripting](./scripting.md#layouts) |
 | `update_config()`                        | Load the configuration again                                                  |
@@ -82,7 +83,7 @@ See [scripting](./scripting.md) for what to do with them. All but `exec` are pos
 | `tiles(workspace)`, `floats(workspace)`, `panels(workspace)` |                                                           |
 | `find_focused_view()`                    |                                                                               |
 | `workspaces()`                           | Each with `id`, `outputs`, `windows`, `active`, `i`, `j`, `size` (the part which is visible), `overview`, `fullscreen` |
-| `outputs()`                              | Each with `name`, `x`, `y`, `width`, `height`, `scale`, `workspace`           |
+| `outputs()`                              | Each with `name`, `description` (see [which output](./config.md#which-output)), `x`, `y`, `width`, `height`, `scale`, `workspace`. None while newm is starting, the event `outputs` follows |
 | `get_active_workspace()`                 | Number of the one with the cursor                                             |
 | `is_locked()`                            |                                                                               |
 

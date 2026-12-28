@@ -436,14 +436,14 @@ static struct newm_down init_layer(struct newm_view* view, const struct newm_wor
     return down;
 }
 
-static struct newm_down init_floating(const struct newm_view* view){
+static struct newm_down init_floating(const struct newm_view* view, const struct newm_workspace* ws){
     struct newm_down down = newm_down_default;
     const int* c = view->up.constraints;
     bool constrained = view->up.n_constraints >= 4;
     double width = view->up.width, height = view->up.height;
     if(view->rules.has_size){
-        width = view->rules.w;
-        height = view->rules.h;
+        width = view->rules.w > 1. ? view->rules.w : rint(view->rules.w * ws->width);
+        height = view->rules.h > 1. ? view->rules.h : rint(view->rules.h * ws->height);
     }else if(conf.view_floating_min_size && constrained && c[0] > 0 && c[2] > 0){
         width = c[0];
         height = c[2];
@@ -493,7 +493,7 @@ static void init(struct newm_view* view){
         view->initial.lock_enabled = view->panel == NEWM_PANEL_LOCK;
     }else if(decide_floating(view)){
         view->initial_kind = NEWM_KIND_FLOATING;
-        view->initial = init_floating(view);
+        view->initial = init_floating(view, ws);
     }else{
         view->initial_kind = NEWM_KIND_TILED;
         view->initial = init_tiled(view, ws);
@@ -1033,6 +1033,8 @@ void newm_view_event(struct newm_view* view, const char* event){
         if(view->up.floating) newm_overlay_enter(layout, newm_overlay_move_floating(layout, view));
     }else if(!strcmp(event, "request_activate")){
         if(view->mapped && view->panel == NEWM_PANEL_NONE && !newm_layout_is_locked(layout)) newm_layout_focus_view(layout, view);
+    }else if(!strcmp(event, "request_attention")){
+        if(!view->up.focused) newm_script_tell_view(view, "window_urgent");
     }else if(!strcmp(event, "request_fullscreen") || !strcmp(event, "request_nofullscreen")){
         bool fullscreen = !strcmp(event, "request_fullscreen");
         if(view->up.focused && conf.view_accept_fullscreen) newm_layout_toggle_fullscreen(layout, fullscreen);

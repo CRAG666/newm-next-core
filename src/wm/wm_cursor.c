@@ -52,6 +52,7 @@ static void handle_motion(struct wl_listener* listener, void* data){
     struct wm_cursor* cursor = wl_container_of(listener, cursor, motion);
     struct wlr_pointer_motion_event* event = data;
     wm_seat_notify_activity(cursor->wm_seat);
+    wm_cursor_set_typing(cursor, false);
 
     clock_t t_msec = clock() * 1000 / CLOCKS_PER_SEC;
     cursor->msec_delta = event->time_msec - t_msec;
@@ -74,6 +75,7 @@ static void handle_motion_absolute(struct wl_listener* listener, void* data){
     struct wm_cursor* cursor = wl_container_of(listener, cursor, motion_absolute);
     struct wlr_pointer_motion_absolute_event* event = data;
     wm_seat_notify_activity(cursor->wm_seat);
+    wm_cursor_set_typing(cursor, false);
 
     double lx, ly;
     wlr_cursor_absolute_to_layout_coords(cursor->wlr_cursor, &event->pointer->base, event->x, event->y, &lx, &ly);
@@ -141,6 +143,7 @@ static void handle_button(struct wl_listener* listener, void* data){
     struct wm_cursor* cursor = wl_container_of(listener, cursor, button);
     struct wlr_pointer_button_event* event = data;
     wm_seat_notify_activity(cursor->wm_seat);
+    wm_cursor_set_typing(cursor, false);
 
     if(wm_callback_button(event)){
         wm_seat_kill_seatop(cursor->wm_seat);
@@ -428,6 +431,16 @@ void wm_cursor_update_constraint(struct wm_cursor* cursor){
     if(constraint != cursor->constraint) set_constraint(cursor, constraint);
 }
 
+static bool is_visible(const struct wm_cursor* cursor){
+    return cursor->cursor_visible && !cursor->typing;
+}
+
+void wm_cursor_set_typing(struct wm_cursor* cursor, bool typing){
+    if(typing == cursor->typing) return;
+    cursor->typing = typing;
+    wm_cursor_set_visible(cursor, cursor->cursor_visible);
+}
+
 void wm_cursor_set_visible(struct wm_cursor* cursor, int visible){
     cursor->cursor_visible = visible;
 
@@ -452,7 +465,7 @@ void wm_cursor_set_image(struct wm_cursor* cursor, const char* image){
     cursor->client_image.surface = NULL;
     cursor->image = image;
 
-    if(!cursor->cursor_visible || !image){
+    if(!is_visible(cursor) || !image){
         wlr_cursor_unset_image(cursor->wlr_cursor);
     }else{
         wlr_cursor_set_xcursor(cursor->wlr_cursor, cursor->wlr_xcursor_manager, image);
@@ -472,7 +485,7 @@ void wm_cursor_set_image_surface(struct wm_cursor* cursor, struct wlr_surface* s
     cursor->client_image.hotspot_x = hotspot_x;
     cursor->client_image.hotspot_y = hotspot_y;
 
-    if(!cursor->cursor_visible){
+    if(!is_visible(cursor)){
         wlr_cursor_unset_image(cursor->wlr_cursor);
     }else{
         wlr_cursor_set_surface(cursor->wlr_cursor, surface, hotspot_x, hotspot_y);

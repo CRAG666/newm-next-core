@@ -2,18 +2,20 @@
 
 #include <stdbool.h>
 #include <wayland-server.h>
+#include <wlr/types/wlr_output.h>
 
 #include "wm/wm_renderer.h"
 
 #define WM_CONFIG_POS_MIN -1000000
 #define WM_CONFIG_STRLEN 100
+#define WM_OUTPUT_STRLEN 256
 
 struct wm_server;
 
 struct wm_config_output {
     struct wl_list link; // wm_config::outputs
 
-    char name[WM_CONFIG_STRLEN];
+    char name[WM_OUTPUT_STRLEN]; // See wm_config_names_output
     double scale;
 
     /* Unit: pixels */
@@ -31,6 +33,19 @@ struct wm_config_output {
 
     /* Turned off, unless there is no other one */
     bool disabled;
+
+    /* If it is able to */
+    bool adaptive_sync;
+};
+
+/* What is not set (NAN, -1) is up to the device */
+struct wm_config_pointer {
+    int flat_accel; // Or adaptive
+    double accel_speed; // -1 .. 1
+    int natural_scroll;
+    int tap_to_click;
+    int middle_emulation;
+    int disable_while_typing;
 };
 
 struct wm_config {
@@ -66,6 +81,9 @@ struct wm_config {
 
     bool tap_to_click;
     bool natural_scroll;
+    struct wm_config_pointer mouse, touchpad; // Prior to the two above
+
+    bool hide_cursor_while_typing;
 
     bool debug;
 };
@@ -75,11 +93,20 @@ void wm_config_reset_default(struct wm_config* config);
 void wm_config_reconfigure(struct wm_config* config, struct wm_server* server);
 void wm_config_set_xcursor_theme(struct wm_config* config, const char* xcursor_theme);
 void wm_config_set_xcursor_size(struct wm_config* config, int xcursor_size);
-void wm_config_add_output(struct wm_config *config, const char *name,
-                          double scale, int width, int height, int mHz,
-                          int pos_x, int pos_y, enum wl_output_transform transform, bool disabled);
-struct wm_config_output *wm_config_find_output(struct wm_config *config,
-                                               const char *name);
+
+/* "<make> <model> <serial>", with "Unknown" for whatever is not known. The same as in sway */
+void wm_config_describe_output(char description[static WM_OUTPUT_STRLEN], const struct wlr_output* output);
+/* The connector, the description, or "*" for all of them */
+bool wm_config_names_output(const char* name, const char* connector, const char* description);
+/* Prior to those added before */
+struct wm_config_output* wm_config_add_output(struct wm_config* config, const struct wm_config_output* output);
+struct wm_config_output* wm_config_find_output(struct wm_config* config, const char* connector, const char* description);
+/* To change just this one until the configuration is reloaded: The one of its connector, possibly a new one */
+struct wm_config_output* wm_config_own_output(struct wm_config* config, const struct wlr_output* output);
+
+/* <width>x<height>[@<rate>[Hz]] */
+bool wm_config_parse_mode(const char* text, struct wm_config_output* output);
+
 void wm_config_destroy(struct wm_config *config);
 
 enum wm_renderer_mode wm_config_get_renderer_mode(struct wm_config* config);

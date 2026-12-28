@@ -109,11 +109,7 @@ static double shared_area(const struct newm_workspace* a, const struct newm_work
 }
 
 static bool prevents_anim(const struct newm_output* output){
-    for(size_t i=0; i<newm_length(conf.outputs); i++){
-        const struct newm_value* output_conf = newm_at(conf.outputs, i);
-        if(!strcmp(newm_to_string(newm_get(output_conf, "name"), ""), output->name)) return !newm_to_bool(newm_get(output_conf, "anim"), true);
-    }
-    return false;
+    return !newm_to_bool(newm_get(newm_config_output(output->name, output->description), "anim"), true);
 }
 
 static void sync_workspaces(struct newm_layout* layout, struct newm_state* state){
@@ -189,35 +185,49 @@ static void setup_workspaces(struct newm_layout* layout){
 }
 
 static void free_outputs(struct newm_layout* layout){
-    for(size_t i=0; i<layout->n_outputs; i++) free(layout->outputs[i].name);
+    for(size_t i=0; i<layout->n_outputs; i++){
+        free(layout->outputs[i].name);
+        free(layout->outputs[i].description);
+    }
     free(layout->outputs);
     layout->outputs = NULL;
     layout->n_outputs = 0;
 }
 
+static bool is_same_output(const struct newm_output* a, const struct newm_output* b){
+    return a->scale == b->scale && a->x == b->x && a->y == b->y && a->width == b->width && a->height == b->height &&
+        !strcmp(a->name, b->name) && !strcmp(a->description, b->description);
+}
+
 void newm_layout_change(struct newm_layout* layout, struct wm_layout* wm_layout){
+    struct newm_layout previous = { .outputs = layout->outputs, .n_outputs = layout->n_outputs };
+    layout->n_outputs = 0;
+    layout->outputs = calloc(wl_list_length(&wm_layout->wm_outputs) + 1, sizeof(struct newm_output));
+    if(!layout->outputs) abort();
+    struct wm_output* output;
+    wl_list_for_each(output, &wm_layout->wm_outputs, link){
+        struct newm_output* o = &layout->outputs[layout->n_outputs++];
+        *o = (struct newm_output){ .name = strdup(output->wlr_output->name), .description = strdup(output->description), .key = output->key, .scale = output->wlr_output->scale, .x = output->layout_x, .y = output->layout_y };
+        wlr_output_effective_resolution(output->wlr_output, &o->width, &o->height);
+    }
+
+    /* Not if it is configured the same way again */
+    bool same = layout->n_outputs == previous.n_outputs;
+    for(size_t i=0; i<layout->n_outputs && same; i++) same = is_same_output(&layout->outputs[i], &previous.outputs[i]);
+    free_outputs(&previous);
+    if(!same) newm_script_tell(layout, "outputs", NULL);
+
     /* Decorations are bound to outputs which are possibly gone */
     struct newm_view* view;
     wl_list_for_each(view, &layout->views, link) newm_view_destroy_decorations(view);
     newm_widgets_destroy(&layout->static_widgets);
     newm_widgets_destroy(&layout->borders);
 
-    free_outputs(layout);
-    layout->outputs = calloc(wl_list_length(&wm_layout->wm_outputs) + 1, sizeof(struct newm_output));
-    if(!layout->outputs) abort();
-    struct wm_output* output;
-    wl_list_for_each(output, &wm_layout->wm_outputs, link){
-        struct newm_output* o = &layout->outputs[layout->n_outputs++];
-        *o = (struct newm_output){ .name = strdup(output->wlr_output->name), .key = output->key, .scale = output->wlr_output->scale, .x = output->layout_x, .y = output->layout_y };
-        wlr_output_effective_resolution(output->wlr_output, &o->width, &o->height);
-    }
-
     /* Everything stays where it is until there is one again */
     if(layout->n_outputs) setup_workspaces(layout);
     if(layout->ready) newm_widgets_setup(layout);
     wl_list_for_each(view, &layout->views, link) if(view->mapped) newm_view_validate_decorations(view, -1);
     newm_layout_damage(layout);
-    newm_script_tell(layout, "outputs", NULL);
 }
 
 /*
@@ -502,6 +512,10 @@ void newm_layout_update(struct newm_layout* layout){
     bool locked = newm_layout_is_locked(layout);
     if(locked != layout->was_locked) newm_script_tell(layout, locked ? "lock" : "unlock", NULL);
     layout->was_locked = locked;
+    const struct newm_ws_state* active = newm_state_workspace(layout->state, newm_layout_active_workspace(layout)->handle);
+    bool fullscreen = active && active->fullscreen;
+    if(fullscreen != layout->was_fullscreen) newm_script_tell(layout, "fullscreen", newm_bool(fullscreen));
+    layout->was_fullscreen = fullscreen;
 
     struct newm_view* view, *tmp;
     wl_list_for_each_safe(view, tmp, &layout->views, link) newm_view_update(view);
@@ -515,7 +529,7 @@ void newm_layout_update(struct newm_layout* layout){
  * Lock, fullscreen, and other changes of the state
  */
 static void call_idle_callback(const char* event){
-    newm_script_tell(newm, "idle", event);
+    newm_script_tell(newm, "idle", newm_string(event));
     if(!conf.idle_callback) return;
     struct newm_value* argument = newm_string(event);
     newm_unref(newm_call(conf.idle_callback, 1, &argument));
@@ -736,6 +750,13 @@ static void schedule_idle(struct newm_layout* layout){
 void newm_layout_restart_idle(struct newm_layout* layout){
     layout->last_activity = newm_now();
     schedule_idle(layout);
+}
+
+void newm_layout_inhibit_idle(struct newm_layout* layout, bool inhibit){
+    if(inhibit == layout->idle_inhibited) return;
+    layout->idle_inhibited = inhibit;
+    wm_inhibit_idle(inhibit);
+    newm_layout_restart_idle(layout);
 }
 
 void newm_layout_activity(struct newm_layout* layout){
@@ -1153,8 +1174,7 @@ bool newm_layout_command(struct newm_layout* layout, const char* command, const 
     }else if(!strcmp(command, "debug")){
         *message = debug_string(layout);
     }else if(!strcmp(command, "inhibit-idle") || !strcmp(command, "finish-inhibit-idle")){
-        layout->idle_inhibited = !strcmp(command, "inhibit-idle");
-        newm_layout_restart_idle(layout);
+        newm_layout_inhibit_idle(layout, !strcmp(command, "inhibit-idle"));
     }else if(!strcmp(command, "launcher")){
         if(!has_argument) return fail(message, "Expected a command");
         newm_layout_launch(layout, argument);

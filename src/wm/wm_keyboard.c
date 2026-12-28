@@ -12,6 +12,7 @@
 #include "wm/wm_seat.h"
 #include "wm/wm_server.h"
 #include "wm/wm_config.h"
+#include "wm/wm_cursor.h"
 #include "wm/wm_protocols.h"
 #include "wm/wm.h"
 
@@ -118,6 +119,10 @@ static void handle_key(struct wl_listener* listener, void* data){
     }else if(was_captured){
         return;
     }
+    if(pressed && keyboard->wm_seat->wm_server->wm_config->hide_cursor_while_typing && keysyms_len && !(keysyms[0] >= XKB_KEY_Shift_L && keysyms[0] <= XKB_KEY_Hyper_R)){
+        wm_cursor_set_typing(keyboard->wm_seat->wm_cursor, true);
+    }
+
     /* Clients have seen this key being pressed, so they need the release no matter what */
 
     wm_seat_dispatch_key(keyboard->wm_seat, keyboard->wlr_keyboard, event);

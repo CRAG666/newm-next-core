@@ -286,6 +286,15 @@ void wm_output_override_name(const char* name){
     wm_output_overridden_name = name;
 }
 
+struct wlr_output_mode* wm_output_find_mode(struct wlr_output* output, const struct wm_config_output* config){
+    struct wlr_output_mode *mode, *best = NULL;
+    wl_list_for_each(mode, &output->modes, link){
+        if(mode->width != config->width || mode->height != config->height) continue;
+        if(!best || (config->mHz ? abs(mode->refresh - config->mHz) < abs(best->refresh - config->mHz) : mode->refresh > best->refresh)) best = mode;
+    }
+    return best;
+}
+
 static double configure(struct wm_output* output){
     if(output->disabled){
         struct wlr_output_state off;
@@ -299,7 +308,7 @@ static double configure(struct wm_output* output){
         return 1.;
     }
 
-    struct wm_config_output* config = wm_config_find_output(output->wm_layout->wm_server->wm_config, output->wlr_output->name);
+    struct wm_config_output* config = wm_config_find_output(output->wm_layout->wm_server->wm_config, output->wlr_output->name, output->description);
     double dpi = 0.;
 
     struct wlr_output_state state;
@@ -307,33 +316,8 @@ static double configure(struct wm_output* output){
 
     /* Set mode */
     if (!wl_list_empty(&output->wlr_output->modes)) {
-        struct wlr_output_mode *pref =
-            wlr_output_preferred_mode(output->wlr_output);
-        struct wlr_output_mode *best = NULL;
-
-        struct wlr_output_mode *mode;
-        wl_list_for_each(mode, &output->wlr_output->modes, link) {
-            wlr_log(WLR_INFO, "Output: Output supports %dx%d(%d) %s",
-                    mode->width, mode->height, mode->refresh,
-                    mode->preferred ? "(Preferred)" : "");
-
-            if (config) {
-                // Sway logic
-                if (mode->width == config->width &&
-                    mode->height == config->height) {
-                    if (mode->refresh == config->mHz) {
-                        best = mode;
-                        break;
-                    }
-                    if (best == NULL || mode->refresh > best->refresh) {
-                        best = mode;
-                    }
-                }
-            }
-        }
-
-        if (!best)
-            best = pref;
+        struct wlr_output_mode* best = config ? wm_output_find_mode(output->wlr_output, config) : NULL;
+        if(!best) best = wlr_output_preferred_mode(output->wlr_output);
 
         dpi = output->wlr_output->phys_width > 0 ? (double)best->width * 25.4 / output->wlr_output->phys_width : 0;
         wlr_log(WLR_INFO, "Output: Setting mode: %dx%d(%d)", best->width, best->height, best->refresh);
@@ -375,6 +359,12 @@ static double configure(struct wm_output* output){
     wlr_log(WLR_INFO, "Output: Setting scale to %f", scale);
     wlr_output_state_set_scale(&state, scale);
 
+    if(output->wlr_output->adaptive_sync_supported){
+        wlr_output_state_set_adaptive_sync_enabled(&state, config && config->adaptive_sync);
+        /* Not with every mode */
+        if(!wlr_output_test_state(output->wlr_output, &state)) wlr_output_state_set_adaptive_sync_enabled(&state, false);
+    }
+
     if (!wlr_output_commit_state(output->wlr_output, &state)) {
         wlr_log(WLR_INFO, "Output: Could not commit");
     }
@@ -389,7 +379,7 @@ bool wm_output_init(struct wm_output *output, struct wm_server *server,
         wlr_output_set_name(out, wm_output_overridden_name);
         wm_output_overridden_name = NULL;
     }
-    wlr_log(WLR_INFO, "New output: %s: %s (%s) - use name: '%s' to configure", out->make, out->model, out->description, out->name);
+    wlr_log(WLR_INFO, "New output: Use name '%s' or '%s' to configure", output->description, out->name);
     output->wm_server = server;
     output->wm_layout = layout;
     output->wlr_output = out;

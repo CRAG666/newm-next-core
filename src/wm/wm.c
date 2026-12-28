@@ -12,6 +12,7 @@
 #include <wlr/xwayland.h>
 
 #include "wm/wm_cursor.h"
+#include "wm/wm_idle_inhibit.h"
 #include "wm/wm_ipc.h"
 #include "wm/wm_layout.h"
 #include "wm/wm_seat.h"
@@ -129,6 +130,11 @@ bool wm_is_session_locked() {
 
 bool wm_has_lock_client() {
     return wm.server && wm.server->wm_session_lock->lock;
+}
+
+void wm_inhibit_idle(bool inhibit) {
+    if (wm.server)
+        wm_idle_inhibit_set(wm.server->wm_idle_inhibit, inhibit);
 }
 
 void wm_open_virtual_output(const char* name){
@@ -367,6 +373,11 @@ void wm_callback_ready() {
 void wm_callback_session_lock(bool locked) {
     if (wm.callback_session_lock)
         (*wm.callback_session_lock)(locked);
+}
+
+void wm_callback_lid(bool closed) {
+    if (wm.callback_lid)
+        (*wm.callback_lid)(closed);
 }
 
 bool wm_callback_command(size_t argc, const char** argv, char** message) {

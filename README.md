@@ -48,7 +48,7 @@ It prints text on a terminal and JSON otherwise. The protocol of the socket is d
 
 - [Configuration](./doc/config.md), [actions](./doc/actions.md) and [scripting](./doc/scripting.md)
 - [Blocks](./doc/blocks.md), [look and feel](./doc/look_and_feel.md), [tips and tricks](./doc/tips_and_tricks.md)
-- [Desktop shell](./shell/README.md), or [components of your own](./doc/components.md): lock screen, launcher, bar, Quickshell
+- [Components of your own](./doc/components.md): lock screen, launcher, bar, Quickshell
 - [Agents](./doc/agents.md): let Claude Code and others see and use the desktop, or your scripts
 - [Environment variables for Wayland](./doc/env_wayland.md), [systemd](./doc/systemd.md)
 

@@ -5,6 +5,8 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_damage_ring.h>
 
+#include "wm/wm_config.h"
+
 struct wm_layout;
 struct wm_renderer_buffers;
 
@@ -23,6 +25,7 @@ struct wm_output {
     int layout_height;
     float layout_scale;
 
+    char description[WM_OUTPUT_STRLEN]; // See wm_config_describe_output
     char* paused_name; // See wm_layout::wm_outputs_paused
     bool disabled; // See wm_layout::wm_outputs_disabled
 
@@ -57,10 +60,13 @@ void wm_output_destroy(struct wm_output* output);
 
 void wm_output_reconfigure(struct wm_output* output);
 
-/* Turn the panel off or on, the output stays part of the layout */
+/* Rates are displayed rounded, and nobody knows them by heart: The closest, or the highest one if there is none given */
+struct wlr_output_mode* wm_output_find_mode(struct wlr_output* output, const struct wm_config_output* config);
+
 /* What would be displayed now, as large as the output */
 bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer);
 
+/* Turn the panel off or on, the output stays part of the layout */
 void wm_output_set_power(struct wm_output* output, bool on);
 
 /* Add damage and schedule a frame - region is in (transformed) output coordinates */

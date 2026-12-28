@@ -173,6 +173,7 @@ extern struct newm_config conf;
 /* Takes over the reference to source, possibly NULL for nothing but defaults */
 void newm_config_apply(struct newm_value* source);
 struct newm_value* newm_config_lookup(const char* path);
+const struct newm_value* newm_config_output(const char* connector, const char* description); // Possibly NULL
 char* newm_config_describe(void);
 
 struct newm_color { float r, g, b, a; };

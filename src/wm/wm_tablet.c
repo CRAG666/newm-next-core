@@ -121,6 +121,7 @@ static struct wlr_surface* surface_at_cursor(struct wm_tablet_manager* manager, 
 }
 
 static void move(struct wm_tablet_manager* manager, struct wm_tablet_tool* tool, double x, double y, double dx, double dy, uint32_t time_msec){
+    wm_cursor_set_typing(manager->wm_seat->wm_cursor, false);
     struct wlr_cursor* cursor = manager->wm_seat->wm_cursor->wlr_cursor;
     enum wlr_tablet_tool_type type = tool->tool_v2->wlr_tool->type;
     if(type == WLR_TABLET_TOOL_TYPE_MOUSE || type == WLR_TABLET_TOOL_TYPE_LENS){

@@ -21,7 +21,9 @@ If that fails the one before stays, and the error is shown. Options can be chang
 | Configuration key                    | Default value | Description                                                                                             |
 | ------------------------------------ | ------------- | --------------------------------------------------------------------------------------------------------|
 | `outputs`                            |               | List of dictionaries: Output configuration (see next lines)                                             |
-| `output.name`                        | `""`          | String: Name of output to attach config to actual output                                                |
+| `output.name`                        | `""`          | String: Which one, see [Which output](#which-output)                                                    |
+| `output.enabled`                     | `True`        | Bool: Turned off with `False`, unless there is no other one                                             |
+| `output.mode`                        |               | String: e.g. `"2560x1440@165Hz"`, the closest rate there is. Instead of the next three                  |
 | `output.scale`                       | `1.0`         | Number: HiDPI scale of output                                                                           |
 | `output.width`                       | `0`           | Integer: Output width (or zero to use preferred)                                                        |
 | `output.height`                      | `0`           | Integer: Output height (or zero to use preferred)                                                       |
@@ -30,6 +32,7 @@ If that fails the one before stays, and the error is shown. Options can be chang
 | `output.pos_y`                       | `None`        | Integer: Output position y in layout (or None to be placed automatically)                               |
 | `output.anim`                        | `True`        | Bool: Enable or disable most animations on this output (useful for virtual outputs)                     |
 | `output.transform`                   | `0`           | Integer: Rotation of the screen (see Config: Transform below this section)                              |
+| `output.adaptive_sync`               | `False`       | Bool: Variable refresh rate (FreeSync, G-Sync), if the output is able to                                |
 | `output.background.path`             |               | String: Optionally specify wallpaper for this output (overrides `background.path`)                      |
 | `output.background.anim`             | `True`        | Bool: Optionally disable movements of the background (overrides `output.anim` and `background.anim`)    |
 | `wm`                               |               | Dictionary: see possible keys below                   |
@@ -43,13 +46,51 @@ If that fails the one before stays, and the error is shown. Options can be chang
 | `wm.xcursor_theme`                 |               | String: `XCursor` theme (if not set, read from; if set, exported to `XCURSOR_THEME`)                    |
 | `wm.xcursor_size`                  | `24`          | Integer: `XCursor` size (if not set, read from; if set, exported to `XCURSOR_SIZE`)                     |
 | `wm.tap_to_click`                  | `True`        | Boolean: On touchpads use tap for click enter                                                           |
-| `wm.natural_scroll`                | `True`        | Boolean: On touchpads use natural scrolling enter                                                       |
+| `wm.natural_scroll`                  | `True`        | Boolean: On touchpads and mice use natural scrolling                                                    |
+| `wm.touchpad`                        |               | Dictionary: Settings just for touchpads, see [Mouse and touchpad](#mouse-and-touchpad)                  |
+| `wm.mouse`                           |               | Dictionary: The same for everything else moving the pointer                                             |
+| `wm.hide_cursor_while_typing`        | `False`       | Boolean: Hide the cursor when a key is pressed until it is moved                                        |
 | `wm.focus_follows_mouse`           | `True`        | Boolean: `Focus` window upon mouse enter                                                                |
 | `wm.constrain_popups_to_toplevel` | `False`       | Boolean: Try to keep popups contrained within their window                                              |
 | `wm.encourage_csd`                 | `True`        | Boolean: Encourage clients to show client-side-decorations (see `wlr_server_decoration_manager`)        |
 | `wm.debug`                         | `False`       | Boolean: Loglevel debug plus output debug information to stdout on every F1 press                       |
 | `wm.texture_shaders`               | `basic`       | String: Shaders to use for texture rendering (see `src/wm/shaders/texture`)                             |
 | `wm.renderer_mode`                 | `newm`        | String: Renderer mode, `newm` (the one of newm, needed for blur), `wlr` (the one of wlroots) |
+
+### Which output
+
+`name` is one of
+
+- the connector, `"eDP-1"`,
+- manufacturer, model and serial number, `"Shenzhen KTC Technology Group H32S17 0x00000001"`: the same monitor wherever it is plugged in. These are the names of sway, `Unknown` stands for what is missing,
+- `"*"`, all of them.
+
+The last one of the list which matches counts. `newmctl eval 'newm.outputs()'` (in Lua) or `newmctl outputs` tells the names.
+
+```lua
+outputs = {
+    { name = "*", scale = 1 },
+    { name = "eDP-1", pos_x = 0, pos_y = 0 },
+    { name = "Shenzhen KTC Technology Group H32S17 0x00000001", mode = "2560x1440@165Hz", pos_x = 1920, pos_y = 0, adaptive_sync = true },
+}
+```
+
+```python
+outputs = [
+    {'name': "Shenzhen KTC Technology Group H32S17 0x00000001", 'mode': "2560x1440@165Hz", 'adaptive_sync': True},
+]
+```
+
+### Mouse and touchpad
+
+`wm.mouse` and `wm.touchpad` may have `accel_profile` (`"flat"` or `"adaptive"`), `accel_speed` (from `-1` to `1`), `natural_scroll`, `tap_to_click`, `middle_emulation` (both buttons are the middle one) and `disable_while_typing`. What is missing is up to the device, or `wm.natural_scroll` and `wm.tap_to_click`.
+
+```lua
+wm = {
+    mouse = { accel_profile = "flat", accel_speed = 0 },
+    touchpad = { accel_profile = "flat", accel_speed = 0.5, natural_scroll = false },
+}
+```
 
 ### Config: Transform
 
@@ -159,7 +200,7 @@ The following rules can be used in `view.rules`:
 - `opacity` (e.g. `lambda view: {'opacity': 0.8 }`): Set transparency of view.
 - `blur` (e.g. `lambda view: { 'blur': { 'radius': 5, 'passes': 2 }}`): Apply background Kawase blur with radius and passes.
 - `shadow` (e.g. `lambda view: { 'shadow': False }`): No shadow for this window.
-- `float`, `float_size` (oprional) and `float_pos` (optional), e.g. `lambda view: { 'float': True, 'float_size': (300, 300), 'float_pos': (0.5, 0.5)}`: Always open certain views floating, possibly supplying size and position.
+- `float`, `float_size` (oprional) and `float_pos` (optional), e.g. `lambda view: { 'float': True, 'float_size': (300, 300), 'float_pos': (0.5, 0.5)}`: Always open certain views floating, possibly supplying size and position. The size is in pixels, or up to `1` a part of the output: `(0.6, 0.6)`.
 
 Gesture bindings can be configured, where the first entry in the tuple describes a modifier (e.g. "L", the gesture will only be detected if Logo is held down meanwhile). The examples below are exhaustive for 1-5 finger gestures which can be used:
 
@@ -228,7 +269,7 @@ Panels mean UI elements, or clients with some special behaviour:
 These are in general separate apps and can be developed independently of newm; they are started (and restarted, if necessary) by newm and talk to it using a local socket or D-Bus. For the bars, there is a newm-included simple implementation
 which can be configured using `panels.top_bar.native` (`panels.bottom_bar.native`). It is, however, not nearly as powerful, as e.g. `waybar`.
 
-By default `newm-panel` is used for the first two, which runs in a terminal. The [desktop shell](../shell/README.md) replaces all of them.
+By default `newm-panel` is used for the first two, which runs in a terminal. newm-next-shell replaces all of them.
 
 | Configuration key                       | Default value                            | Description                                                                                     |
 | --------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------- |

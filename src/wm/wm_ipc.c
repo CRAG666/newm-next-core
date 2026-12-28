@@ -491,35 +491,6 @@ static bool parse_switch(const char* string, bool current, bool* on){
     return true;
 }
 
-static bool parse_mode(const char* string, struct wm_config_output* config){
-    int width, height, end = 0;
-    if(sscanf(string, "%dx%d%n", &width, &height, &end) != 2 || width <= 0 || height <= 0) return false;
-
-    double refresh = 0.;
-    if(string[end] == '@'){
-        char* suffix;
-        refresh = strtod(string + end + 1, &suffix);
-        if(suffix == string + end + 1 || !(refresh > 0. && refresh < 10000.) || (*suffix && strcasecmp(suffix, "Hz"))) return false;
-    }else if(string[end]) return false;
-
-    config->width = width;
-    config->height = height;
-    config->mHz = round(refresh * 1000.);
-    return true;
-}
-
-/* Rates are displayed rounded, and nobody knows them by heart: Use the closest, or the highest one if there is none given */
-static bool select_mode(struct wlr_output* output, struct wm_config_output* config){
-    if(wl_list_empty(&output->modes)) return true;
-    struct wlr_output_mode *mode, *best = NULL;
-    wl_list_for_each(mode, &output->modes, link){
-        if(mode->width != config->width || mode->height != config->height) continue;
-        if(!best || (config->mHz ? abs(mode->refresh - config->mHz) < abs(best->refresh - config->mHz) : mode->refresh > best->refresh)) best = mode;
-    }
-    if(best) config->mHz = best->refresh;
-    return best;
-}
-
 static bool set_adaptive_sync(struct wlr_output* output, bool on){
     struct wlr_output_state state;
     wlr_output_state_init(&state);
@@ -554,8 +525,10 @@ static bool parse_output_request(struct wlr_output* output, struct output_reques
             request->adaptive_sync = on;
             i++;
         }else if(!strcmp(setting, "mode") || !strcmp(setting, "resolution")){
-            if(!parse_mode(value, &request->config)) return fail(message, "mode: Expected <width>x<height>[@<rate>]");
-            if(!select_mode(output, &request->config)) return fail(message, "%s does not support %s", output->name, value);
+            if(!wm_config_parse_mode(value, &request->config)) return fail(message, "mode: Expected <width>x<height>[@<rate>]");
+            struct wlr_output_mode* mode = wm_output_find_mode(output, &request->config);
+            if(!mode && !wl_list_empty(&output->modes)) return fail(message, "%s does not support %s", output->name, value);
+            if(mode) request->config.mHz = mode->refresh;
             request->reconfigure = true;
             i++;
         }else if(!strcmp(setting, "scale")){
@@ -582,8 +555,8 @@ static bool parse_output_request(struct wlr_output* output, struct output_reques
 
 static struct wm_output* find_output(struct wm_layout* layout, const char* name){
     struct wm_output* output;
-    wl_list_for_each(output, &layout->wm_outputs, link) if(!strcmp(output->wlr_output->name, name)) return output;
-    wl_list_for_each(output, &layout->wm_outputs_disabled, link) if(!strcmp(output->wlr_output->name, name)) return output;
+    wl_list_for_each(output, &layout->wm_outputs, link) if(strcmp(name, "*") && wm_config_names_output(name, output->wlr_output->name, output->description)) return output;
+    wl_list_for_each(output, &layout->wm_outputs_disabled, link) if(strcmp(name, "*") && wm_config_names_output(name, output->wlr_output->name, output->description)) return output;
     return NULL;
 }
 
@@ -596,34 +569,30 @@ static bool command_output(struct wm_server* server, size_t argc, const char** a
     struct wlr_output* wlr_output = output->wlr_output;
 
     struct output_request request = { .power = -1, .adaptive_sync = -1 };
-    struct wm_config_output* config = wm_config_find_output(server->wm_config, wlr_output->name);
+    struct wm_config_output* config = wm_config_find_output(server->wm_config, wlr_output->name, output->description);
     if(config){
         request.config = *config;
     }else{
         struct wlr_box box;
         wlr_output_layout_get_box(server->wm_layout->wlr_output_layout, wlr_output, &box);
         request.config = (struct wm_config_output){ .scale = wlr_output->scale, .width = wlr_output->width, .height = wlr_output->height,
-            .mHz = wlr_output->refresh, .pos_x = box.x, .pos_y = box.y, .transform = wlr_output->transform };
+            .mHz = wlr_output->refresh, .pos_x = box.x, .pos_y = box.y, .transform = wlr_output->transform,
+            .adaptive_sync = wlr_output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED };
     }
     if(!parse_output_request(wlr_output, &request, argc - 1, argv + 1, message)) return false;
 
     if(request.reconfigure){
-        if(!config){
-            wm_config_add_output(server->wm_config, wlr_output->name, 0., 0, 0, 0, 0, 0, WL_OUTPUT_TRANSFORM_NORMAL, false);
-            config = wm_config_find_output(server->wm_config, wlr_output->name);
-        }
-        config->scale = request.config.scale;
-        config->width = request.config.width;
-        config->height = request.config.height;
-        config->mHz = request.config.mHz;
-        config->pos_x = request.config.pos_x;
-        config->pos_y = request.config.pos_y;
-        config->transform = request.config.transform;
-        config->disabled = request.config.disabled;
+        config = wm_config_own_output(server->wm_config, wlr_output);
+        memcpy(request.config.name, config->name, sizeof(config->name));
+        request.config.link = config->link;
+        *config = request.config;
         wm_layout_reconfigure(server->wm_layout);
         if(config->disabled && !output->disabled) return fail(message, "%s is the only output left, it stays on", wlr_output->name);
     }
-    if(request.adaptive_sync >= 0 && !set_adaptive_sync(wlr_output, request.adaptive_sync)) return fail(message, "Could not change adaptive sync of %s", wlr_output->name);
+    if(request.adaptive_sync >= 0){
+        if(!set_adaptive_sync(wlr_output, request.adaptive_sync)) return fail(message, "Could not change adaptive sync of %s", wlr_output->name);
+        if(config) wm_config_own_output(server->wm_config, wlr_output)->adaptive_sync = request.adaptive_sync;
+    }
     if(request.power >= 0){
         if(output->disabled) return fail(message, "%s is disabled", wlr_output->name);
         wm_output_set_power(output, request.power);

@@ -120,6 +120,7 @@ static struct newm_value* outputs(struct newm_layout* layout, const struct argum
         const struct newm_workspace* ws = newm_layout_workspace_at(layout, output->x, output->y);
         struct newm_value* table = newm_table();
         newm_table_set(table, "name", newm_string(output->name));
+        newm_table_set(table, "description", newm_string(output->description));
         newm_table_set(table, "x", newm_number(output->x));
         newm_table_set(table, "y", newm_number(output->y));
         newm_table_set(table, "width", newm_number(output->width));
@@ -150,11 +151,11 @@ static struct newm_value* function(const struct arguments* args, size_t index){
 }
 
 static struct newm_value* on(struct newm_layout* layout, const struct arguments* args){
-    static const char* const events[] = { "window_open", "window_close", "window_focus", "window_title", "outputs", "lock", "unlock", "idle" };
+    static const char* const events[] = { "window_open", "window_close", "window_focus", "window_title", "window_urgent", "fullscreen", "outputs", "lid", "lock", "unlock", "idle" };
     const char* name = string(args, 0);
     size_t i = 0, n = sizeof(events) / sizeof(events[0]);
     while(name && i < n && strcmp(events[i], name)) i++;
-    if(!name || i == n) return fail(args, "Expected window_open, window_close, window_focus, window_title, outputs, lock, unlock or idle");
+    if(!name || i == n) return fail(args, "Expected window_open, window_close, window_focus, window_title, window_urgent, fullscreen, outputs, lid, lock, unlock or idle");
     if(!function(args, 1)) return fail(args, "Expected a function");
     return newm_script_on(layout, name, function(args, 1));
 }
@@ -184,6 +185,11 @@ static struct newm_value* exec(struct newm_layout* layout, const struct argument
 static struct newm_value* set(struct newm_layout* layout, const struct arguments* args){
     if(!args->n || newm_type(args->at[0]) != NEWM_TABLE) return fail(args, "Expected options by name");
     newm_layout_set_options(layout, args->at[0]);
+    return NULL;
+}
+
+static struct newm_value* inhibit_idle(struct newm_layout* layout, const struct arguments* args){
+    newm_layout_inhibit_idle(layout, boolean(args, 0, true));
     return NULL;
 }
 
@@ -696,6 +702,7 @@ static const struct {
     { "get_active_workspace", get_active_workspace },
     { "go_to_next_block", go_to_next_block },
     { "group_focused_view", group_focused_view },
+    { "inhibit_idle", inhibit_idle },
     { "is_locked", is_locked },
     { "launch_app", launch_app },
     { "merge_focused_block", merge_focused_block },
@@ -744,7 +751,7 @@ struct newm_value* newm_action(const char* name, size_t argc, struct newm_value*
     struct arguments args = { argc, argv, error };
     size_t action = find_action(name);
     if(action == N_ACTIONS) return fail(&args, "Unknown action");
-    bool while_loading = actions[action].run == on || actions[action].run == after || actions[action].run == every || actions[action].run == cancel;
+    bool while_loading = actions[action].run == on || actions[action].run == after || actions[action].run == every || actions[action].run == cancel || actions[action].run == outputs;
     if(!newm || !(newm->ready || while_loading)) return fail(&args, "Only possible while newm is running, e.g. in a key binding or on_startup");
     return actions[action].run(newm, &args);
 }

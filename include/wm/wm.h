@@ -38,6 +38,8 @@ struct wm {
     /* A client has locked or unlocked the session (ext-session-lock), or it is gone without unlocking. Until then there is no input but keys and modifiers */
     void (*callback_session_lock)(bool locked);
 
+    void (*callback_lid)(bool closed);
+
     /* Once the server is ready, and we can create new threads */
     void (*callback_ready)(void);
 
@@ -67,6 +69,7 @@ void wm_update_cursor(int cursor_visible, int pos_x, int pos_y);
 
 void wm_set_locked(double locked);
 bool wm_is_session_locked();
+void wm_inhibit_idle(bool inhibit); // Besides what clients want
 bool wm_has_lock_client(); // False if it is gone without unlocking
 
 void wm_open_virtual_output(const char* name);
@@ -108,5 +111,6 @@ void wm_callback_update_view(struct wm_view* view);
 void wm_callback_update();
 void wm_callback_ready();
 void wm_callback_session_lock(bool locked);
+void wm_callback_lid(bool closed);
 bool wm_callback_command(size_t argc, const char** argv, char** message);
 char* wm_callback_query(const char* name);

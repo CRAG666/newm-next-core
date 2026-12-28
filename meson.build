@@ -198,7 +198,6 @@ newm_dep = declare_dependency(
 
 install_data('resources/wallpaper.jpg', install_dir: get_option('datadir') / 'newm')
 install_data('resources/newm-portals.conf', install_dir: get_option('datadir') / 'xdg-desktop-portal')
-install_subdir('shell', install_dir: get_option('datadir') / 'newm', exclude_files: 'README.md')
 install_subdir('include/newm', install_dir: get_option('includedir'))
 
 import('pkgconfig').generate(

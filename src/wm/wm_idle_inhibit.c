@@ -11,6 +11,10 @@
 #include "wm/wm_util.h"
 #include "wm/wm_idle_inhibit.h"
 
+static void update(struct wm_idle_inhibit* inhibit){
+    wlr_idle_notifier_v1_set_inhibited(inhibit->wm_server->wlr_idle_notifier, inhibit->by_frontend || inhibit->n_inhibitors > 0);
+}
+
 static void handle_destroy(struct wl_listener* listener, void* data){
     wlr_log(WLR_DEBUG, "Inhibit: Destroying idle inhibitor");
     struct wm_idle_inhibitor* inhibitor = wl_container_of(listener, inhibitor, destroy);
@@ -32,7 +36,7 @@ void wm_idle_inhibitor_init(struct wm_idle_inhibitor* inhibitor, struct wm_idle_
     }
 
     parent->n_inhibitors++;
-    wlr_idle_notifier_v1_set_inhibited(parent->wm_server->wlr_idle_notifier, true);
+    update(parent);
 }
 
 void wm_idle_inhibitor_destroy(struct wm_idle_inhibitor* inhibitor){
@@ -48,7 +52,7 @@ void wm_idle_inhibitor_destroy(struct wm_idle_inhibitor* inhibitor){
     }
 
     inhibitor->parent->n_inhibitors--;
-    wlr_idle_notifier_v1_set_inhibited(inhibitor->parent->wm_server->wlr_idle_notifier, inhibitor->parent->n_inhibitors > 0);
+    update(inhibitor->parent);
 }
 
 static void handle_new_idle_inhibitor(struct wl_listener* listener, void* data){
@@ -66,6 +70,11 @@ void wm_idle_inhibit_init(struct wm_idle_inhibit* inhibit, struct wm_server* ser
 
     inhibit->new_idle_inhibitor.notify = handle_new_idle_inhibitor;
     wl_signal_add(&inhibit->wlr_idle_inhibit_manager->events.new_inhibitor, &inhibit->new_idle_inhibitor);
+}
+
+void wm_idle_inhibit_set(struct wm_idle_inhibit* inhibit, bool by_frontend){
+    inhibit->by_frontend = by_frontend;
+    update(inhibit);
 }
 
 void wm_idle_inhibit_destroy(struct wm_idle_inhibit* inhibit){

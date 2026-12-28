@@ -53,6 +53,7 @@ struct wm_cursor {
 
     /* Set by the frontend - final say about whether a cursor is displayed */
     int cursor_visible;
+    bool typing; // Hidden until the pointer moves
 
     /* Displayed unless client_image is set, NULL to hide the cursor */
     const char* image;
@@ -69,6 +70,7 @@ void wm_cursor_ensure_loaded_for_scale(struct wm_cursor* cursor, double scale);
 
 void wm_cursor_set_visible(struct wm_cursor* cursor, int visible);
 /* image has to be a constant, or NULL to hide the cursor */
+void wm_cursor_set_typing(struct wm_cursor* cursor, bool typing);
 void wm_cursor_set_image(struct wm_cursor* cursor, const char* image);
 void wm_cursor_set_image_surface(struct wm_cursor* cursor, struct wlr_surface* surface, int32_t hotspot_x, int32_t hotspot_y);
 void wm_cursor_set_position(struct wm_cursor* cursor, int pos_x, int pos_y);

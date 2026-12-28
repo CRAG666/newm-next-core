@@ -14,7 +14,8 @@ Usage: ./install.sh [install|update|uninstall] [options]
 
   --terminal NAME        ${TERMINALS[*]}, or any command supporting -e
   --keyboard LAYOUT      qwerty (default), azerty, or an xkb layout like de or us:intl
-  --shell | --no-shell   with or without the desktop shell (bar, launcher, notifications, lock screen)
+  --shell | --no-shell   with or without newm-next-shell (bar, launcher, notifications, lock screen), which has to be next to
+                         newm-next-core or in \$NEWM_SHELL
   --config keep|new      what to do with an existing configuration (new: a backup is made)
   --skip-packages        do not install system packages
   --no-session           do not add newm to the login screen
@@ -114,8 +115,9 @@ choose() {
         if [ "$KEYBOARD" = other ]; then ask_text KEYBOARD "Layout, optionally with a variant (e.g. de, us:intl):"; fi
     fi
     if [ -z "$SHELL_UI" ]; then
-        SHELL_UI=yes
-        if [ -z "$YES" ]; then ask SHELL_UI "Install the desktop shell?" yes "yes|bar, launcher, notifications, quick settings, lock screen" \
+        SHELL_UI=no
+        if [ -f "$SHELL_SRC/shell.qml" ]; then SHELL_UI=yes; fi
+        if [ -z "$YES" ] && [ "$SHELL_UI" = yes ]; then ask SHELL_UI "Install the desktop shell?" yes "yes|bar, launcher, notifications, quick settings, lock screen" \
             "no|only what comes with newm: simple bars, launcher and lock screen in the terminal"; fi
     fi
 
@@ -168,6 +170,7 @@ build() {
     rm -rf "$PREFIX"
     logged meson install --no-rebuild --skip-subprojects -C "$DATA/build/core"
     logged meson install --no-rebuild -C "$DATA/build/frontend"
+    if [ "$SHELL_UI" = yes ]; then install -Dm644 -t "$PREFIX/share/newm/shell" "$SHELL_SRC"/*.qml; fi
     rm -rf "$DATA/build"
 }
 
@@ -288,7 +291,7 @@ cmd_update() {
     if [ -z "$RESTARTED" ]; then
         local dir
         step "Sources"
-        for dir in "$SRC" "$FRONTEND"; do
+        for dir in "$SRC" "$FRONTEND" "$SHELL_SRC"; do
             git -C "$dir" rev-parse '@{upstream}' > /dev/null 2>&1 || continue
             git -C "$dir" pull --ff-only --recurse-submodules || warn "Could not update $dir, using it as it is"
         done
@@ -352,6 +355,7 @@ main() {
     SESSION_ENTRY=${given_session:-$SESSION_ENTRY}
 
     if [ "$action" = uninstall ]; then cmd_uninstall; return; fi
+    [ "$SHELL_UI" != yes ] || [ -f "$SHELL_SRC/shell.qml" ] || die "The desktop shell is a repository of its own: newm-next-shell is expected next to newm-next-core, or in \$NEWM_SHELL. Otherwise use install --no-shell"
     [ "$action" = install ] || [ -z "$given_terminal$given_keyboard$given_shell$CONFIG" ] || die "To change options, run install again instead of update"
     [ -n "$SKIP_PACKAGES" ] || load_distro
     "cmd_$action" "$([ "$action" = update ] && echo update || true)"
@@ -360,6 +364,7 @@ main() {
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ "${1:-}" = --frontend ] && [ -d "${2:-}/installer" ] || die "Please run install.sh of newm-next-py or newm-next-lua instead"
 FRONTEND=$(realpath "$2")
+SHELL_SRC=${NEWM_SHELL:-$SRC/../newm-next-shell}
 if [ -f "$FRONTEND/installer/head.py" ]; then LANGUAGE=python EXT=py UPDATE=newm-py-update; else LANGUAGE=lua EXT=lua UPDATE=newm-lua-update; fi
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}/newm-$LANGUAGE
 PREFIX=$DATA/prefix
