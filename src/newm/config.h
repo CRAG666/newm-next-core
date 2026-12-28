@@ -36,6 +36,8 @@
     BOOL(background_anim, "background.anim", true) \
     NUMBER(background_time_scale, "background.time_scale", .15) \
     NUMBER(background_depth, "background.depth", 0.) \
+    STRING(background_transition, "background.transition", "fade") \
+    NUMBER(background_transition_time, "background.transition_time", 1.) \
     NUMBER(view_corner_radius, "view.corner_radius", 12.) \
     NUMBER(view_padding, "view.padding", 6.) \
     NUMBER(view_fullscreen_padding, "view.fullscreen_padding", 0.) \

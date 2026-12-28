@@ -459,7 +459,7 @@ void newm_layout_tick(struct newm_layout* layout){
         }
     }
 
-    bool constant_damage = layout->change || (layout->overlay && !newm_overlay_waits(layout->overlay));
+    bool constant_damage = newm_backgrounds_tick(layout) || layout->change || (layout->overlay && !newm_overlay_waits(layout->overlay));
     if(constant_damage != layout->constant_damage){
         layout->constant_damage = constant_damage;
         wm_server_set_constant_damage_mode(get_wm()->server, constant_damage);
@@ -942,6 +942,10 @@ static struct newm_value* merge(const struct newm_value* base, struct newm_value
 void newm_layout_set_options(struct newm_layout* layout, struct newm_value* options){
     newm_config_apply(merge(conf.source, options));
     newm_easing_reset();
+    if(options->list.n == 1 && newm_get(options, "background")){
+        newm_backgrounds_setup(layout);
+        return;
+    }
     if(newm_get(options, "wm") || newm_get(options, "outputs")) setup_core(layout);
     newm_layout_setup(layout, true);
 }
@@ -958,6 +962,7 @@ void newm_layout_init(struct newm_layout* layout){
     wl_list_init(&layout->block_widgets);
     wl_list_init(&layout->static_widgets);
     wl_list_init(&layout->wallpapers);
+    wl_list_init(&layout->backgrounds);
     wl_list_init(&layout->labels);
     wl_list_init(&layout->blocks);
     wl_list_init(&layout->scratchpad);
@@ -1040,7 +1045,7 @@ void newm_layout_finish(struct newm_layout* layout){
     struct newm_view* view, *tmp_view;
     wl_list_for_each_safe(view, tmp_view, &layout->views, link) newm_view_destroy(view);
     newm_widgets_destroy(&layout->static_widgets);
-    newm_wallpapers_destroy(layout);
+    newm_backgrounds_destroy(layout);
     newm_widgets_destroy(&layout->borders);
     newm_widgets_destroy(&layout->block_widgets);
     newm_widgets_destroy(&layout->labels);

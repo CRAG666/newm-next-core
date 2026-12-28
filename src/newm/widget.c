@@ -1,14 +1,8 @@
 #include <cairo.h>
-#include <dlfcn.h>
 #include <drm_fourcc.h>
-#include <errno.h>
-#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #include <wlr/util/log.h>
 
@@ -20,8 +14,6 @@
 
 #include "layout.h"
 #include "minmax.h"
-
-#define FRAME (1. / 120.)
 
 /*
  * Widgets in general
@@ -393,269 +385,15 @@ static int handle_bar_timer(void* data){
 }
 
 /*
- * Wallpaper
- */
-struct decoded {
-    int width, height;
-    uint32_t pixels[];
-};
-
-/* Kept as long as a monitor shows it, also if the configuration is loaded again */
-struct wallpaper {
-    struct wl_list link; // newm_layout::wallpapers
-    char* path;
-    struct timespec modified;
-    int width, height;
-    struct wm_image* image;
-    bool used;
-};
-
-static void destroy_wallpaper(struct wallpaper* wallpaper){
-    wl_list_remove(&wallpaper->link);
-    wm_image_release(wallpaper->image);
-    free(wallpaper->path);
-    free(wallpaper);
-}
-
-void newm_wallpapers_destroy(struct newm_layout* layout){
-    struct wallpaper* wallpaper, *tmp;
-    wl_list_for_each_safe(wallpaper, tmp, &layout->wallpapers, link) destroy_wallpaper(wallpaper);
-}
-
-/* Not linked: It brings along dozens of libraries, which only this process needs */
-#define LOAD(library, function) __typeof__(function)* load_##function = (__typeof__(function)*)dlsym(library, #function)
-
-static bool decode_image(const char* path, int max_size, int fd){
-    void* library = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_NOW);
-    if(!library){
-        wlr_log(WLR_ERROR, "Unable to load background: %s", dlerror());
-        return false;
-    }
-    LOAD(library, gdk_pixbuf_new_from_file);
-    LOAD(library, gdk_pixbuf_get_width);
-    LOAD(library, gdk_pixbuf_get_height);
-    LOAD(library, gdk_pixbuf_scale_simple);
-    LOAD(library, gdk_pixbuf_read_pixels);
-    LOAD(library, gdk_pixbuf_get_rowstride);
-    LOAD(library, gdk_pixbuf_get_n_channels);
-
-    GError* error = NULL;
-    GdkPixbuf* pixbuf = load_gdk_pixbuf_new_from_file(path, &error);
-    if(!pixbuf){
-        wlr_log(WLR_ERROR, "Unable to load background: %s", error->message);
-        return false;
-    }
-    int width = load_gdk_pixbuf_get_width(pixbuf), height = load_gdk_pixbuf_get_height(pixbuf);
-    double shrink = max_size / (double)max(width, height);
-    if(shrink < 1.){
-        width = max(1, (int)(width * shrink));
-        height = max(1, (int)(height * shrink));
-        pixbuf = load_gdk_pixbuf_scale_simple(pixbuf, width, height, GDK_INTERP_BILINEAR);
-        if(!pixbuf) return false;
-    }
-    size_t size = sizeof(struct decoded) + (size_t)width * height * sizeof(uint32_t);
-    struct decoded* decoded = ftruncate(fd, size) ? MAP_FAILED : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if(decoded == MAP_FAILED){
-        wlr_log_errno(WLR_ERROR, "Unable to load background");
-        return false;
-    }
-    decoded->width = width;
-    decoded->height = height;
-    const guint8* source = load_gdk_pixbuf_read_pixels(pixbuf);
-    int stride = load_gdk_pixbuf_get_rowstride(pixbuf), channels = load_gdk_pixbuf_get_n_channels(pixbuf);
-    uint32_t* target = decoded->pixels;
-    for(int y=0; y<height; y++){
-        const guint8* pixel = source + (size_t)y * stride;
-        for(int x=0; x<width; x++, pixel += channels) *target++ = 0xff000000u | pixel[0] << 16 | pixel[1] << 8 | pixel[2];
-    }
-    return true;
-}
-
-/* Decoded in a process of its own: The threads and the memory of the image libraries end with it */
-static bool load_wallpaper(struct wallpaper* wallpaper){
-    struct wm_server* server = get_wm()->server;
-    int max_size = wm_renderer_max_texture_size(server->wm_renderer);
-    int fd = memfd_create("newm-background", MFD_CLOEXEC);
-    pid_t pid = fd < 0 ? -1 : fork();
-    if(pid == 0) _exit(decode_image(wallpaper->path, max_size, fd) ? 0 : 1);
-    int status = 1;
-    if(pid < 0) wlr_log_errno(WLR_ERROR, "Unable to load background");
-    else while(waitpid(pid, &status, 0) < 0 && errno == EINTR);
-
-    struct stat info;
-    if(status == 0 && !fstat(fd, &info)){
-        const struct decoded* decoded = mmap(NULL, info.st_size, PROT_READ, MAP_SHARED, fd, 0);
-        if(decoded == MAP_FAILED) wlr_log_errno(WLR_ERROR, "Unable to load background");
-        else{
-            wallpaper->width = decoded->width;
-            wallpaper->height = decoded->height;
-            wallpaper->image = wm_image_create(server, DRM_FORMAT_ARGB8888, 4 * decoded->width, decoded->width, decoded->height, decoded->pixels);
-            munmap((void*)decoded, info.st_size);
-        }
-    }
-    if(fd >= 0) close(fd);
-    return wallpaper->image;
-}
-
-static const struct wallpaper* find_wallpaper(struct newm_layout* layout, const char* path){
-    struct stat info;
-    if(!path) return NULL;
-    if(stat(path, &info)){
-        wlr_log_errno(WLR_ERROR, "Unable to load background %s", path);
-        return NULL;
-    }
-    struct wallpaper* wallpaper;
-    wl_list_for_each(wallpaper, &layout->wallpapers, link){
-        if(strcmp(wallpaper->path, path) || wallpaper->modified.tv_sec != info.st_mtim.tv_sec || wallpaper->modified.tv_nsec != info.st_mtim.tv_nsec) continue;
-        wallpaper->used = true;
-        return wallpaper;
-    }
-    wallpaper = calloc(1, sizeof(struct wallpaper));
-    if(!wallpaper) abort();
-    wallpaper->path = strdup(path);
-    wallpaper->modified = info.st_mtim;
-    wallpaper->used = true;
-    wl_list_insert(&layout->wallpapers, &wallpaper->link);
-    if(load_wallpaper(wallpaper)) return wallpaper;
-    destroy_wallpaper(wallpaper);
-    return NULL;
-}
-
-/* Part of the image which is visible: Moves along with the viewpoint, in between the borders of the wall */
-static struct newm_box place_background(const struct newm_widget* widget, const struct newm_state* state, const struct newm_output* output){
-    double width = widget->background.width, height = widget->background.height;
-    double cover = max(output->width / width, output->height / height);
-    const struct newm_ws_state* ws = newm_state_workspace(state, widget->ws);
-    if(widget->background.still || !ws){
-        double w = ceil(width * cover), h = ceil(height * cover);
-        return (struct newm_box){ (output->width - w) / 2., (output->height - h) / 2., w, h };
-    }
-
-    struct newm_extent extent = newm_state_extent(state, widget->ws);
-    double ew = extent.max_i - extent.min_i + 3., eh = extent.max_j - extent.min_j + 3.;
-    double vw = min(1., ws->size / ew), vh = min(1., ws->size / eh);
-    double vx = max(0., min(1. - vw, (ws->i - extent.min_i + 1.) / ew)), vy = max(0., min(1. - vh, (ws->j - extent.min_j + 1.) / eh));
-    double x = vx * width, y = vy * height, w = vw * width, h = vh * height;
-
-    /* A single tile corresponds to the resolution of the output, the whole wall to the whole image */
-    double tile_w = width / ew, tile_h = height / eh, min_w = output->width * output->scale, min_h = output->height * output->scale;
-    if(fabs(tile_w - width) > .1 && fabs(tile_h - height) > .1 && width > min_w && height > min_h){
-        double nw = width + (min_w - width) / (tile_w - width) * (w - width), nh = height + (min_h - height) / (tile_h - height) * (h - height);
-        if(fabs(w - nw) >= .1 && fabs(h - nh) >= .1){
-            x *= w < width ? (width - nw) / (width - w) : 0.;
-            y *= h < height ? (height - nh) / (height - h) : 0.;
-        }
-        w = nw;
-        h = nh;
-    }
-
-    /* Aspect ratio */
-    if(w / h < output->width / (double)output->height){
-        double cropped = output->height * w / output->width;
-        y -= (cropped - h) / 2.;
-        h = cropped;
-    }else{
-        double cropped = output->width * h / output->height;
-        x -= (cropped - w) / 2.;
-        w = cropped;
-    }
-    double shrink = min(1., min(width / w, height / h));
-    w *= shrink;
-    h *= shrink;
-    x = min(max(0., x), width - w);
-    y = min(max(0., y), height - h);
-
-    double scale = output->width / w;
-    return (struct newm_box){ -x * scale, -y * scale, ceil(width * scale), ceil(height * scale) };
-}
-
-/* Follows the actual state, a bit later */
-static bool reduce_background(struct newm_widget* widget, const struct newm_state* state, struct newm_down* down){
-    struct newm_layout* layout = widget->layout;
-    const struct newm_output* output = newm_layout_output(layout, widget->output);
-    if(layout->change && layout->change->final) state = layout->change->final;
-    struct newm_box target = place_background(widget, state, output), *box = &widget->background.box;
-    double opacity = widget->background.still ? 1. : state->background_opacity;
-
-    double distance = fabs(target.x - box->x) + fabs(target.y - box->y) + fabs(target.w - box->w) + fabs(target.h - box->h) +
-        1000. * fabs(opacity - widget->background.opacity);
-    if(!widget->background.started || distance <= 1. || conf.background_time_scale <= 0.){
-        *box = target;
-        widget->background.opacity = opacity;
-        widget->background.started = true;
-    }else{
-        double dt = layout->now - widget->background.last;
-        double factor = min(1., (dt > .1 ? FRAME : dt) / conf.background_time_scale);
-        box->x += (target.x - box->x) * factor;
-        box->y += (target.y - box->y) * factor;
-        box->w += (target.w - box->w) * factor;
-        box->h += (target.h - box->h) * factor;
-        widget->background.opacity += (opacity - widget->background.opacity) * factor;
-        widget->damaged = true;
-    }
-    widget->background.last = layout->now;
-    down->z_index = -10000.;
-    down->opacity = widget->background.opacity;
-    down->box = (struct newm_box){ output->x + box->x, output->y + box->y, box->w, box->h };
-    return true;
-}
-
-static double background_depth(void){
-    return min(3., max(0., conf.background_depth));
-}
-
-/* Something far away behind the wall, it moves a lot less than the windows do */
-static bool reduce_depth_background(struct newm_widget* widget, const struct newm_state* state, struct newm_down* down){
-    const struct newm_output* output = newm_layout_output(widget->layout, widget->output);
-    const struct newm_ws_state* ws = newm_state_workspace(state, widget->ws);
-    if(!ws) return false;
-    double depth = background_depth(), cover = max(output->width / widget->background.width, output->height / widget->background.height);
-    double zoom = (1. + .2 * depth) * (1. - .035 * depth * (1. - 1. / max(1., ws->size)));
-    double w = widget->background.width * cover * zoom, h = widget->background.height * cover * zoom;
-
-    /* The wall is endless, the wallpaper is not */
-    double x = .05 * depth * tanh((ws->i + ws->size / 2. - .5) / 3.) * output->width;
-    double y = .05 * depth * tanh((ws->j + ws->size / 2. - .5) / 3.) * output->height;
-    down->z_index = -10000.;
-    down->opacity = state->background_opacity;
-    down->box = (struct newm_box){ output->x + (output->width - w) / 2. - x, output->y + (output->height - h) / 2. - y, w, h };
-    return true;
-}
-
-static void create_background(struct newm_layout* layout, const struct newm_output* output, const struct newm_workspace* ws){
-    const char* path = conf.background_path;
-    bool anim = conf.background_anim && !ws->prevent_anim;
-    const struct newm_value* background = newm_get(newm_config_output(output->name, output->description), "background");
-    const struct newm_value* own_path = newm_get(background, "path");
-    path = newm_type(own_path) == NEWM_BOOL && !own_path->boolean ? NULL : newm_to_string(own_path, path);
-    anim = anim && newm_to_bool(newm_get(background, "anim"), true);
-
-    const struct wallpaper* wallpaper = find_wallpaper(layout, path);
-    if(!wallpaper) return;
-
-    struct newm_widget* widget = newm_widget_create(layout, output->key, false, &layout->static_widgets,
-            background_depth() > 0. ? reduce_depth_background : reduce_background);
-    widget->ws = ws->handle;
-    widget->background.still = !anim;
-    widget->background.width = wallpaper->width;
-    widget->background.height = wallpaper->height;
-    wm_widget_set_image(widget->widget, wallpaper->image);
-}
-
-/*
  * All of them
  */
 void newm_widgets_setup(struct newm_layout* layout){
     newm_widgets_destroy(&layout->static_widgets);
-
-    struct wallpaper* wallpaper, *tmp;
-    wl_list_for_each(wallpaper, &layout->wallpapers, link) wallpaper->used = false;
+    newm_backgrounds_setup(layout);
     for(size_t i=0; i<layout->n_outputs; i++){
         const struct newm_output* output = &layout->outputs[i];
         const struct newm_workspace* ws = newm_layout_workspace_at(layout, output->x, output->y);
         if(!ws) ws = &layout->workspaces[0];
-
-        create_background(layout, output, ws);
 
         float radius = rint(output->scale * conf.corner_radius);
         for(int corner=0; corner<4 && radius > 0.f; corner++){
@@ -674,7 +412,6 @@ void newm_widgets_setup(struct newm_layout* layout){
             render_bar(widget);
         }
     }
-    wl_list_for_each_safe(wallpaper, tmp, &layout->wallpapers, link) if(!wallpaper->used) destroy_wallpaper(wallpaper);
 
     if(!layout->bar_timer) layout->bar_timer = wl_event_loop_add_timer(layout->loop, handle_bar_timer, layout);
     wl_event_source_timer_update(layout->bar_timer, conf.top_bar_native || conf.bottom_bar_native ? 1000 : 0);
@@ -684,18 +421,7 @@ void newm_widgets_setup(struct newm_layout* layout){
 }
 
 void newm_widgets_animate(struct newm_layout* layout, const struct newm_state* from, const struct newm_state* to, double duration){
+    newm_backgrounds_animate(layout, from, to, duration);
     struct newm_widget* widget;
-    wl_list_for_each(widget, &layout->static_widgets, group_link){
-        if(widget->reduce == reduce_background){
-            widget->damaged = true;
-        }else if(widget->reduce == reduce_bar){
-            newm_widget_animate(widget, from, to, duration, NULL);
-        }else if(widget->reduce == reduce_depth_background){
-            struct newm_down current = newm_down_default, next = newm_down_default;
-            if(!widget->reduce(widget, from, &current) || !widget->reduce(widget, to, &next)) continue;
-            struct newm_interpolation interpolation = newm_interpolate_widget(layout, widget->output, &current, &next, &(struct newm_box){ 0 }, false);
-            interpolation.depth = background_depth();
-            newm_anim_start(layout, &widget->anim, &interpolation, duration);
-        }
-    }
+    wl_list_for_each(widget, &layout->static_widgets, group_link) if(widget->reduce == reduce_bar) newm_widget_animate(widget, from, to, duration, NULL);
 }

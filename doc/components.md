@@ -40,7 +40,20 @@ newmctl start-panel bar waybar     # also: launcher, top_bar, bottom_bar
 
 ## Wallpaper
 
-`awww`, `swaybg` and everything else drawing on the background layer works. Turn off the one of newm, it would be painted below for nothing:
+The one of newm needs no program running. It changes at any time, windows and everything else carry on while the picture is loaded:
+
+```lua
+background = { path = os.getenv("HOME") .. "/Pictures/wallpaper.jpg", anim = false, transition = "grow" }
+```
+
+```sh
+newmctl eval 'newm.set({ background = { path = "/path/to/another.jpg" } })'
+```
+
+With `anim = false`, or with a `depth`, the picture is reduced to what the monitor is able to show. Otherwise it keeps its size, as only a part of it
+is visible at once: Very large ones take a lot of video memory, and handing them over to the GPU may take a few frames.
+
+`awww`, `swaybg` and everything else drawing on the background layer works as well. Turn off the one of newm, it would be painted below for nothing:
 
 ```lua
 background = { path = false }

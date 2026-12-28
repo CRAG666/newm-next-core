@@ -1005,6 +1005,41 @@ class NewmTest(Test):
         self.ctl("update-config")
         self.wait_for(lambda: self.client("capture-output") == "1920x1280 000000")
 
+    def test_change_background(self) -> None:
+        pictures = {}
+        for color in ("ff0000", "0000ff"):
+            cover = self.spawn("wallpaper", color)
+            self.wait_for(lambda: self.client("capture-output") == f"1920x1280 {color}")
+            pictures[color] = os.path.join(self.runtime.name, f"{color}.png")
+            self.ctl("screenshot", pictures[color])
+            cover.terminate()
+            self.wait_for(lambda: self.client("capture-output") != f"1920x1280 {color}")
+
+        def change(path: str, **options) -> None:
+            self.eval("set", {"background": {"path": path, "transition_time": .3, **options}})
+
+        def color() -> str:
+            return self.client("capture-output").split()[1]
+
+        change(pictures["ff0000"], anim=False)
+        self.wait_for(lambda: color() == "ff0000")
+        change(pictures["0000ff"], transition_time=2)
+        mixed = []
+        self.wait_for(lambda: mixed.append(color()) or mixed[-1] == "0000ff")
+        self.assertTrue(any(c[:2] not in ("00", "ff") and c[4:] not in ("00", "ff") for c in mixed), mixed)
+        self.assertNotIn("000000", mixed)
+
+        # The last one wins, and one which cannot be loaded changes nothing
+        for path in ("ff0000", "0000ff", "ff0000"):
+            change(pictures[path], transition="grow")
+        self.wait_for(lambda: color() == "ff0000")
+        broken = os.path.join(self.runtime.name, "broken.png")
+        with open(broken, "w") as file:
+            file.write("nothing")
+        change(broken)
+        time.sleep(.5)
+        self.assertEqual(color(), "ff0000")
+
     def panel(self, name: str) -> int:
         pid, terminal = pty.fork()
         if pid == 0:

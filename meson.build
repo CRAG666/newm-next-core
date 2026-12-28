@@ -163,6 +163,7 @@ newm = shared_library(
         'src/newm/actions.c',
         'src/newm/anim.c',
         'src/newm/auth.c',
+        'src/newm/background.c',
         'src/newm/blocks.c',
         'src/newm/bus.c',
         'src/newm/config.c',

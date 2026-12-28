@@ -166,7 +166,7 @@ struct newm_widget {
         struct { double radius; bool lit; double light_x, light_y; bool has_box; struct newm_box box; } border;
         struct { struct newm_block* block; double width, height; } block;
         struct { size_t index; double width, height; bool shown; } label;
-        struct { double width, height; bool still; struct newm_box box; double opacity, last; bool started; } background; // Size of the image
+        struct { uint64_t id; int order; double width, height; bool still; struct newm_box box; double opacity, last, appeared; bool started; } background; // Size of the image
         struct { bool bottom; char* texts; } bar;
     };
 };
@@ -234,6 +234,7 @@ struct newm_layout {
     struct wl_list static_widgets; // newm_widget::group_link
     struct wl_list labels; // newm_widget::group_link, see jump.c
     struct wl_list wallpapers; // wallpaper::link
+    struct wl_list backgrounds; // newm_widget::group_link, the latest is the first
 
     struct wl_list blocks; // newm_block::link
     size_t n_blocks_created;
@@ -407,7 +408,10 @@ void newm_widget_label(struct newm_widget* widget, const char* text, const char*
         const struct newm_color* text_color, double scale, double* width, double* height);
 void newm_widget_animate(struct newm_widget* widget, const struct newm_state* from, const struct newm_state* to, double duration, const struct newm_box* margins);
 
-void newm_wallpapers_destroy(struct newm_layout* layout);
+void newm_backgrounds_setup(struct newm_layout* layout); // Whatever is configured differently now, as soon as it is loaded
+bool newm_backgrounds_tick(struct newm_layout* layout); // Returns whether one of them is still appearing
+void newm_backgrounds_animate(struct newm_layout* layout, const struct newm_state* from, const struct newm_state* to, double duration);
+void newm_backgrounds_destroy(struct newm_layout* layout);
 void newm_widgets_setup(struct newm_layout* layout); // Everything which depends on nothing but outputs and configuration
 void newm_widgets_animate(struct newm_layout* layout, const struct newm_state* from, const struct newm_state* to, double duration);
 void newm_view_validate_decorations(struct newm_view* view, int floating); // -1 to look at the state
