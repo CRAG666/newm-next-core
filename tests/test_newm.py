@@ -81,6 +81,102 @@ class NewmTest(Test):
         self.ctl("window", "title:b", "close")
         self.wait_for(lambda: list(self.rects()) == ["a"])
 
+    def test_zoom_in_ends_at_the_focus(self) -> None:
+        self.open_two()
+        for title in ("b", "a"):
+            self.ctl("window", f"title:{title}", "focus")
+            self.wait_for(lambda: self.focused() == title)
+            self.ctl("basic_scale", "-1")
+            self.wait_for(lambda: self.rects()[title] == (6, 6, 1908, 1268))
+            self.ctl("basic_scale", "1")
+            self.expect(a=(6, 326, 948, 628), b=(966, 326, 948, 628))
+
+    def view_at(self) -> tuple[float, ...]:
+        return tuple(self.query("workspaces")[0][key] for key in ("i", "j", "size"))
+
+    def swipe(self, dx: float, dy: float) -> None:
+        """Three fingers, to the next window"""
+        i, j, _ = self.view_at()
+        for _ in range(8):
+            self.eval("swipe", dx * 35, dy * 35)
+            time.sleep(.02)
+        self.wait_for(lambda: abs(self.view_at()[0] - i) + abs(self.view_at()[1] - j) > .7)
+        self.eval("swipe")
+
+    def open_tall(self) -> None:
+        """a above b, to the right of them c, which is as high as both"""
+        a, b, c = (self.open_window(title, "0000ff") for title in "abc")
+        self.ctl("arrange", json.dumps([{"id": a, "i": 0, "j": 0}, {"id": b, "i": 0, "j": 1}, {"id": c, "i": 1, "j": 0, "h": 2}]))
+        self.ctl("window", "title:a", "focus")
+        self.wait_for(lambda: self.places() == {"a": (0, 0, 1, 1), "b": (0, 1, 1, 1), "c": (1, 0, 1, 2)})
+        while self.view_at()[2] > 1:
+            self.ctl("basic_scale", "-1")
+            time.sleep(.2)
+        self.wait_for(lambda: self.view_at() == (0, 0, 1))
+
+    def test_move_keeps_the_zoom(self) -> None:
+        self.open_tall()
+        for direction, at, title in (
+            ((1, 0), (1, 0, 1), "c"), ((0, 1), (1, 1, 1), "c"), ((-1, 0), (0, 1, 1), "b"), ((1, 0), (1, 1, 1), "c"),
+            ((0, -1), (1, 0, 1), "c"), ((-1, 0), (0, 0, 1), "a"), ((0, 1), (0, 1, 1), "b"),
+        ):
+            with self.subTest(direction=direction, title=title):
+                self.ctl("move", *map(str, direction))
+                self.wait_for(lambda: (self.view_at(), self.focused()) == (at, title))
+
+    def test_swipe_moves_the_focus(self) -> None:
+        self.configure(CONFIG | {"blend_time": .1})  # Gestures wait for the end of fading in
+        self.ctl("update_config")
+        self.open_tall()
+        self.ctl("cursor", "2", "640")  # Between the windows
+        for direction, at, title in (
+            ((-1, 0), (1, 0, 1), "c"), ((0, -1), (1, 1, 1), "c"), ((1, 0), (0, 1, 1), "b"), ((0, 1), (0, 0, 1), "a"),
+        ):
+            with self.subTest(direction=direction, title=title):
+                self.swipe(*direction)
+                self.wait_for(lambda: (self.view_at(), self.focused()) == (at, title))
+                time.sleep(.3)  # It still settles, which another one does not interrupt
+
+    @unittest.skipIf(os.environ.get("WLR_RENDERER") == "pixman", "needs shaders")
+    def test_gradient_pauses_while_there_is_nothing_to_see(self) -> None:
+        gradient = {"primary": "#ff0000", "secondary": "#0000ff", "loop": True, "loop_time": 1}
+        self.configure(CONFIG | {"focus": {"gradient": gradient}})
+        self.ctl("update_config")
+        self.open_window("a", "00ff00")
+        self.expect(a=(486, 326, 948, 628))
+        time.sleep(.5)
+        output = self.query("outputs")[0]["name"]
+
+        def is_turning() -> bool:
+            pictures = set()
+            for _ in range(3):
+                self.ctl("screenshot", path := os.path.join(self.runtime.name, "border.png"))
+                with open(path, "rb") as picture:
+                    pictures.add(picture.read())
+                time.sleep(.13)
+            return len(pictures) > 1
+
+        def switches() -> int:
+            with open(f"/proc/{self.host.pid}/status") as status:
+                return next(int(line.split()[1]) for line in status if line.startswith("voluntary_ctxt_switches"))
+
+        self.assertTrue(is_turning())
+        self.ctl("output", output, "power", "off")
+        time.sleep(.3)
+        before = switches()
+        time.sleep(1)
+        self.assertLess(switches() - before, 10)
+        self.ctl("output", output, "power", "on")
+        time.sleep(.3)
+        self.assertTrue(is_turning())
+
+    def test_slow_window(self) -> None:
+        self.open_window("a", "ff0000")
+        self.expect(a=(486, 326, 948, 628))
+        time.sleep(1.5)  # Until nothing else keeps newm busy
+        self.spawn("slow", "b")
+        self.expect(a=(6, 326, 948, 628), b=(966, 326, 948, 628))
+
     def test_resize_moves_others(self) -> None:
         self.open_two()
         self.ctl("window", "title:a", "focus")
@@ -93,6 +189,7 @@ class NewmTest(Test):
         self.expect(a=(6, 326, 948, 628), b=(966, 326, 948, 628))
 
     def tool(self, name: str, /, **arguments) -> tuple[bool, str]:
+        self.ctl("mcp", "on")
         result = self.mcp(("tools/call", {"name": name, "arguments": arguments}))[0]["result"]
         return not result["isError"], result["content"][0].get("text", "")
 

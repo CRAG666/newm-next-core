@@ -1,6 +1,7 @@
 #ifndef WM_SERVER_H
 #define WM_SERVER_H
 
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <time.h>
@@ -96,6 +97,9 @@ struct wm_server{
     unsigned int untrimmed; // Times the timer went off since then, 0 before the first one
 
     /* Requests by wm_server_set_constant_damage_mode, handled by the event loop */
+    pthread_t thread; // Running the event loop
+    bool in_update;
+    struct wl_event_source* update_idle; // Due as soon as everything else is done, NULL if there is none
     int damage_request_fd;
     struct wl_event_source* damage_request_source;
     atomic_int damage_mode_requested; // -1: None
@@ -118,6 +122,7 @@ void wm_server_set_constant_damage_mode(struct wm_server* server, int mode);
  * Schedule wm_callback_update() after frame present
  */
 void wm_server_schedule_update(struct wm_server* server, struct wm_output* from_output);
+void wm_server_schedule_update_without_frame(struct wm_server* server, struct wm_output* from_output);
 
 /* To be called after every frame */
 void wm_server_note_drawn(struct wm_server* server);

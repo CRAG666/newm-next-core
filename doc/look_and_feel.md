@@ -119,8 +119,8 @@ focus = {
 
 - `loop` belongs into `gradient` and needs one, `reactive` belongs into `focus` and works with a plain `color` as well.
 - The gradient also turns by half when another window is focused, `'turn': 0` in `gradient` disables that.
-- Only the border is drawn again, about 30 times per second for `loop`, and only while the cursor moves close to it for `reactive`. `loop` pauses after
-  two minutes without any input, and while the screen is locked. It still needs some power, so leave it off if every minute on battery counts.
+- Only the border is drawn again, for `loop` 30 to 60 times per second: As often as needed for its colors to change by the smallest step a display has, and only while the cursor moves close to it for `reactive`. `loop` pauses while the screen
+  is off or locked. It still needs some power, so leave it off if every minute on battery counts.
 
 ## The wall
 

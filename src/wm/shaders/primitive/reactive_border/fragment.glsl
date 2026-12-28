@@ -1,8 +1,4 @@
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
+precision PRECISION float;
 
 /*
  * rounded_corners_border which lights up close to a point (i.e. the cursor), with a glow around it

@@ -22,7 +22,6 @@
 #include "minmax.h"
 
 #define MIN_DURATION .1
-#define TICK (1. / 30.)
 #define FRAME_TIMEOUT 1. // An animation nobody is looking at (all outputs are off) has to end as well
 #define PRESUSPEND 5. // Seconds before
 #define MAX_IDLE_DELAY 1e9 // ms, for the timer
@@ -465,7 +464,7 @@ void newm_layout_tick(struct newm_layout* layout){
         layout->constant_damage = constant_damage;
         wm_server_set_constant_damage_mode(get_wm()->server, constant_damage);
     }
-    if(layout->change) newm_layout_schedule_tick(layout, TICK);
+    if(layout->change) newm_layout_schedule_tick(layout, NEWM_TICK);
 }
 
 /* While there is something to display every frame calls newm_layout_tick, this is for everything else */
@@ -477,9 +476,10 @@ static int handle_tick(void* data){
         newm_layout_request_frame();
     }
     if(conf.synchronous_update) newm_unref(newm_call(conf.synchronous_update, 0, NULL));
-    bool again = newm_focus_tick(layout);
+    double next = newm_focus_tick(layout);
     newm_layout_tick(layout);
-    if(again || newm_type(conf.synchronous_update) == NEWM_FUNCTION) newm_layout_schedule_tick(layout, TICK);
+    if(newm_type(conf.synchronous_update) == NEWM_FUNCTION) next = NEWM_TICK;
+    if(next > 0.) newm_layout_schedule_tick(layout, next);
     return 0;
 }
 
@@ -539,6 +539,8 @@ void newm_layout_update(struct newm_layout* layout){
     struct newm_widget* widget;
     wl_list_for_each(widget, &layout->widgets, link) newm_widget_update(widget);
     if(layout->workspaces_changed) emit_workspaces(layout);
+    /* It has stopped while there was nothing to see of it */
+    if(newm_focus_loops(layout)) newm_layout_schedule_tick(layout, NEWM_TICK);
     if(layout->ipc) newm_ipc_changed(layout->ipc);
 }
 

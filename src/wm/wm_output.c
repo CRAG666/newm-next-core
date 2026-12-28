@@ -461,6 +461,7 @@ static void draw_frame(struct wm_output* output, struct timespec now){
         output->expecting_frame = true;
     } else {
         DEBUG_PERFORMANCE(skip_frame, output->key);
+        wm_server_schedule_update_without_frame(output->wm_server, output);
         output->expecting_frame = false;
     }
 
@@ -735,8 +736,10 @@ void wm_output_set_power(struct wm_output* output, bool on){
     wlr_output_state_set_enabled(&state, on);
     if(!wlr_output_commit_state(output->wlr_output, &state)) wlr_log(WLR_ERROR, "Could not turn %s %s", output->wlr_output->name, on ? "on" : "off");
     wlr_output_state_finish(&state);
-    if(on) wm_output_damage_whole(output);
-    else wm_server_note_drawn(output->wm_server); // Clients are out of sight now
+    if(on){
+        wm_output_damage_whole(output);
+        wm_server_set_constant_damage_mode(output->wm_server, 2);
+    }else wm_server_note_drawn(output->wm_server); // Clients are out of sight now
     wm_ipc_output_event(output->wm_server);
 }
 

@@ -400,6 +400,27 @@ static void update_swipe(struct newm_layout* layout, struct newm_overlay* overla
     apply_swipe(layout, overlay);
 }
 
+/* Continue with the window closest to the focused one if that is not visible anymore, wherever the cursor is */
+static void focus_visible(struct newm_layout* layout, const struct newm_state* state, const struct newm_ws_state* ws){
+    const struct newm_view* focused = newm_view_focused(layout);
+    const struct newm_view_state* from = focused ? newm_state_view(state, focused->id) : NULL;
+    if(!from || from->ws != ws->handle || !from->is_tiled || ws->pinned == focused->id) return;
+
+    double columns = newm_state_columns(ws, ws->size).free, best_distance = INFINITY;
+    struct newm_view* best = NULL, *view;
+    wl_list_for_each(view, &layout->views, link){
+        const struct newm_view_state* s = newm_state_view(state, view->id);
+        if(!s || s->ws != ws->handle || !s->is_tiled || ws->pinned == view->id) continue;
+        if(s->i >= ws->i + columns || s->i + s->w <= ws->i || s->j >= ws->j + ws->size || s->j + s->h <= ws->j) continue;
+        if(view == focused) return;
+        double distance = hypot(s->i + s->w / 2. - from->i - from->w / 2., s->j + s->h / 2. - from->j - from->h / 2.);
+        if(distance > best_distance || (distance == best_distance && view->focused_at < best->focused_at)) continue;
+        best = view;
+        best_distance = distance;
+    }
+    if(best) newm_view_focus(best);
+}
+
 static struct newm_state* exit_swipe(struct newm_layout* layout, struct newm_overlay* overlay, double* duration){
     if(overlay->axis == UNDECIDED) return NULL;
     struct newm_state* state = newm_state_copy(layout->state);
@@ -410,6 +431,7 @@ static struct newm_state* exit_swipe(struct newm_layout* layout, struct newm_ove
     ws->i = overlay->axis == HORIZONTAL ? i : rint(overlay->w);
     ws->j = overlay->axis == VERTICAL ? j : rint(overlay->h);
     *duration = overlay->axis == HORIZONTAL ? ti : tj;
+    focus_visible(layout, state, ws);
     return state;
 }
 

@@ -354,6 +354,12 @@ void wm_layout_damage_output(struct wm_layout* layout, struct wm_output* output,
 void wm_layout_start_update(struct wm_layout* layout){
     layout->refresh_scheduled = -1;
 }
+bool wm_layout_is_on(struct wm_layout* layout){
+    struct wm_output* output;
+    wl_list_for_each(output, &layout->wm_outputs, link) if(output->wlr_output->enabled) return true;
+    return false;
+}
+
 int wm_layout_get_refresh_output(struct wm_layout* layout){
     return layout->refresh_scheduled;
 }

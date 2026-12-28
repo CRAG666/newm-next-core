@@ -262,7 +262,15 @@ struct wm_compose_chain* wm_compose_chain_from_damage(struct wm_server* server, 
 
         int extend = wm_composite_extend(comp);
         struct wlr_box around = { box.x - extend, box.y - extend, box.width + 2*extend, box.height + 2*extend };
-        pixman_region32_copy(&chain->damage, &at->damage);
+        /* Neither below something opaque nor below what is blurred already, apart from its corners, anything is in sight */
+        pixman_region32_t hidden;
+        pixman_region32_init(&hidden);
+        pixman_region32_subtract(&hidden, &chain->composite_output, &chain->outdated);
+        int corner = ceil(output->wlr_output->scale * wm_content_get_corner_radius(content));
+        if(corner > 0) wm_subtract_corners(&hidden, &box, corner);
+        pixman_region32_union(&hidden, &hidden, &opaque);
+        pixman_region32_subtract(&chain->damage, &at->damage, &hidden);
+        pixman_region32_fini(&hidden);
         add_extended(&chain->damage, &chain->outdated, extend, &around);
         at->lower = chain;
         at = chain;

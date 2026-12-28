@@ -184,6 +184,11 @@ bool wm_view_shows_csd(struct wm_view* view){
     return view->shows_csd;
 }
 
+void wm_view_mapping_changed(struct wm_view* view){
+    wm_layout_damage_whole(view->super.wm_server->wm_layout);
+    wm_server_set_constant_damage_mode(view->super.wm_server, 2);
+}
+
 void wm_view_set_inhibiting_idle(struct wm_view* view, bool inhibiting_idle){
     if(view->inhibiting_idle == inhibiting_idle) return;
     view->inhibiting_idle = inhibiting_idle;

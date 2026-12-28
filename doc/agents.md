@@ -13,12 +13,21 @@ A program can see and use the whole desktop: list the windows, take pictures of 
 | opencode (>= 2.6)     | `opencode mcp add --global newm -- newmctl mcp`                                   |
 | Most of the others    | `{"mcpServers": {"newm": {"command": "newmctl", "args": ["mcp"]}}}`               |
 
+The tools are off until you or the agent turn them on, and off again after logging out:
+
+```sh
+newmctl mcp toggle                                # or on, off, status
+```
+
+This is made for a key binding as well. An agent does the same by the tool `power`, and is told to turn them off when it is done. If it forgets to, they are turned off when it closes the server, but not if that is killed. While they are off, the server only waits for the agent and every other tool is refused. It is a switch, not a lock: a program running commands as your user can turn it on, or use the commands [below](#shell), which do not depend on it.
+
 The model has to accept images to make use of the pictures. pi and opencode can also call the tools from scripts of the model: This is what pi does without `--exposure direct`, and opencode unless there is `"codemode": false` next to the `command` in its configuration.
 
 Then ask for something like "open Chrome, look for flights to Oaxaca and show me what you find".
 
 | Tool                              |                                                                                  |
 |-----------------------------------|----------------------------------------------------------------------------------|
+| `power`                           | Turn the others on or off                                                        |
 | `windows`                         | What is open, where on the screen and in tiles, and in which block               |
 | `overview`                        | Picture of the wall with all windows, and the list                               |
 | `screenshot`                      | Of a screen or a window, or a part of it in full resolution                      |
@@ -52,7 +61,7 @@ A window is an id, `active`, `app:<app_id>` or `title:<part of the title>`.
 - Bars, launchers and notifications are used like windows, with the id `state` has for them.
 - Nothing works while the session is locked, except for a picture of the lock screen. An agent using the desktop counts as activity, so it does not get locked meanwhile.
 - **An agent with access to this can do everything you can**, including running commands and using whatever you are logged in to. Web pages and messages may contain text trying to give it orders. Let the agent ask before it acts, or give it a session or browser profile of its own.
-- Only programs of your user can connect. The socket is `$NEWMCTL_SOCKET`, a sandbox without it has no access.
+- Only programs of your user can connect. The socket is `$NEWMCTL_SOCKET`, or the only one in `$XDG_RUNTIME_DIR` if that is gone. A sandbox needs access to that socket.
 
 ## A desktop only for the agent
 

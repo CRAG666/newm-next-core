@@ -65,6 +65,8 @@ void wm_layout_damage_from(struct wm_layout* layout, struct wm_content* content,
 void wm_layout_damage_output(struct wm_layout* layout, struct wm_output* output, pixman_region32_t* damage, struct wm_content* from);
 
 void wm_layout_start_update(struct wm_layout* layout);
+/* Whether anything is displayed at all */
+bool wm_layout_is_on(struct wm_layout* layout);
 int wm_layout_get_refresh_output(struct wm_layout* layout);
 
 /* Together with the first size, clients need both to draw. New windows appear at the cursor */

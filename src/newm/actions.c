@@ -303,6 +303,8 @@ static void reduce_basic(struct newm_layout* layout, struct newm_change* change,
     struct newm_ws_state* ws = newm_state_workspace(*final, change->ws);
     if(change->flag){
         ws->size = max(1., ws->size + change->i);
+        const struct newm_view* focused = newm_view_find_focus(layout);
+        if(focused) newm_state_look_at(*final, focused->id);
     }else{
         ws->i += change->i;
         ws->j += change->j;
@@ -392,6 +394,36 @@ static struct newm_value* go_to_next_block(struct newm_layout* layout, const str
     return NULL;
 }
 
+static void reduce_move_to(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    struct newm_view* view = newm_view_find(layout, change->view);
+    if(!view) return;
+    newm_view_focus(view);
+    *final = newm_state_copy(layout->state);
+    const struct newm_view_state* s = newm_state_view(*final, view->id);
+    if(!s) return;
+    struct newm_ws_state* ws = newm_state_workspace(*final, s->ws);
+    /* The next part of a window larger than the screen */
+    double free = newm_state_columns(ws, ws->size).free;
+    if(change->flag && s->w > free) ws->i += change->i * free;
+    if(change->flag && s->h > ws->size) ws->j += change->j * ws->size;
+    newm_state_look_at(*final, view->id);
+}
+
+/* Like a swipe this does not change the zoom */
+static struct newm_change* move_to(struct newm_layout* layout, const struct newm_view* view){
+    struct newm_change* change = newm_animate(layout, conf.anim_time, reduce_move_to);
+    change->view = view->id;
+    return change;
+}
+
+/* Reduces the interval to what is visible of it if that is all there is on the screen */
+static void clip(double* at, double* length, double visible_at, double visible_length){
+    double start = max(*at, visible_at), end = min(*at + *length, visible_at + visible_length);
+    if(*length <= visible_length || start >= end) return;
+    *at = start;
+    *length = end - start;
+}
+
 static struct newm_value* move(struct newm_layout* layout, const struct arguments* args){
     int di = number(args, 0, 0.), dj = number(args, 1, 0.);
     if(!di && !dj) return NULL;
@@ -415,10 +447,16 @@ static struct newm_value* move(struct newm_layout* layout, const struct argument
         from.w = ws->pinned_w;
         from.j = ws->j;
         from.h = ws->size;
-    }else if(focused && ((di > 0 && from.i + from.w > ws->i + columns.free) || (di < 0 && from.i < ws->i) ||
+    }else if(s && ((di > 0 && from.i + from.w > ws->i + columns.free) || (di < 0 && from.i < ws->i) ||
             (dj > 0 && from.j + from.h > ws->j + ws->size) || (dj < 0 && from.j < ws->j))){
-        newm_layout_focus_view(layout, focused);
+        struct newm_change* change = move_to(layout, focused);
+        change->i = di;
+        change->j = dj;
+        change->flag = true;
         return NULL;
+    }else if(s && s->is_tiled){
+        clip(&from.i, &from.w, ws->i, columns.free);
+        clip(&from.j, &from.h, ws->j, ws->size);
     }
 
     struct newm_view* best = NULL;
@@ -434,7 +472,7 @@ static struct newm_value* move(struct newm_layout* layout, const struct argument
     }
     /* It is at the end of the wall, wherever that is */
     if(!best && pinned != focused && di == (ws->pinned_right ? 1 : -1)) best = pinned;
-    if(best) newm_layout_focus_view(layout, best);
+    if(best) move_to(layout, best);
     return NULL;
 }
 

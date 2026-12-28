@@ -642,7 +642,7 @@ void newm_state_set_overview_all(struct newm_state* state, bool overview, uint64
     for(size_t i=0; i<state->n_workspaces; i++) newm_state_set_overview(state, state->workspaces[i].handle, overview, focus);
 }
 
-void newm_state_focus(struct newm_state* state, uint64_t id){
+static void look_at(struct newm_state* state, uint64_t id, bool zoom_out){
     const struct newm_view_state* view = newm_state_view(state, id);
     if(!view || view->is_layer || view->hidden) return;
     struct newm_ws_state* ws = newm_state_workspace(state, view->ws);
@@ -658,9 +658,19 @@ void newm_state_focus(struct newm_state* state, uint64_t id){
         j = floor(cj);
         w = h = 1.;
     }
-    ws->size = max(ws->size, max(newm_state_size_for(ws, w), h));
-    ws->i = max(min(ws->i, i), i + w - newm_state_columns(ws, ws->size).free);
-    ws->j = max(min(ws->j, j), j + h - ws->size);
+    if(zoom_out) ws->size = max(ws->size, max(newm_state_size_for(ws, w), h));
+    /* Of what does not fit only a part is visible, without anything next to it */
+    double end_i = i + w - newm_state_columns(ws, ws->size).free, end_j = j + h - ws->size;
+    ws->i = max(min(ws->i, max(i, end_i)), min(i, end_i));
+    ws->j = max(min(ws->j, max(j, end_j)), min(j, end_j));
+}
+
+void newm_state_focus(struct newm_state* state, uint64_t id){
+    look_at(state, id, true);
+}
+
+void newm_state_look_at(struct newm_state* state, uint64_t id){
+    look_at(state, id, false);
 }
 
 void newm_state_settle(struct newm_state* state, int ws){

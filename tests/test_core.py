@@ -91,6 +91,11 @@ class CoreTest(Test):
         self.assertEqual([(e["event"], e["change"]) for e in events],
                          [("window", "new"), ("window", "focus"), ("output", "change"), ("window", "close"), ("shutdown", "exit")])
 
+    def test_previous_socket(self) -> None:
+        self.env["NEWMCTL_SOCKET"] = os.path.join(self.runtime.name, "newmctl-1.sock")
+        self.ctl("version")
+        self.assertNotEqual(self.ctl("-s", self.env["NEWMCTL_SOCKET"], "version", check=False).returncode, 0)
+
     def test_garbage_does_not_break_the_socket(self) -> None:
         path = os.path.join(self.runtime.name, f"newmctl-{self.host.pid}.sock")
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
@@ -170,7 +175,23 @@ class CoreTest(Test):
         self.ctl("output", "HEADLESS-1", "scale", "2")
         self.assertEqual([(o["active"], o["scale"]) for o in self.query("outputs")], [(True, 2)])
 
+    def test_mcp_switch(self) -> None:
+        call = lambda name, **arguments: ("tools/call", {"name": name, "arguments": arguments})
+        failed = lambda *requests: [r["result"]["isError"] for r in self.mcp(*requests)]
+        status = lambda: self.ctl("mcp", "status").stdout.strip()
+        self.assertEqual(status(), "off")
+        self.assertEqual(failed(call("windows"), call("power", on=True), call("windows"), call("power", on=False), call("windows")),
+                         [True, False, False, False, True])
+        self.assertEqual(failed(call("power", on=True), call("windows")), [False, False])
+        self.assertEqual(status(), "off")
+        self.assertEqual(self.ctl("mcp", "toggle").stdout.strip(), "on")
+        self.assertEqual(failed(call("power", on=True), call("windows")), [False, False])
+        self.assertEqual(status(), "on")
+        self.assertEqual(self.ctl("mcp", "toggle").stdout.strip(), "off")
+        self.assertEqual(self.ctl("mcp", "nonsense", check=False).returncode, 1)
+
     def test_mcp(self) -> None:
+        self.ctl("mcp", "on")
         window, child = self.open_input()
         modern = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}
         call = lambda name, **arguments: ("tools/call", {"name": name, "arguments": arguments})

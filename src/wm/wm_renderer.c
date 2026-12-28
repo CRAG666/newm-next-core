@@ -72,12 +72,20 @@ static void matrix_transpose(float mat[static 9], const float a[static 9]) {
     memcpy(mat, transposed, sizeof(transposed));
 }
 
+/* NVIDIA does not define GL_FRAGMENT_PRECISION_HIGH. Without, coordinates are off by up to half a pixel towards the right and the bottom */
+static const char* precision_of(GLuint type, const GLchar* src){
+    GLint range[2], bits = 0;
+    if(type != GL_FRAGMENT_SHADER || !strncmp(src, "#version", 8)) return "";
+    glGetShaderPrecisionFormat(type, GL_HIGH_FLOAT, range, &bits);
+    return bits > 0 ? "#define PRECISION highp\n" : "#define PRECISION mediump\n";
+}
+
 static GLuint compile_shader(struct wlr_gles2_renderer *renderer, GLuint type,
                              const GLchar *src) {
     push_gles2_debug(renderer);
 
     GLuint shader = glCreateShader(type);
-    glShaderSource(shader, 1, &src, NULL);
+    glShaderSource(shader, 2, (const GLchar*[]){ precision_of(type, src), src }, NULL);
     glCompileShader(shader);
 
     GLint ok;
@@ -1432,7 +1440,10 @@ bool wm_blur_cache_create(struct wm_blur_cache* cache, struct wm_renderer* rende
     struct wlr_box buffer_box = *box;
     to_buffer_box(renderer, &buffer_box);
     cache->box = blurred_pixels(renderer->current->renderer_buffers, &buffer_box, radius);
-    bool created = !wlr_box_empty(&cache->box) && create_smooth_target(&cache->frame_buffer, &cache->texture, cache->box.width, cache->box.height);
+    /* It is only copied to and read from */
+    GLuint frame_buffer = 0;
+    bool created = !wlr_box_empty(&cache->box) && create_smooth_target(&frame_buffer, &cache->texture, cache->box.width, cache->box.height);
+    glDeleteFramebuffers(1, &frame_buffer);
     wm_renderer_to_buffer(renderer, renderer->selected_buffer);
     return created;
 #else
@@ -1445,10 +1456,9 @@ void wm_blur_cache_destroy(struct wm_blur_cache* cache, struct wm_renderer* rend
     if(!cache->texture) return;
     struct wlr_egl_context prev_ctx;
     if(!wlr_egl_make_current(gles2_get_renderer(renderer->wlr_renderer)->egl, &prev_ctx)) return;
-    glDeleteFramebuffers(1, &cache->frame_buffer);
     glDeleteTextures(1, &cache->texture);
     wlr_egl_restore_context(&prev_ctx);
-    cache->frame_buffer = cache->texture = 0;
+    cache->texture = 0;
 #endif
 }
 

@@ -1,9 +1,5 @@
 
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
+precision PRECISION float;
 
 /*
  * Color (4), then in logical pixels: blur, offset x, offset y

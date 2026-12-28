@@ -5,11 +5,7 @@ import sys
 base = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'texture')
 output, *names = sys.argv[1:]
 
-PRECISION = """#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
+PRECISION = """precision PRECISION float;
 """
 
 # In the order of wm_renderer_add_texture_shaders

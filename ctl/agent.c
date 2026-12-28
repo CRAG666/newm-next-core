@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <cairo.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <stdbool.h>
@@ -33,6 +34,39 @@ static double now_seconds(void){
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return now.tv_sec + now.tv_nsec / 1e9;
+}
+
+/*
+ * Whether agents may use the desktop, for all of them until logging out. There is a file as long as they may
+ */
+static char* get_switch_path(void){
+    char* path;
+    if(asprintf(&path, "%s/newmctl-mcp", get_runtime_dir()) < 0) die("Out of memory");
+    return path;
+}
+
+static bool is_switched_on(void){
+    char* path = get_switch_path();
+    bool on = !access(path, F_OK);
+    free(path);
+    return on;
+}
+
+static bool switch_to(bool on){
+    char* path = get_switch_path();
+    int fd = on ? open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600) : -1;
+    bool success = on ? fd >= 0 : !unlink(path) || errno == ENOENT;
+    if(fd >= 0) close(fd);
+    free(path);
+    return success;
+}
+
+int agent_switch(const char* word){
+    bool status = !strcmp(word, "status"), toggle = !strcmp(word, "toggle"), on = !strcmp(word, "on");
+    if(!status && !toggle && !on && strcmp(word, "off")) die("Expected on, off, toggle or status");
+    if(!status && !switch_to(toggle ? !is_switched_on() : on)) die("Could not switch it: %m");
+    puts(is_switched_on() ? "on" : "off");
+    return EXIT_SUCCESS;
 }
 
 /*
@@ -277,6 +311,7 @@ enum { PARSE_ERROR = -32700, INVALID_REQUEST = -32600, UNKNOWN_METHOD = -32601, 
 
 static const char instructions[] =
     "newm is the Wayland compositor of this desktop: Windows are tiles on an endless wall, the screen shows a part of it. "
+    "It is off by default: Turn it on with 'power' once the task needs the desktop, and off again as soon as you are done with it. "
     "Start with 'windows' to see what is open, or 'open' to start a program. 'screenshot' of a window works even if it is not visible, "
     "and its pixels are the coordinates for click, drag, scroll and hover. Prefer the keyboard where it is quicker, e.g. ctrl+l and typing "
     "an address in a browser. Move and resize several windows at once with 'arrange'. "
@@ -658,6 +693,16 @@ static bool run_action(struct call* call){
     return !json_object_get_boolean(get(call->arguments, "screenshot")) || add_picture(call, take_screen(call->connection, PICTURE_SIDE, &call->error));
 }
 
+static bool switched_on_here = false; // By the agent, and not turned off by it
+
+static bool run_power(struct call* call){
+    bool on = json_object_get_boolean(get(call->arguments, "on"));
+    switched_on_here = on && (switched_on_here || !is_switched_on());
+    if(!switch_to(on)) return asprintf(&call->error, "Could not switch it: %m") < 0;
+    add_text(call, on ? "The tools can be used now. Turn them off as soon as you are done" : "Off");
+    return true;
+}
+
 #define WINDOW "\"window\": {\"type\": \"integer\", \"description\": \"id of the window\"}"
 #define POINT "\"x\": {\"type\": \"number\", \"description\": \"Pixels of the screenshot of the window, from the left\"}, " \
     "\"y\": {\"type\": \"number\", \"description\": \"From the top\"}"
@@ -672,6 +717,8 @@ static const struct tool {
     bool reads_only;
     bool (*run)(struct call* call);
 } tools[] = {
+    { "power", "Turn the other tools on before using the desktop, and off as soon as you are done with it. They are off by default.",
+        SCHEMA("\"on\": {\"type\": \"boolean\"}", "\"on\""), false, run_power },
     { "windows", "List all open windows, topmost first: id, title, app, block (group), whether it is visible, focused etc. rect is the place on the "
         "screen in pixels, size the one of the window itself. i, j, w, h are column, row, width and height in tiles "
         "(w and h in pixels if floating). marks are names given to it, hidden ones are in the scratchpad until they are focused, "
@@ -766,6 +813,9 @@ static struct json_object* call_tool(const char* path, const struct tool* tool, 
     struct json_object* schema = parse_constant(tool->schema);
     struct call call = { .arguments = arguments ? arguments : none, .content = json_object_new_array(), .scale = 1. };
     call.error = check_arguments(call.arguments, schema);
+    if(!call.error && tool->run != run_power && !is_switched_on()){
+        call.error = strdup("The tools for the desktop are off. If the task needs them, turn them on with 'power', and off again when you are done");
+    }
     bool success = false;
     if(!call.error){
         /* Each time, as newm may have been restarted */
@@ -911,5 +961,6 @@ int agent_serve_mcp(const char* path){
         json_object_put(message);
     }
     free(line);
+    if(switched_on_here && !switch_to(false)) die("Could not switch it off: %m");
     return EXIT_SUCCESS;
 }

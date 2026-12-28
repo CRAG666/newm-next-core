@@ -16,6 +16,7 @@
 #include "wm/wm_idle_inhibit.h"
 #include "wm/wm_ipc.h"
 #include "wm/wm_layout.h"
+#include "wm/wm_memory.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_server.h"
 #include "wm/wm_session_lock.h"
@@ -30,6 +31,7 @@ void wm_init(struct wm_config *config) {
     if (wm.server)
         return;
 
+    wm_memory_init();
     wlr_log_init(config->debug ? WLR_DEBUG : WLR_INFO, NULL);
     wm.server = calloc(1, sizeof(struct wm_server));
     wm_server_init(wm.server, config);

@@ -151,8 +151,7 @@ static void handle_map(struct wl_listener* listener, void* data){
     /* Its surfaces have not been told about their outputs yet */
     wm_layout_refresh_content_outputs(view->super.super.wm_server->wm_layout, &view->super.super);
 
-    /* The frontend gets to know about this with the next frame - there has to be one, even if there is nothing to be seen (yet) */
-    wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
+    wm_view_mapping_changed(&view->super);
 }
 
 
@@ -160,7 +159,7 @@ static void handle_unmap(struct wl_listener* listener, void* data){
     struct wm_view_layer* view = wl_container_of(listener, view, unmap);
     view->super.mapped = false;
     view->configured = false;
-    wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
+    wm_view_mapping_changed(&view->super);
 }
 
 static void handle_destroy(struct wl_listener* listener, void* data){

@@ -122,6 +122,8 @@ void newm_state_set_overview(struct newm_state* state, int ws, bool overview, ui
 void newm_state_set_overview_all(struct newm_state* state, bool overview, uint64_t focus);
 /* Move the viewpoint such that this one is visible */
 void newm_state_focus(struct newm_state* state, uint64_t id);
+/* The same without zooming out: Of a window larger than the screen only a part is visible */
+void newm_state_look_at(struct newm_state* state, uint64_t id);
 void newm_state_enter_fullscreen(struct newm_state* state, uint64_t id);
 void newm_state_leave_fullscreen(struct newm_state* state, int ws, bool stay);
 

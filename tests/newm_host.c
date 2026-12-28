@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "newm/newm.h"
+#include "wm/wm.h"
 
 static struct newm_value* print(void* data, size_t argc, struct newm_value* const* argv){
     struct newm_value* line = newm_list();
@@ -54,11 +55,36 @@ static struct newm_value* load(const char* path, char** error){
     return NULL;
 }
 
+/* Three fingers on the touchpad moving by dx, dy, or lifted without arguments */
+static void swipe(const struct newm_value* given){
+    static bool is_down = false;
+    struct wm* wm = get_wm();
+    if(newm_length(given) < 3){
+        struct wlr_pointer_swipe_end_event end = { 0 };
+        wm->callback_gesture_swipe_end(&end);
+        is_down = false;
+        return;
+    }
+    struct wlr_pointer_swipe_begin_event begin = { .fingers = 3 };
+    struct wlr_pointer_swipe_update_event update = {
+        .fingers = 3, .dx = newm_to_number(newm_at(given, 1), 0.), .dy = newm_to_number(newm_at(given, 2), 0.)
+    };
+    if(!is_down) wm->callback_gesture_swipe_begin(&begin);
+    wm->callback_gesture_swipe_update(&update);
+    is_down = true;
+}
+
 static struct newm_value* eval(const char* code, char** error){
     struct json_object* json = json_tokener_parse(code);
     struct newm_value* given = newm_from_json(json), *arguments = newm_list();
     json_object_put(json);
     const char* name = newm_to_string(newm_at(given, 0), "");
+    if(!strcmp(name, "swipe")){
+        swipe(given);
+        newm_unref(given);
+        newm_unref(arguments);
+        return NULL;
+    }
     for(size_t i=1; i<newm_length(given); i++){
         struct newm_value* item = newm_at(given, i);
         newm_list_add(arguments, strcmp(newm_to_string(item, ""), "print") ? newm_ref(item) : new_print(name));

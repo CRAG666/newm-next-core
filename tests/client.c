@@ -156,9 +156,18 @@ static void handle_exact_scale(void* data, struct wp_fractional_scale_v1* object
 }
 static const struct wp_fractional_scale_v1_listener exact_scale_listener = { .preferred_scale = handle_exact_scale };
 
+static bool is_slow;
 static void surface_configure(void* data, struct xdg_surface* xdg_surface, uint32_t serial){
     if(toplevel_width > 0 && !preferred_scale) die("Got a size before the scale");
     xdg_surface_ack_configure(xdg_surface, serial);
+    if(is_slow){
+        /* Its size is known long before there is anything to display */
+        is_slow = false;
+        xdg_surface_set_window_geometry(xdg_surface, 0, 0, toplevel_width, toplevel_height);
+        wl_surface_commit(surface);
+        wl_display_flush(display);
+        usleep(400000);
+    }
     if(viewport) show_pattern();
     else show(toplevel_width > 0 ? toplevel_width : 100, toplevel_height > 0 ? toplevel_height : 100);
 }
@@ -466,6 +475,10 @@ int main(int argc, char** argv){
     if(!strcmp(argv[1], "window") && argc == 4){
         title = argv[2];
         color = strtoul(argv[3], NULL, 16);
+        run_window();
+    }else if(!strcmp(argv[1], "slow") && argc == 3){
+        title = argv[2];
+        is_slow = true;
         run_window();
     }else if(!strcmp(argv[1], "pattern") && argc == 3){
         title = argv[2];

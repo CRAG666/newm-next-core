@@ -74,6 +74,9 @@ void wm_view_track_surfaces(struct wm_view* view);
  */
 void wm_view_before_commit(struct wm_view* view, struct wlr_surface* surface, int offset_x, int offset_y, int width, int height);
 
+/* Its size possibly does not change along with it, so nothing else would tell the frontend */
+void wm_view_mapping_changed(struct wm_view* view);
+
 void wm_view_set_inhibiting_idle(struct wm_view* view, bool inhibiting_idle);
 bool wm_view_is_inhibiting_idle(struct wm_view* view);
 

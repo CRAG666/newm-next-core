@@ -137,7 +137,7 @@ Some basic appearence and animation related configuration:
 | `scratchpad.minimize` | `False` | Bool: Windows minimizing themselves go there, otherwise this is ignored |
 | `jump.keys` | `'asdfghjkl'` | String: Keys for the labels of [jump](./actions.md#jump), at least two |
 | `jump.color` | `'#19CEEBF0'` | Color of the labels, `'#00000000'` for nothing but the text |
-| `jump.text_color` | | Color of the text. By default dark or white, whichever is readable on `jump.color` - white if that is transparent |
+| `jump.text_color` | | Color of the text. By default dark or white, whichever is readable on `jump.color` - white with a dark outline if that is transparent |
 | `jump.font`, `jump.font_size` | `'Inter'`, `28` | Font of the labels |
 | `jump.radius` | | Number: Radius of their corners (pixels), `0` for none. By default they are as round as possible |
 | `corner_radius`                 | `18`          | Number: Radius of blacked out corners of display (0 to disable)                                                                                                                    |
@@ -170,7 +170,7 @@ Also a border highlight can be displayed around focused windows:
 |`focus.gradient.angle`           |`0`            | Angle (in deg) that will be applied to the gradient      |
 |`focus.gradient.turn`            |`180`          | The gradient turns by this angle (in deg) when the focus changes, `0` to disable |
 |`focus.gradient.turn_time`       |`0.8`          | Seconds it takes to do so |
-|`focus.gradient.loop`            |`False`        | The gradient turns all the time (it pauses after two minutes without any input) |
+|`focus.gradient.loop`            |`False`        | The gradient turns all the time (it pauses while the screen is off or locked) |
 |`focus.gradient.loop_time`       |`6`            | Seconds for a whole turn, below 0 the other way round |
 |`focus.reactive`                 |`False`        | The border lights up where the cursor gets close to it, with or without a gradient |
 |`focus.reactive_distance`        |`200`          | Pixels from which on it does |

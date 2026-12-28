@@ -423,7 +423,9 @@ void newm_focus_update(struct newm_layout* layout, struct newm_view* view, const
 void newm_focus_clear(struct newm_layout* layout);
 void newm_focus_animate(struct newm_layout* layout, const struct newm_state* from, const struct newm_state* to, double duration);
 void newm_focus_motion(struct newm_layout* layout);
-bool newm_focus_tick(struct newm_layout* layout); // Whether it has to be called again, about 30 times per second
+#define NEWM_TICK (1. / 30.)
+bool newm_focus_loops(struct newm_layout* layout); // Whether the gradient is turning
+double newm_focus_tick(struct newm_layout* layout); // Seconds until it has to be called again, 0 if it does not
 
 /*
  * blocks.c

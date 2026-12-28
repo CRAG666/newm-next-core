@@ -81,11 +81,13 @@ static int connect_only_instance(const char** error){
     return found;
 }
 
+/* Programs which are still there after newm was started again only know about the previous one */
 int connect_to(const char* path, const char** error){
-    if(!path) path = getenv("NEWMCTL_SOCKET");
-    if(!path) return connect_only_instance(error);
+    const char* known = path ? path : getenv("NEWMCTL_SOCKET");
+    int fd = known ? try_connect(known) : -1;
+    if(fd >= 0 || !path) return fd >= 0 ? fd : connect_only_instance(error);
     *error = "Could not connect to newm";
-    return try_connect(path);
+    return -1;
 }
 
 struct connection open_connection(const char* path){

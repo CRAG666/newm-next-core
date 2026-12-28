@@ -1,6 +1,10 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "wm/wm.h"
+#include "wm/wm_layout.h"
+#include "wm/wm_server.h"
+
 #include "layout.h"
 #include "minmax.h"
 
@@ -9,11 +13,25 @@
  */
 #define REACTIVE_MARGIN 14. // Space for its glow
 #define LIGHT_INTERVAL .008 // The cursor possibly reports more often than there are frames
-#define LOOP_IDLE 120. // Nobody looks at it anymore after some time without any input
+#define LOOP_STEP (1. / 255.) // A display does not show less, so none of the frames is missed
+#define LOOP_MIN_INTERVAL (1. / 60.)
+#define LOOP_MAX_INTERVAL NEWM_TICK
 
 static bool has_gradient(void){
     return *newm_to_string(conf.focus_primary, "") || *newm_to_string(conf.focus_secondary, "") ||
         newm_type(conf.focus_primary) == NEWM_LIST || newm_type(conf.focus_secondary) == NEWM_LIST;
+}
+
+static double difference(double a, double alpha_a, double b, double alpha_b){
+    return fabs(a * alpha_a - b * alpha_b);
+}
+
+/* The gradient changes most in the corners, half of a diagonal away from its center */
+static double loop_interval(double period){
+    struct newm_color a = newm_color(conf.focus_primary, ""), b = newm_color(conf.focus_secondary, "");
+    double most = max(difference(a.r, a.a, b.r, b.a), max(difference(a.g, a.a, b.g, b.a), difference(a.b, a.a, b.b, b.a)));
+    double speed = most * M_SQRT1_2 * 2. * M_PI / fabs(period);
+    return min(LOOP_MAX_INTERVAL, max(LOOP_MIN_INTERVAL, LOOP_STEP / max(speed, 1e-6)));
 }
 
 static double turn_progress(const struct newm_layout* layout){
@@ -48,7 +66,7 @@ static void update_primitive(struct newm_widget* widget){
     }else{
         a = b = newm_color(conf.focus_color, "#19CEEB55");
     }
-    float params[16] = { a.r, a.g, a.b, a.a, b.r, b.g, b.b, b.a, angle, widget->border.radius * scale, conf.focus_width * scale };
+    float params[16] = { a.r, a.g, a.b, a.a, b.r, b.g, b.b, b.a, angle, widget->border.radius * scale, ceil(conf.focus_width * scale) }; // Whole pixels, it would not reach the window otherwise
     if(!conf.focus_reactive){
         newm_widget_primitive(widget, "rounded_corners_border", 0, NULL, 11, params);
         return;
@@ -228,7 +246,12 @@ void newm_focus_motion(struct newm_layout* layout){
     }
 }
 
-bool newm_focus_tick(struct newm_layout* layout){
+bool newm_focus_loops(struct newm_layout* layout){
+    return conf.focus_loop && has_gradient() && layout->focus.view && !layout->focus.hidden && !wl_list_empty(&layout->borders) &&
+        !newm_layout_is_locked(layout) && wm_layout_is_on(get_wm()->server->wm_layout);
+}
+
+double newm_focus_tick(struct newm_layout* layout){
     if(layout->focus.light_pending){
         layout->focus.light_pending = false;
         newm_layout_request_frame();
@@ -239,8 +262,7 @@ bool newm_focus_tick(struct newm_layout* layout){
     wl_list_for_each(border, &layout->borders, group_link) animated |= border->anim.active;
     /* Frames only follow from changes, make sure it does not get stuck if there is hardly any */
     if(animated) newm_layout_request_frame();
-    if(!conf.focus_loop || !has_gradient() || now - layout->last_activity > LOOP_IDLE || newm_layout_is_locked(layout)) return animated;
-    if(!layout->focus.view || layout->focus.hidden || wl_list_empty(&layout->borders)) return animated;
+    if(!newm_focus_loops(layout)) return animated ? NEWM_TICK : 0.;
 
     /* After a break it carries on from where it has been */
     double period = fabs(conf.focus_loop_time) >= .5 ? conf.focus_loop_time : 6.;
@@ -248,5 +270,5 @@ bool newm_focus_tick(struct newm_layout* layout){
     layout->focus.looped = now;
     wl_list_for_each(border, &layout->borders, group_link) border->damaged = true;
     newm_layout_request_frame();
-    return true;
+    return animated ? NEWM_TICK : loop_interval(period);
 }

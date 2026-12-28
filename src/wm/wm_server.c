@@ -59,10 +59,10 @@
 #include "wm/wm_view.h"
 #include "wm/wm_drag.h"
 
+#define DEFAULT_REFRESH 60000 // mHz
 #define TRIM_DELAY_MS 10000
-/* There is always something blinking or ticking: With only a few frames, it is done once a minute as well */
-#define TRIM_CALM_FRAMES 50
-#define TRIM_CALM_INTERVAL 6 // Delays
+/* There is always something blinking or ticking, do not wait for it to stop */
+#define TRIM_BUSY_INTERVAL 6 // Delays
 
 
 /*
@@ -345,10 +345,13 @@ static int callback_timer_handler(void* data){
     if(server->constant_damage_mode == -1){
         wm_layout_schedule_frame(server->wm_layout);
         server->constant_damage_mode = 1;
+        server->updating = wm_layout_get_refresh_output(server->wm_layout) >= 0;
     }else{
         DEBUG_PERFORMANCE(py_start, 0);
         wm_layout_start_update(server->wm_layout);
+        server->in_update = true;
         wm_callback_update();
+        server->in_update = false;
         if(server->constant_damage_mode == 1 && wm_layout_get_refresh_output(server->wm_layout) < 0){
             wm_layout_schedule_frame(server->wm_layout);
         }
@@ -362,8 +365,7 @@ static int callback_timer_handler(void* data){
 
 static int handle_trim(void* data){
     struct wm_server* server = data;
-    bool calm = server->drawn <= TRIM_CALM_FRAMES && server->untrimmed >= TRIM_CALM_INTERVAL;
-    if(!server->drawn || calm || !server->untrimmed){
+    if(!server->drawn || server->untrimmed >= TRIM_BUSY_INTERVAL || !server->untrimmed){
         wm_memory_trim();
         server->untrimmed = 0;
     }
@@ -392,6 +394,18 @@ static void apply_constant_damage_mode(struct wm_server* server, int mode){
     }
 }
 
+static void handle_update_idle(void* data){
+    struct wm_server* server = data;
+    server->update_idle = NULL;
+    callback_timer_handler(server);
+}
+
+/* Waking up once more is only needed for an update asking for the next one, which would keep the event loop busy forever */
+static void request_update(struct wm_server* server){
+    if(server->in_update) wl_event_source_timer_update(server->callback_timer, 1);
+    else if(!server->update_idle) server->update_idle = wl_event_loop_add_idle(server->wl_event_loop, handle_update_idle, server);
+}
+
 static int handle_damage_request(int fd, uint32_t mask, void* data){
     struct wm_server* server = data;
 
@@ -401,7 +415,7 @@ static int handle_damage_request(int fd, uint32_t mask, void* data){
     int mode = atomic_exchange(&server->damage_mode_requested, -1);
     bool update = atomic_exchange(&server->damage_update_requested, false);
     if(mode >= 0) apply_constant_damage_mode(server, mode);
-    if(update) wl_event_source_timer_update(server->callback_timer, 1);
+    if(update) request_update(server);
 
     return 0;
 }
@@ -411,6 +425,12 @@ static int handle_damage_request(int fd, uint32_t mask, void* data){
  * Changing a timer while it is dispatching corrupts its timers
  */
 void wm_server_set_constant_damage_mode(struct wm_server* server, int mode){
+    if(pthread_equal(pthread_self(), server->thread)){
+        if(mode == 0 || mode == 1) apply_constant_damage_mode(server, mode);
+        if(mode != 0) request_update(server);
+        return;
+    }
+
     /* An update is due even if the mode is left again right away */
     if(mode != 0) atomic_store(&server->damage_update_requested, true);
     if(mode == 0 || mode == 1) atomic_store(&server->damage_mode_requested, mode);
@@ -595,6 +615,10 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->callback_timer = wl_event_loop_add_timer(
         server->wl_event_loop, callback_timer_handler, server);
 
+    server->thread = pthread_self();
+    server->in_update = false;
+    server->update_idle = NULL;
+
     server->trim_timer = wl_event_loop_add_timer(server->wl_event_loop, handle_trim, server);
     server->trim_pending = false;
     server->drawn = server->untrimmed = 0;
@@ -639,6 +663,7 @@ void wm_server_destroy(struct wm_server* server){
     free(server->wm_ipc);
     server->wm_ipc = NULL;
 
+    if(server->update_idle) wl_event_source_remove(server->update_idle);
     wl_event_source_remove(server->callback_timer);
     wl_event_source_remove(server->trim_timer);
     wl_event_source_remove(server->damage_request_source);
@@ -795,6 +820,13 @@ void wm_server_schedule_update(struct wm_server* server, struct wm_output* from_
     if(server->updating && from_output->key == wm_layout_get_refresh_output(server->wm_layout)){
         wl_event_source_timer_update(server->callback_timer, 1);
     }
+}
+
+/* Something is moving, it only did not get far enough to be drawn. Nothing but the time tells when to go on */
+void wm_server_schedule_update_without_frame(struct wm_server* server, struct wm_output* from_output){
+    if(server->constant_damage_mode != 1 || !server->updating || from_output->key != wm_layout_get_refresh_output(server->wm_layout)) return;
+    int refresh = from_output->wlr_output->refresh > 0 ? from_output->wlr_output->refresh : DEFAULT_REFRESH;
+    wl_event_source_timer_update(server->callback_timer, 1000000 / refresh + 1);
 }
 
 void wm_server_set_locked(struct wm_server* server, double lock_perc){

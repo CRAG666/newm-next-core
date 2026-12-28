@@ -94,7 +94,6 @@ bool wm_renderer_buffers_ensure(struct wm_renderer* renderer, struct wm_output* 
 
 /* What is behind a window, blurred at half the resolution of the output */
 struct wm_blur_cache {
-    unsigned int frame_buffer;
     unsigned int texture;
     struct wlr_box box; // In pixels of the first downsample buffer
 };
