@@ -106,7 +106,8 @@ static bool lines_equal(struct newm_lines a, struct newm_lines b){
 static bool workspace_equal(const struct newm_ws_state* a, const struct newm_ws_state* b){
     return a->handle == b->handle && a->i == b->i && a->j == b->j && a->size == b->size && a->size_origin == b->size_origin &&
         lines_equal(a->rows, b->rows) && lines_equal(a->cols, b->cols) &&
-        a->pinned == b->pinned && a->pinned_right == b->pinned_right && a->loose == b->loose &&
+        a->pinned == b->pinned && a->pinned_right == b->pinned_right && a->pinned_w == b->pinned_w &&
+        a->lost_cols == b->lost_cols && a->lost_rows == b->lost_rows && a->loose == b->loose &&
         a->fullscreen == b->fullscreen && !memcmp(&a->before_fullscreen, &b->before_fullscreen, sizeof(a->before_fullscreen)) &&
         a->overview == b->overview && !memcmp(&a->before_overview, &b->before_overview, sizeof(a->before_overview)) &&
         a->top_bar_dy == b->top_bar_dy && a->bottom_bar_dy == b->bottom_bar_dy &&
@@ -233,18 +234,21 @@ struct newm_extent newm_state_extent(const struct newm_state* state, int ws){
     return isinf(extent.min_i) ? (struct newm_extent){ 0 } : extent;
 }
 
-struct newm_covered newm_state_covered(const struct newm_state* state, const struct newm_ws_state* ws){
-    const struct newm_view_state* pinned = ws->pinned ? newm_state_view(state, ws->pinned) : NULL;
-    if(!pinned || ws->fullscreen || ws->size <= pinned->w) return (struct newm_covered){ 0 };
-    return ws->pinned_right ? (struct newm_covered){ .right = pinned->w } : (struct newm_covered){ .left = pinned->w };
+struct newm_columns newm_state_columns(const struct newm_ws_state* ws, double size){
+    if(!ws->pinned || ws->fullscreen) return (struct newm_columns){ .free = size, .total = size };
+    /* Windows keep their aspect ratio in an overview */
+    double base = ws->overview ? ws->before_overview.size : size;
+    double total = ws->pinned_w + max(1., base - ceil(ws->pinned_w));
+    total = max(ws->pinned_w + 1., total * size / base);
+    return (struct newm_columns){
+        .left = ws->pinned_right ? 0. : ws->pinned_w, .right = ws->pinned_right ? ws->pinned_w : 0.,
+        .free = total - ws->pinned_w, .total = total
+    };
 }
 
-struct newm_extent newm_state_reach(const struct newm_state* state, int ws){
-    struct newm_extent extent = newm_state_extent(state, ws);
-    struct newm_covered covered = newm_state_covered(state, newm_state_workspace(state, ws));
-    extent.min_i -= covered.left;
-    extent.max_i += covered.right;
-    return extent;
+double newm_state_size_for(const struct newm_ws_state* ws, double w){
+    bool narrower = ws->pinned && !ws->fullscreen && w > 1.;
+    return narrower ? w + ceil(ws->pinned_w) : w;
 }
 
 bool newm_state_is_tile_free(const struct newm_state* state, int ws, int i, int j){
@@ -348,7 +352,25 @@ static size_t find_gaps(struct range* used, size_t n){
     return number_ranges(used, n_gaps);
 }
 
-static void remove_empty_lines(struct newm_state* state, const struct newm_ws_state* ws){
+/* The place of the pinned window counts as empty: Remember which of its lines are removed */
+static void remove_from_place(double* position, double extent, uint32_t* lost, const struct range* ranges, size_t n){
+    int at = rint(*position), before = count_lines(ranges, n, at - 1.), up_to = before;
+    for(int line=0; line<min(extent, 32.); line++){
+        if(*lost & UINT32_C(1) << line) continue;
+        int including = count_lines(ranges, n, at++);
+        if(including > up_to) *lost |= UINT32_C(1) << line;
+        up_to = including;
+    }
+    *position -= before;
+}
+
+/* Where something is once the lost lines are back */
+static double with_lost(double position, double place, uint32_t lost){
+    for(int line=0; lost; line++, lost >>= 1) if(lost & 1 && position >= place + line) position += 1.;
+    return position;
+}
+
+static void remove_empty_lines(struct newm_state* state, struct newm_ws_state* ws){
     struct range* cols = allocate(2 * state->n_views, sizeof(struct range));
     struct range* rows = cols + state->n_views;
     size_t n = 0;
@@ -368,7 +390,12 @@ static void remove_empty_lines(struct newm_state* state, const struct newm_ws_st
     if(n_cols || n_rows){
         for(size_t v=0; v<state->n_views; v++){
             struct newm_view_state* s = &state->views[v];
-            if(s->ws != ws->handle || s->id == ws->pinned) continue;
+            if(s->ws != ws->handle) continue;
+            if(s->id == ws->pinned){
+                remove_from_place(&s->i, s->w, &ws->lost_cols, cols, n_cols);
+                remove_from_place(&s->j, s->h, &ws->lost_rows, rows, n_rows);
+                continue;
+            }
             remove_from(&s->i, &s->w, cols, n_cols);
             remove_from(&s->j, &s->h, rows, n_rows);
         }
@@ -379,14 +406,14 @@ static void remove_empty_lines(struct newm_state* state, const struct newm_ws_st
 void newm_state_constrain(struct newm_state* state, int ws){
     struct newm_ws_state* s = newm_state_workspace(state, ws);
     if(s->loose) return;
-    struct newm_extent extent = newm_state_reach(state, ws);
+    struct newm_extent extent = newm_state_extent(state, ws);
     double min_i = floor(extent.min_i), min_j = floor(extent.min_j), max_i = ceil(extent.max_i), max_j = ceil(extent.max_j);
-    double i_size = max_i - min_i + 1., j_size = max_j - min_j + 1.;
+    double i_size = max_i - min_i + 1., j_size = max_j - min_j + 1., cols = newm_state_columns(s, s->size).free;
 
-    if(s->size > i_size){
-        s->i = min_i + .5 * i_size - .5 * s->size;
+    if(cols > i_size){
+        s->i = min_i + .5 * i_size - .5 * cols;
     }else{
-        s->i = min(max(s->i, min_i), max_i - s->size + 1.);
+        s->i = min(max(s->i, min_i), max_i - cols + 1.);
     }
     if(s->size > j_size){
         s->j = min_j + .5 * j_size - .5 * s->size;
@@ -404,11 +431,11 @@ void newm_state_constrain_all(struct newm_state* state){
 static void insert_line(struct newm_state* state, struct newm_ws_state* ws, bool row, int at){
     for(size_t v=0; v<state->n_views; v++){
         struct newm_view_state* s = &state->views[v];
-        if(s->ws != ws->handle || s->id == ws->pinned) continue;
+        if(s->ws != ws->handle) continue;
         double* position = row ? &s->j : &s->i;
         double* extent = row ? &s->h : &s->w;
         if(*position >= at) *position += 1.;
-        else if(*position + *extent - 1. >= at) *extent += 1.;
+        else if(s->id != ws->pinned && *position + *extent - 1. >= at) *extent += 1.;
     }
     struct newm_lines* lines = row ? &ws->rows : &ws->cols;
     lines->at = realloc(lines->at, (lines->n + 1) * sizeof(int));
@@ -430,7 +457,12 @@ static void remove_intermediate(struct newm_state* state, struct newm_ws_state* 
     struct range* rows = lines_to_ranges(ws->rows);
     for(size_t v=0; v<state->n_views; v++){
         struct newm_view_state* s = &state->views[v];
-        if(s->ws != ws->handle || s->id == ws->pinned) continue;
+        if(s->ws != ws->handle) continue;
+        if(s->id == ws->pinned){
+            s->i -= count_lines(cols, ws->cols.n, s->i - 1.);
+            s->j -= count_lines(rows, ws->rows.n, s->j - 1.);
+            continue;
+        }
         remove_from(&s->i, &s->w, cols, ws->cols.n);
         remove_from(&s->j, &s->h, rows, ws->rows.n);
     }
@@ -573,9 +605,10 @@ void newm_state_set_overview(struct newm_state* state, int ws, bool overview, ui
     if(!s || s->overview == overview) return;
 
     if(overview){
-        struct newm_extent extent = newm_state_reach(state, ws);
+        struct newm_extent extent = newm_state_extent(state, ws);
+        struct newm_columns columns = newm_state_columns(s, s->size);
         double width = extent.max_i - extent.min_i + 1., height = extent.max_j - extent.min_j + 1.;
-        double size = max(width, height) + 2.;
+        double size = max((width + columns.left + columns.right + 2.) * s->size / columns.total, height + 2.);
 
         s->overview = true;
         s->before_overview.i = s->i;
@@ -585,7 +618,7 @@ void newm_state_set_overview(struct newm_state* state, int ws, bool overview, ui
         s->before_overview.top_bar_dy = s->top_bar_dy;
         s->before_overview.bottom_bar_dy = s->bottom_bar_dy;
 
-        s->i = extent.min_i - (size - width) / 2.;
+        s->i = extent.min_i - (newm_state_columns(s, size).free - width) / 2.;
         s->j = extent.min_j - (size - height) / 2.;
         s->size_origin = s->size;
         s->size = size;
@@ -613,23 +646,20 @@ void newm_state_focus(struct newm_state* state, uint64_t id){
     const struct newm_view_state* view = newm_state_view(state, id);
     if(!view || view->is_layer || view->hidden) return;
     struct newm_ws_state* ws = newm_state_workspace(state, view->ws);
-    if(ws->pinned == id){
-        ws->size = max(ws->size, view->w + 1.);
-        return;
-    }
+    if(ws->pinned == id) return;
 
-    struct newm_covered covered = newm_state_covered(state, ws);
+    struct newm_columns columns = newm_state_columns(ws, ws->size);
     double i = view->i, j = view->j, w = view->w, h = view->h;
     if(!view->is_tiled){
         /* It does not have to be visible as a whole */
-        double ci = view->float_i + view->float_w * ws->size / ws->width / 2., cj = view->float_j + view->float_h * ws->size / ws->height / 2.;
-        if(ws->i + covered.left <= ci && ci <= ws->i + ws->size - covered.right && ws->j <= cj && cj <= ws->j + ws->size) return;
+        double ci = view->float_i + view->float_w * columns.total / ws->width / 2., cj = view->float_j + view->float_h * ws->size / ws->height / 2.;
+        if(ws->i <= ci && ci <= ws->i + columns.free && ws->j <= cj && cj <= ws->j + ws->size) return;
         i = floor(ci);
         j = floor(cj);
         w = h = 1.;
     }
-    ws->size = max(ws->size, max(w + covered.left + covered.right, h));
-    ws->i = max(min(ws->i, i - covered.left), i + w + covered.right - ws->size);
+    ws->size = max(ws->size, max(newm_state_size_for(ws, w), h));
+    ws->i = max(min(ws->i, i), i + w - newm_state_columns(ws, ws->size).free);
     ws->j = max(min(ws->j, j), j + h - ws->size);
 }
 
@@ -646,6 +676,10 @@ void newm_state_settle(struct newm_state* state, int ws){
 void newm_state_pin(struct newm_state* state, uint64_t id, bool right){
     struct newm_view_state* view = newm_state_view(state, id);
     struct newm_ws_state* ws = newm_state_workspace(state, view->ws);
+    if(ws->pinned == id){
+        ws->pinned_right = right;
+        return;
+    }
     newm_state_unpin(state, ws->handle);
     view->is_tiled = false;
     view->float_w = view->float_h = 0.;
@@ -653,38 +687,67 @@ void newm_state_pin(struct newm_state* state, uint64_t id, bool right){
     view->stack_len = 1;
     ws->pinned = id;
     ws->pinned_right = right;
-    ws->size = max(ws->size, view->w + 1.);
+    ws->pinned_w = view->w;
+    ws->lost_cols = ws->lost_rows = 0;
+    /* What is visible next to it stays where it is */
+    if(!right) ws->i += ws->size - newm_state_columns(ws, ws->size).free;
 }
 
-/* It gets the place on the wall where it is displayed, everything visible stays where it is */
-void newm_state_unpin(struct newm_state* state, int ws){
-    struct newm_ws_state* s = newm_state_workspace(state, ws);
-    struct newm_view_state* pinned = s->pinned ? newm_state_view(state, s->pinned) : NULL;
-    if(!pinned) return;
-    struct newm_covered covered = newm_state_covered(state, s);
-    double at = rint(s->pinned_right ? s->i + s->size - covered.right : s->i + covered.left);
+static bool is_place_free(const struct newm_state* state, const struct newm_ws_state* ws, const struct newm_view_state* pinned){
+    for(size_t v=0; v<state->n_views; v++){
+        const struct newm_view_state* s = &state->views[v];
+        if(s->ws != ws->handle || !s->is_tiled || s->swallowed) continue;
+        double i = with_lost(s->i, pinned->i, ws->lost_cols), j = with_lost(s->j, pinned->j, ws->lost_rows);
+        if(i < pinned->i + pinned->w && i + s->w > pinned->i && j < pinned->j + pinned->h && j + s->h > pinned->j) return false;
+    }
+    return true;
+}
+
+static void return_to_place(struct newm_state* state, struct newm_ws_state* ws, const struct newm_view_state* pinned){
+    for(size_t v=0; v<state->n_views; v++){
+        struct newm_view_state* s = &state->views[v];
+        if(s->ws != ws->handle || !s->is_tiled) continue;
+        s->i = with_lost(s->i, pinned->i, ws->lost_cols);
+        s->j = with_lost(s->j, pinned->j, ws->lost_rows);
+    }
+    ws->i = with_lost(ws->i, pinned->i, ws->lost_cols);
+    ws->j = with_lost(ws->j, pinned->j, ws->lost_rows);
+    if(!ws->pinned_right) ws->i -= ws->size - newm_state_columns(ws, ws->size).free;
+}
+
+/* Where it is displayed, everything visible stays where it is */
+static void place_next_to_visible(struct newm_state* state, struct newm_ws_state* ws, struct newm_view_state* pinned){
+    double at = rint(ws->pinned_right ? ws->i + newm_state_columns(ws, ws->size).free : ws->i);
 
     /* Not in the middle of another window */
     for(bool moved = true; moved;){
         moved = false;
         for(size_t v=0; v<state->n_views; v++){
             const struct newm_view_state* other = &state->views[v];
-            if(other->ws != ws || !other->is_tiled || other->i >= at || other->i + other->w <= at) continue;
+            if(other->ws != ws->handle || !other->is_tiled || other->i >= at || other->i + other->w <= at) continue;
             at = other->i + other->w;
             moved = true;
         }
     }
     for(size_t v=0; v<state->n_views; v++){
         struct newm_view_state* other = &state->views[v];
-        if(other->ws == ws && other->is_tiled && other->i >= at) other->i += pinned->w;
+        if(other->ws == ws->handle && other->is_tiled && other->i >= at) other->i += pinned->w;
     }
 
-    s->pinned = 0;
-    if(!s->pinned_right) s->i = at;
-    pinned->is_tiled = true;
+    if(!ws->pinned_right) ws->i = at;
     pinned->i = at;
-    pinned->j = rint(s->j);
-    pinned->h = min(pinned->h, max(1., floor(s->size)));
+    pinned->j = rint(ws->j);
+    pinned->h = min(pinned->h, max(1., floor(ws->size)));
+}
+
+void newm_state_unpin(struct newm_state* state, int ws){
+    struct newm_ws_state* s = newm_state_workspace(state, ws);
+    struct newm_view_state* pinned = s->pinned ? newm_state_view(state, s->pinned) : NULL;
+    if(!pinned) return;
+    if(is_place_free(state, s, pinned)) return_to_place(state, s, pinned);
+    else place_next_to_visible(state, s, pinned);
+    s->pinned = 0;
+    pinned->is_tiled = true;
 }
 
 void newm_state_enter_fullscreen(struct newm_state* state, uint64_t id){
@@ -710,10 +773,11 @@ void newm_state_leave_fullscreen(struct newm_state* state, int ws, bool stay){
     struct newm_ws_state* s = newm_state_workspace(state, ws);
     if(!s->fullscreen) return;
 
+    s->fullscreen = false;
     if(!stay){
         double i = s->before_fullscreen.i, j = s->before_fullscreen.j, size = s->before_fullscreen.size;
         /* Has been moved in the meantime */
-        if(s->i < i || s->i > i + size - 1. || s->j < j || s->j > j + size - 1.){
+        if(s->i < i || s->i > i + newm_state_columns(s, size).free - 1. || s->j < j || s->j > j + size - 1.){
             i = s->i;
             j = s->j;
         }
@@ -721,7 +785,6 @@ void newm_state_leave_fullscreen(struct newm_state* state, int ws, bool stay){
         s->j = j;
         s->size = size;
     }
-    s->fullscreen = false;
     memset(&s->before_fullscreen, 0, sizeof(s->before_fullscreen));
 
     int before_i, before_j;

@@ -75,7 +75,9 @@ Windows in the scratchpad are hidden until they are needed. They are shown above
 
 ## Pinned windows
 
-`pin_focused_view("left")` keeps a window at the left edge of the screen while the others move past next to it, there is one for each output. `resize_focused_view` changes its width. The same action once more puts it back onto the wall, next to what is visible. It makes way for fullscreen windows, and in the overview.
+`pin_focused_view("left")` keeps a window at the left edge of the screen while the others move past next to it, there is one for each output. The zoom stays as it is: If you look at one window at a time, it is one next to the pinned one then, each of them as high as the screen. `resize_focused_view` changes its width, next to a single window from a third to two thirds of the screen.
+
+`"right"` moves it to the other edge. The same action once more puts it back to the place on the wall it came from, or next to what is visible if that is taken. It makes way for fullscreen windows.
 
 ## Jump
 

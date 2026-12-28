@@ -651,10 +651,11 @@ static bool reduce_block(struct newm_widget* widget, const struct newm_state* st
     down->opacity = 0.;
     if(!ws || !s || !find_extent(layout, state, widget->ws, widget->block.block, &extent)) return false;
 
-    double fx = ws->width / s->size, fy = (ws->height - s->top_excluded - s->bottom_excluded) / s->size;
+    struct newm_columns columns = newm_state_columns(s, s->size);
+    double fx = ws->width / columns.total, fy = (ws->height - s->top_excluded - s->bottom_excluded) / s->size;
     double far = newm_blocks_far(s), gap = max(1., .5 * conf.blocks_gap * far);
     down->box = (struct newm_box){
-        ws->x + (extent.x0 - s->i) * fx + gap, ws->y + s->top_excluded + (extent.y0 - s->j) * fy + gap,
+        ws->x + (columns.left + extent.x0 - s->i) * fx + gap, ws->y + s->top_excluded + (extent.y0 - s->j) * fy + gap,
         (extent.x1 - extent.x0) * fx - 2. * gap, (extent.y1 - extent.y0) * fy - 2. * gap
     };
     down->z_index = appearance->z_index;
@@ -665,7 +666,7 @@ static bool reduce_block(struct newm_widget* widget, const struct newm_state* st
     if(appearance->dimmed && !(current && current->block == widget->block.block)) down->opacity *= min(1., max(0., conf.blocks_inactive));
     down->opacity *= state->background_opacity;
     down->has_workspace = true;
-    down->workspace = newm_tiles_area(state, ws, s);
+    down->workspace = newm_tiles_area(ws, s);
     return true;
 }
 
@@ -717,7 +718,7 @@ static void create_widgets(struct newm_layout* layout, const struct newm_workspa
     }
     if(block->name && *block->name){
         struct newm_widget* label = create_widget(layout, ws->handle, block, reduce_label);
-        newm_widget_label(label, block->name, conf.blocks_font, conf.blocks_font_size, c, scale, &label->block.width, &label->block.height);
+        newm_widget_label(label, block->name, conf.blocks_font, conf.blocks_font_size, INFINITY, c, NULL, scale, &label->block.width, &label->block.height);
     }
 }
 

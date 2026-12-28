@@ -106,8 +106,9 @@ static void create_label(struct newm_layout* layout, const struct newm_jump* jum
     label->view = view;
     label->label.index = index;
     label->label.shown = true;
-    newm_widget_label(label, text, conf.jump_font, conf.jump_font_size, newm_color(conf.jump_color, "#19CEEBF0"),
-            newm_layout_scale(layout, newm_layout_workspace(layout, s->ws)), &label->label.width, &label->label.height);
+    struct newm_color text_color = newm_color(conf.jump_text_color, "#FFFFFFFF");
+    newm_widget_label(label, text, conf.jump_font, conf.jump_font_size, conf.jump_radius, newm_color(conf.jump_color, "#19CEEBF0"),
+            conf.jump_text_color ? &text_color : NULL, newm_layout_scale(layout, newm_layout_workspace(layout, s->ws)), &label->label.width, &label->label.height);
 }
 
 void newm_jump_animate(struct newm_layout* layout, const struct newm_state* from, const struct newm_state* to, double duration){
@@ -128,14 +129,14 @@ static bool is_visible(const struct newm_state* state, const struct newm_view_st
     const struct newm_ws_state* ws = newm_state_workspace(state, s->ws);
     if(s->hidden) return false;
     if(ws->pinned == s->id) return !ws->fullscreen;
-    struct newm_covered covered = newm_state_covered(state, ws);
+    struct newm_columns columns = newm_state_columns(ws, ws->size);
     double i = s->i, j = s->j, w = s->w, h = s->h;
     if(!s->is_tiled){
-        i = s->float_i + s->float_w * ws->size / ws->width / 2.;
+        i = s->float_i + s->float_w * columns.total / ws->width / 2.;
         j = s->float_j + s->float_h * ws->size / ws->height / 2.;
         w = h = 0.;
     }
-    return ws->i + covered.left <= i && i + w <= ws->i + ws->size - covered.right && ws->j <= j && j + h <= ws->j + ws->size;
+    return ws->i <= i && i + w <= ws->i + columns.free && ws->j <= j && j + h <= ws->j + ws->size;
 }
 
 /* A grid to the right of everything else, each window has a whole screen for itself */
@@ -144,6 +145,7 @@ static void lay_out(struct newm_layout* layout, const struct newm_jump* jump, st
     newm_state_set_overview(state, ws, false, 0);
     newm_state_leave_fullscreen(state, ws, false);
     struct newm_ws_state* s = newm_state_workspace(state, ws);
+    struct newm_columns columns = newm_state_columns(s, s->size);
     double size = s->size, i0 = ceil(newm_state_extent(state, ws).max_i) + 2., j0 = rint(s->j);
     size_t n_cols = ceil(sqrt(n_hidden)), n_rows = (n_hidden + n_cols - 1) / n_cols, at = 0;
     for(size_t v=0; v<jump->n; v++){
@@ -151,7 +153,7 @@ static void lay_out(struct newm_layout* layout, const struct newm_jump* jump, st
         if(!view || !view->hidden) continue;
         newm_state_move_view(state, jump->views[v], ws);
         view = newm_state_view(state, jump->views[v]);
-        view->float_i = i0 + size * (at % n_cols + (1. - view->float_w / s->width) / 2.);
+        view->float_i = i0 + columns.total * (at % n_cols + (1. - view->float_w / s->width) / 2.);
         view->float_j = j0 + size * (at / n_cols + (1. - view->float_h / s->height) / 2.);
         view->hidden = false;
         at++;
@@ -160,8 +162,8 @@ static void lay_out(struct newm_layout* layout, const struct newm_jump* jump, st
     newm_state_set_overview(state, ws, true, 0);
     s->loose = true;
     if(n_hidden < jump->n) return;
-    s->size = MARGIN * size * n_cols;
-    s->i = i0 + (size * n_cols - s->size) / 2.;
+    s->size = MARGIN * size * n_cols + (columns.left + columns.right) * size / columns.total;
+    s->i = i0 + (columns.total * n_cols - newm_state_columns(s, s->size).free) / 2.;
     s->j = j0 + (size * n_rows - s->size) / 2.;
 }
 

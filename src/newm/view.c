@@ -297,10 +297,11 @@ static struct newm_down reduce_floating(const struct newm_view* view, const stru
     }
 
     bool hidden = s->float_w == 0. && s->float_h == 0.;
+    struct newm_columns columns = newm_state_columns(ws_state, ws_state->size);
     double zoom = (ws_state->size_origin ? ws_state->size_origin : ws_state->size) / ws_state->size;
     double w = hidden ? 0. : rint(view->up.width * zoom), h = hidden ? 0. : rint(view->up.height * zoom);
     down.box = (struct newm_box){
-        ws->x + (s->float_i - ws_state->i) * ws->width / ws_state->size, ws->y + (s->float_j - ws_state->j) * ws->height / ws_state->size, w, h
+        ws->x + (columns.left + s->float_i - ws_state->i) * ws->width / columns.total, ws->y + (s->float_j - ws_state->j) * ws->height / ws_state->size, w, h
     };
 
     if(newm_view_needs_ssd(view)){
@@ -339,10 +340,12 @@ static struct newm_down reduce_tiled(const struct newm_view* view, const struct 
     double scaled_padding = padding / zoom_out;
     if(!ws_state->fullscreen || conf.view_fullscreen_padding != 0.) down.corner_radius = conf.view_corner_radius / zoom_out;
 
+    struct newm_columns columns = newm_state_columns(ws_state, ws_state->size);
+    double column = ws->width / columns.total, row = height / ws_state->size;
     double i = s->i, j = s->j, w = s->w, h = s->h;
     double w_requested = s->scaling ? s->scale_w : s->w, h_requested = s->scaling ? s->scale_h : s->h;
     if(!ws_state->fullscreen && s->stack_len > 1){
-        double at = s->stack_pos / (s->stack_len - 1.), offset_j = STACK_OFFSET * ws->width / height;
+        double at = s->stack_pos / (s->stack_len - 1.), offset_j = STACK_OFFSET * column / row;
         i += STACK_OFFSET * at;
         j += offset_j * at;
         w -= STACK_OFFSET;
@@ -351,10 +354,10 @@ static struct newm_down reduce_tiled(const struct newm_view* view, const struct 
         h_requested -= offset_j;
     }
 
-    double x = (i - ws_state->i) * ws->width / ws_state->size;
-    double y = (j - ws_state->j) * height / ws_state->size + ws_state->top_excluded;
-    w *= ws->width / ws_state->size;
-    h *= height / ws_state->size;
+    double x = (columns.left + i - ws_state->i) * column;
+    double y = (j - ws_state->j) * row + ws_state->top_excluded;
+    w *= column;
+    h *= row;
     if(w != 0. && h != 0.){
         x += scaled_padding;
         y += scaled_padding;
@@ -364,7 +367,7 @@ static struct newm_down reduce_tiled(const struct newm_view* view, const struct 
 
     double size = ws_state->size_origin ? ws_state->size_origin : ws_state->size;
     double requested_padding = ws_state->size_origin ? padding / max(1., size / 2.) : scaled_padding;
-    int width = rint(w_requested * ws->width / size - 2. * requested_padding);
+    int width = rint(w_requested * ws->width / newm_state_columns(ws_state, size).total - 2. * requested_padding);
     int height_requested = rint(h_requested * height / size - 2. * requested_padding);
 
     /* The client is not able to have this size, keep the aspect ratio instead */
@@ -413,15 +416,15 @@ static struct newm_down reduce_tiled(const struct newm_view* view, const struct 
     /* While being moved it belongs to all of them */
     if(!s->moving || s->scaling){
         down.has_workspace = true;
-        down.workspace = newm_tiles_area(state, ws, ws_state);
+        down.workspace = newm_tiles_area(ws, ws_state);
     }
     return down;
 }
 
-struct newm_box newm_tiles_area(const struct newm_state* state, const struct newm_workspace* ws, const struct newm_ws_state* ws_state){
-    struct newm_covered covered = newm_state_covered(state, ws_state);
-    double column = ws->width / ws_state->size;
-    return (struct newm_box){ ws->x + covered.left * column, ws->y, ws->width - (covered.left + covered.right) * column, ws->height };
+struct newm_box newm_tiles_area(const struct newm_workspace* ws, const struct newm_ws_state* ws_state){
+    struct newm_columns columns = newm_state_columns(ws_state, ws_state->size);
+    double column = ws->width / columns.total;
+    return (struct newm_box){ ws->x + columns.left * column, ws->y, columns.free * column, ws->height };
 }
 
 /* As high as the screen, on top of the tiles */
@@ -429,14 +432,14 @@ static struct newm_down reduce_pinned(const struct newm_view* view, const struct
         const struct newm_workspace* ws, const struct newm_ws_state* ws_state){
     struct newm_view_state at = *s;
     at.h = ws_state->size_origin ? min(ws_state->size_origin, ws_state->size) : ws_state->size;
-    at.i = ws_state->pinned_right ? ws_state->i + ws_state->size - s->w : ws_state->i;
+    at.w = ws_state->pinned_w;
+    at.i = ws_state->pinned_right ? ws_state->i + newm_state_columns(ws_state, ws_state->size).free : ws_state->i - at.w;
     at.j = ws_state->j + (ws_state->size - at.h) / 2.;
     struct newm_down down = reduce_tiled(view, state, &at, ws, ws_state, false);
     down.has_workspace = false; // Not affected by the camera
     down.z_index += 1.5;
 
-    struct newm_covered covered = newm_state_covered(state, ws_state);
-    if(covered.left + covered.right == 0.){
+    if(ws_state->fullscreen){
         down.opacity = 0.;
         down.mask = (struct newm_box){ 0 };
         down.box = down.logical_box = swallowed(down.box);
@@ -583,8 +586,7 @@ static int find_free_in_row(const struct newm_state* state, int ws, int i, int j
 
 /* Visible tiles are marked once, instead of comparing each of them to each window */
 static bool find_visible_place(const struct newm_state* state, const struct newm_ws_state* ws, int w, int h, int* place_i, int* place_j){
-    struct newm_covered covered = newm_state_covered(state, ws);
-    int i0 = floor(ws->i + covered.left), j0 = floor(ws->j), cols = ceil(ws->i + ws->size - covered.right) - i0, rows = ceil(ws->j + ws->size) - j0;
+    int i0 = floor(ws->i), j0 = floor(ws->j), cols = ceil(ws->i + newm_state_columns(ws, ws->size).free) - i0, rows = ceil(ws->j + ws->size) - j0;
     int width = cols + w, height = rows + h;
     bool* used = calloc((size_t)width * height, sizeof(bool));
     if(!used) abort();
@@ -621,9 +623,8 @@ static void place_initial(struct newm_layout* layout, const struct newm_state* s
 
     struct newm_extent extent = newm_state_extent(state, ws);
     int min_i = floor(extent.min_i), min_j = floor(extent.min_j), max_i = floor(extent.max_i), max_j = floor(extent.max_j);
-    struct newm_covered covered = newm_state_covered(state, ws_state);
-    int visible_i = floor(ws_state->i + covered.left), visible_j = floor(ws_state->j);
-    if(ceil(ws_state->i + ws_state->size - covered.right - 1.) - visible_i > max_i - min_i){
+    int visible_i = floor(ws_state->i), visible_j = floor(ws_state->j);
+    if(ceil(ws_state->i + newm_state_columns(ws_state, ws_state->size).free - 1.) - visible_i > max_i - min_i){
         *i = max_i + 1;
         *j = min_j > visible_j ? min_j : visible_j;
     }else if(ceil(ws_state->j + ws_state->size - 1.) - visible_j > max_j - min_j){
@@ -644,7 +645,7 @@ void newm_view_show_tiled(struct newm_view* view, struct newm_workspace* ws, con
     const struct newm_ws_state* ws_state = newm_state_workspace(state, ws->handle);
     double size = ws_state->size_origin ? ws_state->size_origin : ws_state->size;
     bool constrained = view->up.n_constraints >= 4;
-    int w = constrained ? max(1., ceil(view->up.constraints[0] * size / ws->width)) : 1;
+    int w = constrained ? max(1., ceil(view->up.constraints[0] * newm_state_columns(ws_state, size).total / ws->width)) : 1;
     int h = constrained ? max(1., ceil(view->up.constraints[2] * size / tiles_height(ws, ws_state))) : 1;
 
     struct newm_state* to = leave_overview(state, ws->handle);
@@ -681,12 +682,13 @@ static void show_floating(struct newm_view* view, struct newm_workspace* ws, con
     struct newm_state* to = leave_overview(state, ws->handle);
     const struct newm_ws_state* ws_state = newm_state_workspace(to, ws->handle);
     double w = view->initial.width, h = view->initial.height;
-    double i_scale = ws_state->size / ws->width, j_scale = ws_state->size / ws->height;
+    struct newm_columns columns = newm_state_columns(ws_state, ws_state->size);
+    double i_scale = columns.total / ws->width, j_scale = ws_state->size / ws->height;
 
-    double ci = ws_state->i + ws_state->size / 2., cj = ws_state->j + ws_state->size / 2.;
+    double ci = ws_state->i - columns.left + columns.total / 2., cj = ws_state->j + ws_state->size / 2.;
     const struct newm_view_state* parent = view->parent ? newm_state_view(to, view->parent->id) : NULL;
     if(view->rules.has_pos){
-        ci = ws_state->i + view->rules.x * ws_state->size;
+        ci = ws_state->i - columns.left + view->rules.x * columns.total;
         cj = ws_state->j + view->rules.y * ws_state->size;
     }else if(parent && parent->is_tiled){
         ci = parent->i + parent->w / 2.;
@@ -1046,8 +1048,8 @@ static struct newm_view* find_next(const struct newm_view* view, const struct ne
     }
 
     double i = s->is_tiled ? s->i + s->w / 2. : s->float_i, j = s->is_tiled ? s->j + s->h / 2. : s->float_j;
-    if(s->is_layer){
-        i = ws_state->i + ws_state->size / 2.;
+    if(s->is_layer || ws_state->pinned == view->id){
+        i = ws_state->i + newm_state_columns(ws_state, ws_state->size).free / 2.;
         j = ws_state->j + ws_state->size / 2.;
     }
     struct newm_view* best = NULL;
@@ -1187,7 +1189,7 @@ void newm_view_toggle_floating(struct newm_view* view, struct newm_state* state)
         newm_scratchpad_leave(view, state);
         double padding = ws_state->fullscreen ? 0. : conf.view_padding;
         s->is_tiled = true;
-        s->w = max(1., rint((s->float_w + 2. * padding) / ws->width * ws_state->size));
+        s->w = max(1., rint((s->float_w + 2. * padding) / ws->width * newm_state_columns(ws_state, ws_state->size).total));
         s->h = max(1., rint((s->float_h + 2. * padding) / tiles_height(ws, ws_state) * ws_state->size));
         s->i = rint(s->float_i);
         s->j = rint(s->float_j);
@@ -1212,21 +1214,21 @@ struct newm_workspace* newm_view_closest_workspace(struct newm_view* view, struc
 
     /* Where it would be at the origin tells how far to go */
     s.i = s.j = s.float_i = s.float_j = 0.;
-    double height = other->height;
+    double height = other->height, total = newm_state_columns(other_state, other_state->size).total;
     if(floating){
         box = reduce_floating(view, state, &s, other, other_state).box;
     }else{
         height = tiles_height(other, other_state);
         /* Keep the size when moving to an overview or leaving one */
         if(!other_state->overview && !ws_state->overview){
-            s.w = max(1., min(other_state->size, rint(box.w * other_state->size / other->width)));
+            s.w = max(1., min(newm_state_columns(other_state, other_state->size).free, rint(box.w * total / other->width)));
             s.h = max(1., min(other_state->size, rint(box.h * other_state->size / other->height)));
         }
         box = reduce_tiled(view, state, &s, other, other_state, false).box;
         *w = s.w;
         *h = s.h;
     }
-    *i = (cx - box.x - box.w / 2.) * other_state->size / other->width;
+    *i = (cx - box.x - box.w / 2.) * total / other->width;
     *j = (cy - box.y - box.h / 2.) * other_state->size / height;
     return other;
 }

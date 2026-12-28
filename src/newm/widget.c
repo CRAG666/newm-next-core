@@ -157,8 +157,8 @@ static void set_font(cairo_t* ctx, const char* font, double size){
     cairo_set_font_size(ctx, size);
 }
 
-void newm_widget_label(struct newm_widget* widget, const char* text, const char* font, double font_size, struct newm_color color, double scale,
-        double* logical_width, double* logical_height){
+void newm_widget_label(struct newm_widget* widget, const char* text, const char* font, double font_size, double radius, struct newm_color color,
+        const struct newm_color* text_color, double scale, double* logical_width, double* logical_height){
     double size = font_size * scale;
     cairo_text_extents_t extents;
     cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
@@ -174,14 +174,17 @@ void newm_widget_label(struct newm_widget* widget, const char* text, const char*
 
     surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
     ctx = cairo_create(surface);
-    double r = height / 2.;
-    cairo_arc(ctx, r, r, r, .5 * M_PI, 1.5 * M_PI);
-    cairo_arc(ctx, width - r, r, r, 1.5 * M_PI, .5 * M_PI);
+    double r = min(max(0., radius * scale), height / 2.);
+    cairo_arc(ctx, r, r, r, M_PI, 1.5 * M_PI);
+    cairo_arc(ctx, width - r, r, r, 1.5 * M_PI, 0.);
+    cairo_arc(ctx, width - r, height - r, r, 0., .5 * M_PI);
+    cairo_arc(ctx, r, height - r, r, .5 * M_PI, M_PI);
     cairo_close_path(ctx);
     cairo_set_source_rgba(ctx, color.r, color.g, color.b, color.a);
     cairo_fill(ctx);
 
-    if(.3 * color.r + .6 * color.g + .1 * color.b > .5) cairo_set_source_rgb(ctx, .06, .08, .1);
+    if(text_color) cairo_set_source_rgba(ctx, text_color->r, text_color->g, text_color->b, text_color->a);
+    else if(.3 * color.r + .6 * color.g + .1 * color.b > .5) cairo_set_source_rgb(ctx, .06, .08, .1);
     else cairo_set_source_rgb(ctx, 1., 1., 1.);
     set_font(ctx, font, size);
     cairo_move_to(ctx, (width - extents.x_advance) / 2., height / 2. + .36 * size);

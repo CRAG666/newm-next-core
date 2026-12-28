@@ -242,6 +242,80 @@ class NewmTest(Test):
         places = [r for r in self.rects().values()]
         self.assertEqual(len(set(places)), 3)
 
+    def places(self) -> dict[str, tuple[float, ...]]:
+        return {view["title"]: tuple(view[key] for key in "ijwh") for view in json.loads(self.query("views"))}
+
+    def test_pin_single(self) -> None:
+        for title in "abcd":
+            self.open_window(title, "0000ff")
+        row = [{"id": id, "i": i, "j": 0, "w": 1, "h": 1} for i, (_, id) in enumerate(sorted(self.windows("id").items()))]
+        self.ctl("arrange", json.dumps(row))
+        self.ctl("window", "title:b", "focus")
+        before = {"a": (0, 0, 1, 1), "b": (1, 0, 1, 1), "c": (2, 0, 1, 1), "d": (3, 0, 1, 1)}
+        self.wait_for(lambda: self.places() == before)
+        self.ctl("basic_scale", "-1")
+        self.ctl("window", "title:b", "focus")
+        whole = (6, 6, 1908, 1268)
+        self.wait_for(lambda: self.rects()["b"] == whole)
+
+        # Half of the screen for each of them, all of its height
+        self.ctl("pin_focused_view", "left")
+        b, c = (6, 6, 948, 1268), (966, 6, 948, 1268)
+        self.wait_for(lambda: (self.rects()["b"], self.rects()["c"]) == (b, c))
+        self.assertEqual(self.query("workspaces")[0]["size"], 1)
+
+        # A third, two thirds
+        self.ctl("resize_focused_view", "-1", "0")
+        self.wait_for(lambda: self.rects()["b"][2] == b[2] - 320 and self.rects()["c"][2] == b[2] + 320)
+        self.ctl("resize_focused_view", "-1", "0")
+        self.ctl("resize_focused_view", "1", "0")
+        self.wait_for(lambda: self.rects()["b"][2] == b[2] and self.rects()["c"][2] == b[2])
+        self.ctl("resize_focused_view", "1", "0")
+        self.wait_for(lambda: self.rects()["b"][2] == b[2] + 320 and self.rects()["c"][2] == b[2] - 320)
+
+        # The others move past it, and it changes sides
+        self.ctl("window", "title:d", "focus")
+        self.wait_for(lambda: self.rects()["d"] == (c[0] + 320, c[1], c[2] - 320, c[3]))
+        self.ctl("window", "title:b", "focus")
+        self.ctl("pin_focused_view", "right")
+        self.wait_for(lambda: self.rects()["b"][0] == whole[0] + 640 and self.rects()["d"][0] == whole[0])
+
+        # In an overview it keeps its aspect ratio
+        self.ctl("toggle_overview")
+        self.wait_for(lambda: self.query("workspaces")[0]["overview"])
+        time.sleep(.5)
+        x, y, w, h = self.rects()["b"]
+        self.assertAlmostEqual(w / h, (b[2] + 320) / b[3], delta=.05)
+        self.ctl("toggle_overview")
+        self.wait_for(lambda: self.rects()["b"][0] == whole[0] + 640)
+
+        self.ctl("window", "title:b", "focus")
+        self.ctl("pin_focused_view", "right")
+        self.wait_for(lambda: self.rects()["b"] == whole)
+        self.assertEqual(self.places(), before)
+        self.assertEqual(self.query("workspaces")[0]["size"], 1)
+
+        # Closing it leaves the zoom alone
+        self.ctl("pin_focused_view", "left")
+        self.wait_for(lambda: self.rects()["b"][2] < 960)
+        self.ctl("window", "title:b", "close")
+        self.wait_for(lambda: whole in self.rects().values())
+
+    def test_pin_place_taken(self) -> None:
+        self.open_two()
+        self.open_window("c", "0000ff")
+        self.ctl("window", "title:b", "focus")
+        self.ctl("pin_focused_view", "right")
+        self.wait_for(lambda: self.windows("pinned")["b"] == "right")
+        ids = self.windows("id")
+        self.ctl("arrange", json.dumps([{"id": ids["a"], "i": 0, "j": 0, "w": 2, "h": 1}]))
+        self.wait_for(lambda: self.places()["a"] == (0, 0, 2, 1))
+        self.ctl("window", "title:b", "focus")
+        self.ctl("pin_focused_view", "right")
+        self.wait_for(lambda: self.windows("pinned")["b"] is None)
+        places = self.places()
+        self.assertGreaterEqual(places["b"][0], places["a"][0] + places["a"][2])
+
     def test_jump(self) -> None:
         self.open_two()
         self.open_window("c", "0000ff")

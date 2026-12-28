@@ -32,7 +32,7 @@ struct newm_overlay {
 
     struct newm_grid grid_i, grid_j, grid_w, grid_h;
     double i, j, w, h;
-    double size, initial_size;
+    double size, columns, initial_size; // On the screen: Rows, columns
 
     /* MOVE_RESIZE */
     double di, dj; // Since the workspace has been changed
@@ -140,7 +140,9 @@ static void begin_move_resize(struct newm_layout* layout, struct newm_overlay* o
     overlay->position.active = false;
     if(resize) overlay->extent.active = false;
     overlay->ws = s->ws;
-    overlay->size = newm_state_workspace(layout->state, s->ws)->size;
+    const struct newm_ws_state* ws = newm_state_workspace(layout->state, s->ws);
+    overlay->size = ws->size;
+    overlay->columns = newm_state_columns(ws, ws->size).total;
     if(resize && !overlay->resized) overlay->before = *s;
     overlay->resized = resize;
     overlay->i = s->i;
@@ -179,9 +181,8 @@ static void move_to(struct newm_layout* layout, struct newm_overlay* overlay, do
 }
 
 static void update_move(struct newm_layout* layout, struct newm_overlay* overlay){
-    double factor = conf.move_resize_factor * overlay->size;
-    overlay->i += factor * (overlay->x - overlay->last_x);
-    overlay->j += factor * (overlay->y - overlay->last_y);
+    overlay->i += conf.move_resize_factor * overlay->columns * (overlay->x - overlay->last_x);
+    overlay->j += conf.move_resize_factor * overlay->size * (overlay->y - overlay->last_y);
     overlay->last_x = overlay->x;
     overlay->last_y = overlay->y;
 
@@ -204,10 +205,9 @@ static void resize(double position, double extent, double change, double* new_po
 }
 
 static void update_resize(struct newm_layout* layout, struct newm_overlay* overlay){
-    double factor = conf.move_resize_factor * overlay->size;
     double i, j, w, h;
-    resize(overlay->i, overlay->w, factor * overlay->x, &i, &w);
-    resize(overlay->j, overlay->h, factor * overlay->y, &j, &h);
+    resize(overlay->i, overlay->w, conf.move_resize_factor * overlay->columns * overlay->x, &i, &w);
+    resize(overlay->j, overlay->h, conf.move_resize_factor * overlay->size * overlay->y, &j, &h);
 
     struct newm_view_state* s = view_state(layout, overlay);
     s->i = newm_grid_at(&overlay->grid_i, i, layout->now);
@@ -274,9 +274,8 @@ static void frame_move_resize(struct newm_layout* layout, struct newm_overlay* o
         in_progress |= advance(&overlay->viewpoint, layout->now, &ws->i, &ws->j);
     }else if(overlay->mode != NOTHING){
         /* Keep it visible */
-        struct newm_covered covered = newm_state_covered(layout->state, ws);
         double i = rint(s->i), j = rint(s->j);
-        double to_i = min(max(ws->i, i + rint(s->w) + covered.right - ws->size), i - covered.left), to_j = min(max(ws->j, j + rint(s->h) - ws->size), j);
+        double to_i = min(max(ws->i, i + rint(s->w) - newm_state_columns(ws, ws->size).free), i), to_j = min(max(ws->j, j + rint(s->h) - ws->size), j);
         overlay->viewpoint = begin_transition(ws->i, ws->j, to_i, to_j, layout->now, conf.anim_time);
     }
     newm_layout_damage(layout);
@@ -329,9 +328,9 @@ static void change_floating(struct newm_layout* layout, struct newm_overlay* ove
         overlay->w = max(1., overlay->w + dx * ws->width);
         overlay->h = max(1., overlay->h + dy * ws->height);
     }else{
-        double size = newm_state_workspace(layout->state, ws->handle)->size;
-        overlay->i += dx * size;
-        overlay->j += dy * size;
+        const struct newm_ws_state* ws_state = newm_state_workspace(layout->state, ws->handle);
+        overlay->i += dx * newm_state_columns(ws_state, ws_state->size).total;
+        overlay->j += dy * ws_state->size;
         overlay->cursor_x += dx * ws->width;
         overlay->cursor_y += dy * ws->height;
     }
@@ -372,13 +371,15 @@ static void apply_swipe(struct newm_layout* layout, struct newm_overlay* overlay
 /* i and j are where the viewpoint is, w and h where it has been in the beginning */
 static void start_swipe(struct newm_layout* layout, struct newm_overlay* overlay){
     struct newm_ws_state* ws = newm_state_workspace(layout->state, overlay->ws);
+    struct newm_columns columns = newm_state_columns(ws, ws->size);
     overlay->size = ws->size;
+    overlay->columns = columns.total;
     overlay->i = overlay->w = ws->i;
     overlay->j = overlay->h = ws->j;
 
-    struct newm_extent extent = newm_state_reach(layout->state, overlay->ws);
+    struct newm_extent extent = newm_state_extent(layout->state, overlay->ws);
     int min_i = rint(extent.min_i), min_j = rint(extent.min_j);
-    int max_i = rint(extent.max_i) - rint(ws->size) + 1, max_j = rint(extent.max_j) - rint(ws->size) + 1;
+    int max_i = rint(extent.max_i) - rint(columns.free) + 1, max_j = rint(extent.max_j) - rint(ws->size) + 1;
     overlay->fixed_i = max_i < min_i;
     overlay->fixed_j = max_j < min_j;
     newm_grid_init(&overlay->grid_i, min_i, max_i, ws->i, conf.swipe_grid_ovr, conf.swipe_grid_m);
@@ -387,15 +388,15 @@ static void start_swipe(struct newm_layout* layout, struct newm_overlay* overlay
 }
 
 static void update_swipe(struct newm_layout* layout, struct newm_overlay* overlay){
-    double factor = conf.swipe_factor * overlay->size;
+    double factor_i = conf.swipe_factor * overlay->columns, factor_j = conf.swipe_factor * overlay->size;
     if(overlay->axis == UNDECIDED && hypot(overlay->x, overlay->y) > conf.swipe_lock_dist){
         overlay->axis = fabs(overlay->x) > fabs(overlay->y) ? HORIZONTAL : VERTICAL;
         /* Starts at rest */
-        if(overlay->axis == HORIZONTAL) overlay->w += factor * overlay->x;
-        else overlay->h += factor * overlay->y;
+        if(overlay->axis == HORIZONTAL) overlay->w += factor_i * overlay->x;
+        else overlay->h += factor_j * overlay->y;
     }
-    if(overlay->axis == HORIZONTAL) overlay->i = overlay->w - factor * overlay->x;
-    if(overlay->axis == VERTICAL) overlay->j = overlay->h - factor * overlay->y;
+    if(overlay->axis == HORIZONTAL) overlay->i = overlay->w - factor_i * overlay->x;
+    if(overlay->axis == VERTICAL) overlay->j = overlay->h - factor_j * overlay->y;
     apply_swipe(layout, overlay);
 }
 
@@ -420,7 +421,7 @@ static void apply_zoom(struct newm_layout* layout, struct newm_overlay* overlay)
     ws->size_origin = newm_hysteresis_at(&overlay->hyst_w, ws->size);
     ws->size = newm_grid_at(&overlay->grid_w, overlay->size, layout->now);
     if(overlay->has_corner){
-        ws->i = max(overlay->i, overlay->corner_i - ws->size);
+        ws->i = max(overlay->i, overlay->corner_i - newm_state_columns(ws, ws->size).free);
         ws->j = max(overlay->j, overlay->corner_j - ws->size);
     }
     newm_state_constrain(layout->state, overlay->ws);
@@ -441,13 +442,12 @@ static void start_zoom(struct newm_layout* layout, struct newm_overlay* overlay)
     const struct newm_view_state* s = view ? newm_state_view(layout->state, view->id) : NULL;
     double min_size = 1.;
     if(s){
-        struct newm_covered covered = newm_state_covered(layout->state, ws);
-        double extent = rint(max(s->w + covered.left + covered.right, s->h));
+        double extent = rint(max(newm_state_size_for(ws, s->w), s->h));
         min_size = extent > 0. && extent < overlay->initial_size ? extent : overlay->initial_size;
         if(!s->is_tiled) min_size = 1.;
-        if(s->is_tiled && ws->i + ws->size - covered.right > s->i + s->w - .1 && ws->j + ws->size > s->j + s->h - .1){
+        if(s->is_tiled && ws->i + newm_state_columns(ws, ws->size).free > s->i + s->w - .1 && ws->j + ws->size > s->j + s->h - .1){
             overlay->has_corner = true;
-            overlay->corner_i = s->i + s->w + covered.right;
+            overlay->corner_i = s->i + s->w;
             overlay->corner_j = s->j + s->h;
         }
     }

@@ -381,7 +381,7 @@ pid_t newm_view_pid(const struct newm_view* view);
 struct newm_value* newm_view_describe(const struct newm_view* view); // For the configuration
 void newm_view_show_tiled(struct newm_view* view, struct newm_workspace* ws, const struct newm_state* state,
         struct newm_state** initial, struct newm_state** final);
-struct newm_box newm_tiles_area(const struct newm_state* state, const struct newm_workspace* ws, const struct newm_ws_state* ws_state); // Without the pinned window
+struct newm_box newm_tiles_area(const struct newm_workspace* ws, const struct newm_ws_state* ws_state); // Without the pinned window
 void newm_view_toggle_floating(struct newm_view* view, struct newm_state* state);
 struct newm_view* newm_view_find_swallower(struct newm_view* view);
 /* Which workspace a window belongs to when being moved. Position (and size, if tiled) are changed accordingly */
@@ -402,9 +402,9 @@ void newm_widget_primitive(struct newm_widget* widget, const char* name, size_t 
 /* cairo_surface_t */
 struct _cairo_surface;
 void newm_widget_surface(struct newm_widget* widget, struct _cairo_surface* surface);
-/* Text on a colored background, returns its size in logical pixels */
-void newm_widget_label(struct newm_widget* widget, const char* text, const char* font, double font_size, struct newm_color color, double scale,
-        double* width, double* height);
+/* Text on a colored background, radius is at most half of its height. Without text_color it is a readable one. Returns its size in logical pixels */
+void newm_widget_label(struct newm_widget* widget, const char* text, const char* font, double font_size, double radius, struct newm_color color,
+        const struct newm_color* text_color, double scale, double* width, double* height);
 void newm_widget_animate(struct newm_widget* widget, const struct newm_state* from, const struct newm_state* to, double duration, const struct newm_box* margins);
 
 void newm_wallpapers_destroy(struct newm_layout* layout);

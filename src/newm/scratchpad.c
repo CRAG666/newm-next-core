@@ -13,13 +13,15 @@ bool newm_scratchpad_contains(const struct newm_view* view){
 
 /* While it is hidden the viewpoint possibly moves, or it is shown on another output */
 static void hide(struct newm_view_state* s, const struct newm_ws_state* ws){
-    s->float_i = (s->float_i - ws->i) / ws->size;
+    struct newm_columns columns = newm_state_columns(ws, ws->size);
+    s->float_i = (columns.left + s->float_i - ws->i) / columns.total;
     s->float_j = (s->float_j - ws->j) / ws->size;
     s->hidden = true;
 }
 
 static void reveal(struct newm_view_state* s, const struct newm_ws_state* ws){
-    s->float_i = ws->i + s->float_i * ws->size;
+    struct newm_columns columns = newm_state_columns(ws, ws->size);
+    s->float_i = ws->i - columns.left + s->float_i * columns.total;
     s->float_j = ws->j + s->float_j * ws->size;
     s->hidden = false;
 }
@@ -77,7 +79,8 @@ static void put_away(struct newm_view* view, struct newm_state* state){
         double w = min(1., max(.1, conf.scratchpad_w)), h = min(1., max(.1, conf.scratchpad_h));
         s->float_w = rint(w * ws_state->width);
         s->float_h = rint(h * ws_state->height);
-        s->float_i = ws_state->i + (1. - w) / 2. * ws_state->size;
+        struct newm_columns columns = newm_state_columns(ws_state, ws_state->size);
+        s->float_i = ws_state->i - columns.left + (1. - w) / 2. * columns.total;
         s->float_j = ws_state->j + (1. - h) / 2. * ws_state->size;
     }
     hide(s, ws_state);

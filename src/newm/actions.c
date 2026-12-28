@@ -67,7 +67,7 @@ struct newm_value* newm_view_describe(const struct newm_view* view){
         newm_table_set(table, "workspace", newm_number(s->ws));
         newm_table_set(table, "i", newm_number(floating ? s->float_i : s->i));
         newm_table_set(table, "j", newm_number(floating ? s->float_j : s->j));
-        newm_table_set(table, "w", newm_number(floating ? s->float_w : s->w));
+        newm_table_set(table, "w", newm_number(floating ? s->float_w : pinned ? ws->pinned_w : s->w));
         newm_table_set(table, "h", newm_number(floating ? s->float_h : s->h));
         newm_table_set(table, "hidden", newm_bool(s->hidden));
         if(pinned) newm_table_set(table, "pinned", newm_string(ws->pinned_right ? "right" : "left"));
@@ -408,13 +408,14 @@ static struct newm_value* move(struct newm_layout* layout, const struct argument
 
     /* Not completely visible, show all of it first */
     const struct newm_ws_state* ws = newm_state_workspace(state, from.ws);
-    const struct newm_covered covered = newm_state_covered(state, ws);
+    const struct newm_columns columns = newm_state_columns(ws, ws->size);
     struct newm_view* pinned = newm_view_find(layout, ws->pinned);
     if(pinned && pinned == focused){
-        from.i = ws->pinned_right ? ws->i + ws->size - from.w : ws->i;
+        from.i = ws->pinned_right ? ws->i + columns.free : ws->i - ws->pinned_w;
+        from.w = ws->pinned_w;
         from.j = ws->j;
         from.h = ws->size;
-    }else if(focused && ((di > 0 && from.i + from.w > ws->i + ws->size - covered.right) || (di < 0 && from.i < ws->i + covered.left) ||
+    }else if(focused && ((di > 0 && from.i + from.w > ws->i + columns.free) || (di < 0 && from.i < ws->i) ||
             (dj > 0 && from.j + from.h > ws->j + ws->size) || (dj < 0 && from.j < ws->j))){
         newm_layout_focus_view(layout, focused);
         return NULL;
@@ -571,6 +572,10 @@ static struct newm_value* change_block_text(struct newm_layout* layout, const st
 static struct newm_value* name_block(struct newm_layout* layout, const struct arguments* args){ return change_block_text(layout, args, false); }
 static struct newm_value* color_block(struct newm_layout* layout, const struct arguments* args){ return change_block_text(layout, args, true); }
 
+/* Next to a single column: From a third to two thirds of the screen */
+#define PINNED_MIN_W .5
+#define PINNED_MAX_W 2.
+
 static void reduce_move(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
     const struct newm_view* view = newm_view_find_focus(layout);
     bool pinned = view && newm_view_is_pinned(view, layout->state);
@@ -578,7 +583,8 @@ static void reduce_move(struct newm_layout* layout, struct newm_change* change, 
     *final = newm_state_copy(layout->state);
     struct newm_view_state* s = newm_state_view(*final, view->id);
     if(pinned){
-        s->w = min(max(1., s->w + change->i), max(1., newm_state_workspace(*final, s->ws)->size - 1.));
+        struct newm_ws_state* ws = newm_state_workspace(*final, s->ws);
+        ws->pinned_w = min(max(PINNED_MIN_W, floor(ws->pinned_w + change->i)), max(PINNED_MAX_W, ws->size - 1.));
         return;
     }
     if(change->flag){
@@ -790,7 +796,7 @@ static struct newm_value* toggle_scratchpad(struct newm_layout* layout, const st
 static bool is_displayed(const struct newm_view* view, const struct newm_state* state){
     if(!is_shown(view, state)) return false;
     const struct newm_workspace* ws = newm_layout_workspace(view->layout, newm_state_view(state, view->id)->ws);
-    const struct newm_box* box = &view->down.logical_box, area = ws ? newm_tiles_area(state, ws, newm_state_workspace(state, ws->handle)) : (struct newm_box){ 0 };
+    const struct newm_box* box = &view->down.logical_box, area = ws ? newm_tiles_area(ws, newm_state_workspace(state, ws->handle)) : (struct newm_box){ 0 };
     if(newm_view_is_pinned(view, state)) return box->w > 0.;
     return box->x + box->w > area.x + 1. && box->x < area.x + area.w - 1. && box->y + box->h > area.y + 1. && box->y < area.y + area.h - 1.;
 }

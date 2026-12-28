@@ -86,8 +86,10 @@
     BOOL(scratchpad_minimize, "scratchpad.minimize", false) \
     STRING(jump_keys, "jump.keys", "asdfghjkl") \
     VALUE(jump_color, "jump.color") \
+    VALUE(jump_text_color, "jump.text_color") \
     STRING(jump_font, "jump.font", "Inter") \
     NUMBER(jump_font_size, "jump.font_size", 28.) \
+    NUMBER(jump_radius, "jump.radius", 1000.) \
     NUMBER(lp_freq, "gestures.lp_freq", 60.) \
     NUMBER(lp_inertia, "gestures.lp_inertia", .8) \
     BOOL(gestures_c, "gestures.c.enabled", true) \

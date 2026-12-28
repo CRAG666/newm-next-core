@@ -136,8 +136,10 @@ Some basic appearence and animation related configuration:
 | `scratchpad.w`, `scratchpad.h` | `.6`, `.7` | Number: Size of windows moved into the [scratchpad](./actions.md#scratchpad), as part of the screen. Floating ones keep theirs |
 | `scratchpad.minimize` | `False` | Bool: Windows minimizing themselves go there, otherwise this is ignored |
 | `jump.keys` | `'asdfghjkl'` | String: Keys for the labels of [jump](./actions.md#jump), at least two |
-| `jump.color` | `'#19CEEBF0'` | Color of the labels |
+| `jump.color` | `'#19CEEBF0'` | Color of the labels, `'#00000000'` for nothing but the text |
+| `jump.text_color` | | Color of the text. By default dark or white, whichever is readable on `jump.color` |
 | `jump.font`, `jump.font_size` | `'Inter'`, `28` | Font of the labels |
+| `jump.radius` | | Number: Radius of their corners (pixels), `0` for none. By default they are as round as possible |
 | `corner_radius`                 | `18`          | Number: Radius of blacked out corners of display (0 to disable)                                                                                                                    |
 | `view.corner_radius`            | `12`          | Number: Corner radius of views (0 to disable)                                                                                                                                      |
 | `view.shadow.enabled`           | `True`        | Bool: Shadows below windows (for a single window: `rules` returning `{ 'shadow': False }`) |

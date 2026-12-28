@@ -44,15 +44,18 @@ struct newm_ws_state {
     int handle;
     double width, height; // Of the workspace, pixels
 
-    double i, j, size;
+    double i, j; // Top left tile, next to the pinned window
+    double size; // Rows, and columns if nothing is pinned
     double size_origin; // Windows keep the size they have at this one, 0 if not set
 
     /* Empty rows and columns to make room for a fullscreen window which is not a square */
     struct newm_lines rows, cols;
 
-    /* Always at the left or right edge. Neither tiled nor floating, only its width matters */
+    /* Always at the left or right edge. Neither tiled nor floating: Its position is the place on the wall it returns to */
     uint64_t pinned; // 0 for none
     bool pinned_right;
+    double pinned_w;
+    uint32_t lost_cols, lost_rows; // Lines of that place which have been removed as nothing else was there, one bit for each
     bool loose; // The viewpoint may be anywhere
 
     bool fullscreen;
@@ -96,10 +99,10 @@ void newm_state_unswallow(struct newm_state* state, uint64_t by);
 
 struct newm_extent { double min_i, min_j, max_i, max_j; };
 struct newm_extent newm_state_extent(const struct newm_state* state, int ws);
-struct newm_extent newm_state_reach(const struct newm_state* state, int ws); // Of the viewpoint, including what the pinned window covers
-/* Tiles of the viewpoint covered by the pinned window, there is none in fullscreen or if nothing else would fit */
-struct newm_covered { double left, right; };
-struct newm_covered newm_state_covered(const struct newm_state* state, const struct newm_ws_state* ws);
+/* Columns on the screen at this size: Of the pinned window, and what is left for the others - at least one. There is nothing pinned in fullscreen */
+struct newm_columns { double left, right, free, total; };
+struct newm_columns newm_state_columns(const struct newm_ws_state* ws, double size);
+double newm_state_size_for(const struct newm_ws_state* ws, double w); // To have that many columns next to the pinned window
 bool newm_state_is_tile_free(const struct newm_state* state, int ws, int i, int j);
 /* Any part of a grid can be checked at once: Sums of what is above and to the left. To be freed by the caller */
 int* newm_tiles_sum(const bool* used, int width, int height);
@@ -111,7 +114,7 @@ void newm_state_constrain(struct newm_state* state, int ws);
 void newm_state_constrain_all(struct newm_state* state);
 void newm_state_settle(struct newm_state* state, int ws); // Constrain, an overview shows everything afterwards
 void newm_state_pin(struct newm_state* state, uint64_t id, bool right); // A tiled one
-void newm_state_unpin(struct newm_state* state, int ws);
+void newm_state_unpin(struct newm_state* state, int ws); // Back to its place, or next to what is visible if that is taken
 void newm_state_validate_stacks(struct newm_state* state, int ws, uint64_t moved);
 void newm_state_validate_fullscreen(struct newm_state* state);
 /* focus: Possibly 0, view to be visible afterwards */
