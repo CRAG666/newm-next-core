@@ -184,7 +184,7 @@ void newm_widget_label(struct newm_widget* widget, const char* text, const char*
     cairo_fill(ctx);
 
     if(text_color) cairo_set_source_rgba(ctx, text_color->r, text_color->g, text_color->b, text_color->a);
-    else if(.3 * color.r + .6 * color.g + .1 * color.b > .5) cairo_set_source_rgb(ctx, .06, .08, .1);
+    else if(color.a >= .5 && .3 * color.r + .6 * color.g + .1 * color.b > .5) cairo_set_source_rgb(ctx, .06, .08, .1);
     else cairo_set_source_rgb(ctx, 1., 1., 1.);
     set_font(ctx, font, size);
     cairo_move_to(ctx, (width - extents.x_advance) / 2., height / 2. + .36 * size);

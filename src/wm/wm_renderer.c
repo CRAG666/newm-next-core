@@ -1228,7 +1228,153 @@ void wm_renderer_render_primitive(struct wm_renderer* renderer,
 #endif
 }
 
-void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* damage, int extend_damage, struct wlr_box* box, int radius, int passes, double cornerradius){
+#ifdef WM_CUSTOM_RENDERER
+/* The last step looks this far, and between two pixels */
+static struct wlr_box blurred_pixels(const struct wm_renderer_buffers* buffers, const struct wlr_box* box, int radius){
+    double sx = (double)buffers->downsample_buffers_width[0] / buffers->width, sy = (double)buffers->downsample_buffers_height[0] / buffers->height;
+    int reach = radius + 2;
+    int x0 = fmax(0., floor((box->x - reach) * sx)), y0 = fmax(0., floor((box->y - reach) * sy));
+    int x1 = fmin(buffers->downsample_buffers_width[0], ceil((box->x + box->width + reach) * sx));
+    int y1 = fmin(buffers->downsample_buffers_height[0], ceil((box->y + box->height + reach) * sy));
+    return (struct wlr_box){ x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0 };
+}
+
+static void to_buffer_box(struct wm_renderer* renderer, struct wlr_box* box){
+    int width, height;
+    wlr_output_transformed_resolution(renderer->current->wlr_output, &width, &height);
+    wlr_box_transform(box, box, wlr_output_transform_invert(renderer->current->wlr_output->transform), width, height);
+}
+
+static void bind_blur_source(GLuint texture){
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT);
+}
+
+static void begin_upsample(struct wm_renderer* renderer, const GLfloat* texcoord, int radius){
+    glUseProgram(renderer->upsample_shader.shader);
+    glDisable(GL_BLEND);
+    glVertexAttribPointer(renderer->upsample_shader.pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
+    glVertexAttribPointer(renderer->upsample_shader.tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, texcoord);
+    glEnableVertexAttribArray(renderer->upsample_shader.pos_attrib);
+    glEnableVertexAttribArray(renderer->upsample_shader.tex_attrib);
+    glUniform1i(renderer->upsample_shader.tex, 0);
+    glUniform1f(renderer->upsample_shader.offset, radius);
+}
+
+static void end_upsample(struct wm_renderer* renderer){
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisableVertexAttribArray(renderer->upsample_shader.pos_attrib);
+    glDisableVertexAttribArray(renderer->upsample_shader.tex_attrib);
+}
+
+/* Only within box, NULL for everything */
+static void set_upsample_target(struct wm_renderer* renderer, int width, int height, const struct wlr_box* box, double corner_radius){
+    glViewport(0, 0, width, height);
+    glUniform1f(renderer->upsample_shader.width, width);
+    glUniform1f(renderer->upsample_shader.height, height);
+    glUniform1f(renderer->upsample_shader.padding_l, box ? box->x : 0);
+    glUniform1f(renderer->upsample_shader.padding_t, box ? box->y : 0);
+    glUniform1f(renderer->upsample_shader.padding_r, box ? width - box->x - box->width : 0);
+    glUniform1f(renderer->upsample_shader.padding_b, box ? height - box->y - box->height : 0);
+    glUniform1f(renderer->upsample_shader.cornerradius, corner_radius);
+}
+
+static void draw_from_cache(struct wm_renderer* renderer, pixman_region32_t* region, const struct wm_blur_cache* cache, const struct wlr_box* buffer_box, int radius, double corner_radius){
+    const struct wm_renderer_buffers* buffers = renderer->current->renderer_buffers;
+    const struct wlr_box* kept = &cache->box;
+    float width = buffers->downsample_buffers_width[0], height = buffers->downsample_buffers_height[0];
+    float x0 = -kept->x / (float)kept->width, x1 = (width - kept->x) / kept->width;
+    float y0 = -kept->y / (float)kept->height, y1 = (height - kept->y) / kept->height;
+    const GLfloat texcoord[] = { x1, y0, x0, y0, x1, y1, x0, y1 };
+
+    begin_upsample(renderer, texcoord, radius);
+    bind_blur_source(cache->texture);
+    set_upsample_target(renderer, buffers->width, buffers->height, buffer_box, corner_radius);
+    glUniform2f(renderer->upsample_shader.halfpixel, .5 / buffers->width * width / kept->width, .5 / buffers->height * height / kept->height);
+
+    int nrects;
+    pixman_box32_t* rects = pixman_region32_rectangles(region, &nrects);
+    for(int i=0; i<nrects; i++){
+        struct wlr_box rect = { rects[i].x1, rects[i].y1, rects[i].x2 - rects[i].x1, rects[i].y2 - rects[i].y1 };
+        to_buffer_box(renderer, &rect);
+        if(!wlr_box_intersection(&rect, &rect, buffer_box)) continue;
+        wm_renderer_scissor(renderer, &rect);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    end_upsample(renderer);
+}
+
+/* What the last step is about to use */
+static void keep_blurred(struct wm_renderer* renderer, const struct wm_blur_cache* cache, const struct wlr_box* rect, int radius){
+    const struct wm_renderer_buffers* buffers = renderer->current->renderer_buffers;
+    struct wlr_box from = blurred_pixels(buffers, rect, radius);
+    if(!wlr_box_intersection(&from, &from, &cache->box)) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, buffers->downsample_buffers[0]);
+    glBindTexture(GL_TEXTURE_2D, cache->texture);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, from.x - cache->box.x, from.y - cache->box.y, from.x, from.y, from.width, from.height);
+}
+
+static void downsample(struct wm_renderer* renderer, const struct wlr_box* rect, int radius, int passes){
+    const struct wm_renderer_buffers* buffers = renderer->current->renderer_buffers;
+    glUseProgram(renderer->downsample_shader.shader);
+    glDisable(GL_BLEND);
+    glVertexAttribPointer(renderer->downsample_shader.pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
+    glVertexAttribPointer(renderer->downsample_shader.tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
+    glEnableVertexAttribArray(renderer->downsample_shader.pos_attrib);
+    glEnableVertexAttribArray(renderer->downsample_shader.tex_attrib);
+    glUniform1i(renderer->downsample_shader.tex, 0);
+    glUniform1f(renderer->downsample_shader.offset, radius);
+
+    for(int i=0; i<passes; i++){
+        int width = buffers->downsample_buffers_width[i], height = buffers->downsample_buffers_height[i];
+        glViewport(0, 0, width, height);
+        wm_renderer_scissor(renderer, &(struct wlr_box){
+            .x = rect->x * width / buffers->width,
+            .y = rect->y * height / buffers->height,
+            .width = rect->width * width / buffers->width,
+            .height = rect->height * height / buffers->height
+        });
+        glBindFramebuffer(GL_FRAMEBUFFER, buffers->downsample_buffers[i]);
+        bind_blur_source(i == 0 ? buffers->frame_buffer_tex : buffers->downsample_buffers_tex[i - 1]);
+        glUniform2f(renderer->downsample_shader.halfpixel, .5 / width, .5 / height);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisableVertexAttribArray(renderer->downsample_shader.pos_attrib);
+    glDisableVertexAttribArray(renderer->downsample_shader.tex_attrib);
+}
+
+/* Up to the first downsample buffer */
+static void upsample(struct wm_renderer* renderer, const struct wlr_box* rect, int radius, int passes){
+    const struct wm_renderer_buffers* buffers = renderer->current->renderer_buffers;
+    for(int i=passes-1; i>0; i--){
+        int width = buffers->downsample_buffers_width[i - 1], height = buffers->downsample_buffers_height[i - 1];
+        set_upsample_target(renderer, width, height, NULL, 0.);
+        wm_renderer_scissor(renderer, &(struct wlr_box){
+            .x = rect->x * width / buffers->width,
+            .y = rect->y * height / buffers->height,
+            .width = rect->width * width / buffers->width,
+            .height = rect->height * height / buffers->height
+        });
+        glBindFramebuffer(GL_FRAMEBUFFER, buffers->downsample_buffers[i - 1]);
+        bind_blur_source(buffers->downsample_buffers_tex[i]);
+        glUniform2f(renderer->upsample_shader.halfpixel, .5 / width, .5 / height);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+}
+
+static struct wlr_box extended(const struct wlr_box* box, int extend){
+    return (struct wlr_box){ box->x - extend, box->y - extend, box->width + 2*extend, box->height + 2*extend };
+}
+#endif
+
+void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* damage, pixman_region32_t* outdated, struct wm_blur_cache* cache,
+        int extend_damage, struct wlr_box* box, int radius, int passes, double cornerradius){
     if(renderer->mode != WM_RENDERER_CUSTOM) return;
 
 #ifdef WM_CUSTOM_RENDERER
@@ -1237,192 +1383,72 @@ void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* dam
     struct wlr_gles2_renderer *gles2_renderer = gles2_get_renderer(renderer->wlr_renderer);
     push_gles2_debug(gles2_renderer);
 
-    if(renderer->selected_buffer == 0 && cornerradius > 0.){
-        pixman_region32_t corners;
-        pixman_region32_init(&corners);
-        pixman_region32_union_rect(&corners, &corners, box->x, box->y, ceil(cornerradius), ceil(cornerradius));
-        pixman_region32_union_rect(&corners, &corners, box->x + box->width - ceil(cornerradius), box->y, ceil(cornerradius), ceil(cornerradius));
-        pixman_region32_union_rect(&corners, &corners, box->x, box->y + box->height - ceil(cornerradius), ceil(cornerradius), ceil(cornerradius));
-        pixman_region32_union_rect(&corners, &corners, box->x + box->width - ceil(cornerradius), box->y + box->height - ceil(cornerradius), ceil(cornerradius), ceil(cornerradius));
-        pixman_region32_intersect(&corners, &corners, damage);
-        blit_framebuffer(renderer, &corners);
-        pixman_region32_fini(&corners);
-    }
+    struct wlr_box buffer_box = *box;
+    to_buffer_box(renderer, &buffer_box);
 
-    int ow, oh;
-    wlr_output_transformed_resolution(renderer->current->wlr_output, &ow, &oh);
-
-    enum wl_output_transform transform =
-        wlr_output_transform_invert(renderer->current->wlr_output->transform);
-
-    struct wlr_box transformed_box;
-    wlr_box_transform(&transformed_box, box, transform, ow, oh);
-
-    /*
-     * Downsample
-     */
+    /* All of it first, the results are drawn to where it is read from */
     int nrects;
-    pixman_box32_t *rects = pixman_region32_rectangles(damage, &nrects);
-    for (int i = 0; i < nrects; i++) {
-        struct wlr_box damage_box = {.x = rects[i].x1,
-                                     .y = rects[i].y1,
-                                     .width = rects[i].x2 - rects[i].x1,
-                                     .height = rects[i].y2 - rects[i].y1};
-        wlr_box_transform(&damage_box, &damage_box, transform, ow, oh);
-
-        struct wlr_box inters;
-        wlr_box_intersection(&inters, &damage_box, &transformed_box);
-        if (wlr_box_empty(&inters))
+    pixman_box32_t *rects = pixman_region32_rectangles(outdated, &nrects);
+    for(int pass=0; pass<2; pass++) for(int i=0; i<nrects; i++){
+        struct wlr_box rect = { rects[i].x1, rects[i].y1, rects[i].x2 - rects[i].x1, rects[i].y2 - rects[i].y1 };
+        to_buffer_box(renderer, &rect);
+        if(!wlr_box_intersection(&rect, &rect, &buffer_box)) continue;
+        struct wlr_box around = extended(&rect, extend_damage);
+        if(pass == 0){
+            downsample(renderer, &around, radius, passes);
             continue;
-
-        struct wlr_box inters_ext = {
-            .x = inters.x - extend_damage,
-            .y = inters.y - extend_damage,
-            .width = inters.width + 2*extend_damage,
-            .height = inters.height + 2*extend_damage,
-        };
-        glUseProgram(renderer->downsample_shader.shader);
-        glDisable(GL_BLEND);
-
-        glVertexAttribPointer(renderer->downsample_shader.pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
-        glVertexAttribPointer(renderer->downsample_shader.tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
-
-        glEnableVertexAttribArray(renderer->downsample_shader.pos_attrib);
-        glEnableVertexAttribArray(renderer->downsample_shader.tex_attrib);
-
-        for(int i=0; i<passes; i++){
-            glViewport(0, 0, renderer->current->renderer_buffers->downsample_buffers_width[i], renderer->current->renderer_buffers->downsample_buffers_height[i]);
-
-            struct wlr_box scissor = {
-                .x = inters_ext.x * renderer->current->renderer_buffers->downsample_buffers_width[i] / renderer->current->renderer_buffers->width,
-                .y = inters_ext.y * renderer->current->renderer_buffers->downsample_buffers_height[i] / renderer->current->renderer_buffers->height,
-                .width = inters_ext.width * renderer->current->renderer_buffers->downsample_buffers_width[i] / renderer->current->renderer_buffers->width,
-                .height = inters_ext.height * renderer->current->renderer_buffers->downsample_buffers_height[i] / renderer->current->renderer_buffers->height,
-            };
-            wm_renderer_scissor(renderer, &scissor);
-
-            glBindFramebuffer(GL_FRAMEBUFFER, renderer->current->renderer_buffers->downsample_buffers[i]);
-
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, i==0 ? renderer->current->renderer_buffers->frame_buffer_tex : renderer->current->renderer_buffers->downsample_buffers_tex[i-1]);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT);
-            glUniform1i(renderer->downsample_shader.tex, 0);
-
-            glUniform2f(renderer->downsample_shader.halfpixel,
-                    0.5 / renderer->current->renderer_buffers->downsample_buffers_width[i],
-                    0.5 / renderer->current->renderer_buffers->downsample_buffers_height[i]);
-            glUniform1f(renderer->downsample_shader.offset, radius);
-
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-            glBindTexture(GL_TEXTURE_2D, 0);
         }
 
-        glDisableVertexAttribArray(renderer->downsample_shader.pos_attrib);
-        glDisableVertexAttribArray(renderer->downsample_shader.tex_attrib);
+        const struct wm_renderer_buffers* buffers = renderer->current->renderer_buffers;
+        begin_upsample(renderer, quad_texcoord, radius);
+        upsample(renderer, &around, radius, passes);
+        if(cache) keep_blurred(renderer, cache, &rect, radius);
+        set_upsample_target(renderer, buffers->width, buffers->height, &buffer_box, cornerradius);
+        wm_renderer_scissor(renderer, &rect);
+        wm_renderer_to_buffer(renderer, renderer->selected_buffer);
+        bind_blur_source(buffers->downsample_buffers_tex[0]);
+        glUniform2f(renderer->upsample_shader.halfpixel, .5 / buffers->width, .5 / buffers->height);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        end_upsample(renderer);
     }
-    /*
-     * Upsample
-     */
-    for (int i = 0; i < nrects; i++) {
-        struct wlr_box damage_box = {.x = rects[i].x1,
-                                     .y = rects[i].y1,
-                                     .width = rects[i].x2 - rects[i].x1,
-                                     .height = rects[i].y2 - rects[i].y1};
-        wlr_box_transform(&damage_box, &damage_box, transform, ow, oh);
 
-        struct wlr_box inters;
-        wlr_box_intersection(&inters, &damage_box, &transformed_box);
-        if (wlr_box_empty(&inters))
-            continue;
-
-        struct wlr_box inters_ext = {
-            .x = inters.x - extend_damage,
-            .y = inters.y - extend_damage,
-            .width = inters.width + 2*extend_damage,
-            .height = inters.height + 2*extend_damage,
-        };
-        glUseProgram(renderer->upsample_shader.shader);
-        glDisable(GL_BLEND);
-
-        glVertexAttribPointer(renderer->upsample_shader.pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
-        glVertexAttribPointer(renderer->upsample_shader.tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
-
-        glEnableVertexAttribArray(renderer->upsample_shader.pos_attrib);
-        glEnableVertexAttribArray(renderer->upsample_shader.tex_attrib);
-
-
-        for(int i=passes-1; i>=0; i--){
-            int width = i==0 ? renderer->current->renderer_buffers->width : renderer->current->renderer_buffers->downsample_buffers_width[i-1];
-            int height = i==0 ? renderer->current->renderer_buffers->height : renderer->current->renderer_buffers->downsample_buffers_height[i-1];
-            glViewport(0, 0, width, height);
-
-            if(i > 0){
-                struct wlr_box scissor = {
-                    .x = inters_ext.x * width / renderer->current->renderer_buffers->width,
-                    .y = inters_ext.y * height / renderer->current->renderer_buffers->height,
-                    .width = inters_ext.width * width / renderer->current->renderer_buffers->width,
-                    .height = inters_ext.height * height / renderer->current->renderer_buffers->height,
-                };
-                wm_renderer_scissor(renderer, &scissor);
-            }else{
-                wm_renderer_scissor(renderer, &inters);
-            }
-
-            if(i == 0){
-                wm_renderer_to_buffer(renderer, renderer->selected_buffer);
-            }else{
-                glBindFramebuffer(GL_FRAMEBUFFER, renderer->current->renderer_buffers->downsample_buffers[i-1]);
-            }
-
-            if(i == 0){
-                glUniform1f(renderer->upsample_shader.width, width);
-                glUniform1f(renderer->upsample_shader.height, height);
-                glUniform1f(renderer->upsample_shader.padding_l, transformed_box.x);
-                glUniform1f(renderer->upsample_shader.padding_t, transformed_box.y);
-                glUniform1f(renderer->upsample_shader.padding_r, width - transformed_box.x - transformed_box.width);
-                glUniform1f(renderer->upsample_shader.padding_b, height - transformed_box.y - transformed_box.height);
-                glUniform1f(renderer->upsample_shader.cornerradius, cornerradius);
-            }else{
-                glUniform1f(renderer->upsample_shader.width, width);
-                glUniform1f(renderer->upsample_shader.height, height);
-                glUniform1f(renderer->upsample_shader.padding_l, 0);
-                glUniform1f(renderer->upsample_shader.padding_t, 0);
-                glUniform1f(renderer->upsample_shader.padding_r, 0);
-                glUniform1f(renderer->upsample_shader.padding_b, 0);
-                glUniform1f(renderer->upsample_shader.cornerradius, 0.);
-            }
-
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, renderer->current->renderer_buffers->downsample_buffers_tex[i]);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT);
-            glUniform1i(renderer->upsample_shader.tex, 0);
-
-            glUniform2f(renderer->upsample_shader.halfpixel,
-                    0.5 / (i==0 ? renderer->current->renderer_buffers->width : renderer->current->renderer_buffers->downsample_buffers_width[i-1]),
-                    0.5 / (i==0 ? renderer->current->renderer_buffers->height : renderer->current->renderer_buffers->downsample_buffers_height[i-1]));
-            glUniform1f(renderer->upsample_shader.offset, radius);
-
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-            glBindTexture(GL_TEXTURE_2D, 0);
-        }
-
-        glDisableVertexAttribArray(renderer->upsample_shader.pos_attrib);
-        glDisableVertexAttribArray(renderer->upsample_shader.tex_attrib);
+    if(cache){
+        pixman_region32_t kept;
+        pixman_region32_init(&kept);
+        pixman_region32_subtract(&kept, damage, outdated);
+        if(pixman_region32_not_empty(&kept)) draw_from_cache(renderer, &kept, cache, &buffer_box, radius, cornerradius);
+        pixman_region32_fini(&kept);
     }
 
     wm_renderer_scissor(renderer, NULL);
 
     pop_gles2_debug(gles2_renderer);
+#endif
+}
+
+bool wm_blur_cache_create(struct wm_blur_cache* cache, struct wm_renderer* renderer, const struct wlr_box* box, int radius){
+#ifdef WM_CUSTOM_RENDERER
+    if(renderer->mode != WM_RENDERER_CUSTOM || radius < 1 || !wm_renderer_buffers_ensure(renderer, renderer->current)) return false;
+    struct wlr_box buffer_box = *box;
+    to_buffer_box(renderer, &buffer_box);
+    cache->box = blurred_pixels(renderer->current->renderer_buffers, &buffer_box, radius);
+    bool created = !wlr_box_empty(&cache->box) && create_smooth_target(&cache->frame_buffer, &cache->texture, cache->box.width, cache->box.height);
+    wm_renderer_to_buffer(renderer, renderer->selected_buffer);
+    return created;
 #else
-    // noop
+    return false;
+#endif
+}
+
+void wm_blur_cache_destroy(struct wm_blur_cache* cache, struct wm_renderer* renderer){
+#ifdef WM_CUSTOM_RENDERER
+    if(!cache->texture) return;
+    struct wlr_egl_context prev_ctx;
+    if(!wlr_egl_make_current(gles2_get_renderer(renderer->wlr_renderer)->egl, &prev_ctx)) return;
+    glDeleteFramebuffers(1, &cache->frame_buffer);
+    glDeleteTextures(1, &cache->texture);
+    wlr_egl_restore_context(&prev_ctx);
+    cache->frame_buffer = cache->texture = 0;
 #endif
 }
 

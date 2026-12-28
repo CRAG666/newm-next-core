@@ -5,6 +5,7 @@
 #include <pixman.h>
 
 #include "wm_content.h"
+#include "wm_renderer.h"
 
 struct wm_server;
 
@@ -24,6 +25,13 @@ struct wm_composite {
         float* params_float;
     } params;
 
+    /* Of the output it stays on without moving */
+    struct {
+        struct wm_output* output;
+        struct wlr_box box;
+        struct wm_blur_cache blur;
+        pixman_region32_t valid; // Nothing below has changed since
+    } cache;
 };
 
 void wm_composite_init(struct wm_composite* comp, struct wm_server* server);
@@ -33,8 +41,9 @@ void wm_composite_restack(struct wm_composite* comp);
 
 /* Damage everything above from which depends on what is below, once for each composite */
 void wm_composites_propagate_damage(struct wm_server* server, struct wm_output* output, struct wm_content* from, pixman_region32_t* damage);
+/* output is about to be drawn again as a whole, or gone */
+void wm_composites_forget(struct wm_server* server, struct wm_output* output);
 bool wm_content_is_composite(struct wm_content* content);
-void wm_composite_apply(struct wm_composite* composite, struct wm_output* output, pixman_region32_t* damage, struct timespec now);
 
 struct wm_compose_chain {
     struct wm_compose_chain* lower;
@@ -43,7 +52,11 @@ struct wm_compose_chain {
     double z_index;
     pixman_region32_t damage;
     pixman_region32_t composite_output;
+    pixman_region32_t outdated; // Part of composite_output which is not in the cache
 };
 
 struct wm_compose_chain* wm_compose_chain_from_damage(struct wm_server* server, struct wm_output* output, pixman_region32_t* damage);
+void wm_compose_chain_apply(struct wm_compose_chain* chain, struct wm_output* output);
+/* Whether anything below is needed to blur it */
+bool wm_compose_chain_is_outdated(const struct wm_compose_chain* chain);
 void wm_compose_chain_free(struct wm_compose_chain* chain);

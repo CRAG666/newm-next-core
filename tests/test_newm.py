@@ -646,6 +646,42 @@ class NewmTest(Test):
         with open(path, "rb") as file:
             return width, height, file.read()
 
+    def still_picture(self) -> bytes:
+        before, data = b"", self.picture()[2]
+        while data != before:
+            time.sleep(.2)
+            before, data = data, self.picture()[2]
+        return data
+
+    @unittest.skipIf(os.environ.get("WLR_RENDERER") == "pixman", "needs shaders")
+    def test_kept_blur(self) -> None:
+        self.configure(CONFIG | {"view": {"rules": {"opacity": .5, "blur": {"radius": 5, "passes": 3}}}, "background": {"path": False}})
+        self.ctl("update-config")
+        self.spawn("pattern", "a")
+        self.wait_for(lambda: "a" in self.rects())
+        self.open_window("b", "00ff00")
+        ids = {w["title"]: str(w["id"]) for w in self.query("windows")}
+        wallpaper = None
+        for change in ("nothing", "float", "below", "move", "wallpaper", "no wallpaper"):
+            with self.subTest(change):
+                match change:
+                    case "float":
+                        self.ctl("toggle_focused_view_floating")
+                    case "below":
+                        self.ctl("focus_view", ids["a"])
+                    case "move":
+                        self.ctl("move_focused_view", "1", "0")
+                    case "wallpaper":
+                        wallpaper = self.spawn("wallpaper", "ff0000")
+                    case "no wallpaper":
+                        wallpaper.terminate()
+                time.sleep(.5)
+                kept = self.still_picture()
+                self.ctl("output", "HEADLESS-1", "power", "off")
+                self.ctl("output", "HEADLESS-1", "power", "on")
+                computed = self.still_picture()
+                self.assertLessEqual(max(abs(x - y) for x, y in zip(kept, computed)), 2)
+
     def pattern_sizes(self, turns: int = 0) -> list[tuple[int, int]]:
         """Of the parts of the picture which are those of a client drawing the pattern, unchanged"""
         width, height, data = self.picture()

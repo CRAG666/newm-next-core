@@ -97,7 +97,7 @@ static struct target get_target(struct newm_layout* layout, const struct newm_st
     struct newm_view* view = newm_view_find(layout, layout->focus.view);
     if(!view) return target;
     newm_view_reduce(view, state, &target.box);
-    target.box.z_index -= .01;
+    target.box.z_index -= .0005; // Above the blur of the window, which does not have to be repeated then
     target.hidden = target.box.is_fullscreen;
     return target;
 }

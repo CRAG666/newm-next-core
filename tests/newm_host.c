@@ -1,6 +1,6 @@
 /*
  * A frontend without a language: The configuration is JSON. It prints the events given as "log", and evaluates
- * [action, arguments, ..]. An argument "print" is a function
+ * [action, arguments, ..]. An argument "print" is a function, view.rules are the same for every window
  */
 #include <dlfcn.h>
 #include <json.h>
@@ -25,6 +25,14 @@ static struct newm_value* new_print(const char* name){
     return newm_function(print, free, strdup(name));
 }
 
+static struct newm_value* get_constant(void* data, size_t argc, struct newm_value* const* argv){
+    return newm_ref(data);
+}
+
+static void unref(void* data){
+    newm_unref(data);
+}
+
 static struct newm_value* load(const char* path, char** error){
     struct json_object* json = json_object_from_file(path);
     if(!json){
@@ -33,6 +41,8 @@ static struct newm_value* load(const char* path, char** error){
     }
     struct newm_value* config = newm_from_json(json);
     json_object_put(json);
+    struct newm_value* view = newm_get(config, "view"), *rules = newm_get(view, "rules");
+    if(rules) newm_table_set(view, "rules", newm_function(get_constant, unref, newm_ref(rules)));
     const struct newm_value* log = newm_get(config, "log");
     for(size_t i=0; i<newm_length(log) && !*error; i++){
         struct newm_value* arguments[] = { newm_at(log, i), new_print(newm_to_string(newm_at(log, i), "")) };

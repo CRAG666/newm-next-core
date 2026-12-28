@@ -137,7 +137,7 @@ Some basic appearence and animation related configuration:
 | `scratchpad.minimize` | `False` | Bool: Windows minimizing themselves go there, otherwise this is ignored |
 | `jump.keys` | `'asdfghjkl'` | String: Keys for the labels of [jump](./actions.md#jump), at least two |
 | `jump.color` | `'#19CEEBF0'` | Color of the labels, `'#00000000'` for nothing but the text |
-| `jump.text_color` | | Color of the text. By default dark or white, whichever is readable on `jump.color` |
+| `jump.text_color` | | Color of the text. By default dark or white, whichever is readable on `jump.color` - white if that is transparent |
 | `jump.font`, `jump.font_size` | `'Inter'`, `28` | Font of the labels |
 | `jump.radius` | | Number: Radius of their corners (pixels), `0` for none. By default they are as round as possible |
 | `corner_radius`                 | `18`          | Number: Radius of blacked out corners of display (0 to disable)                                                                                                                    |
@@ -208,7 +208,7 @@ The most important configuration options with regard to behaviour are `mod` and 
 
 The following rules can be used in `view.rules`:
 - `opacity` (e.g. `lambda view: {'opacity': 0.8 }`): Set transparency of view.
-- `blur` (e.g. `lambda view: { 'blur': { 'radius': 5, 'passes': 2 }}`): Apply background Kawase blur with radius and passes.
+- `blur` (e.g. `lambda view: { 'blur': { 'radius': 5, 'passes': 2 }}`): Apply background Kawase blur with radius and passes. It is kept as long as nothing behind the window changes, so what the window itself draws stays cheap. That takes one byte of video memory for each pixel of the window.
 - `shadow` (e.g. `lambda view: { 'shadow': False }`): No shadow for this window.
 - `float`, `float_size` (oprional) and `float_pos` (optional), e.g. `lambda view: { 'float': True, 'float_size': (300, 300), 'float_pos': (0.5, 0.5)}`: Always open certain views floating, possibly supplying size and position. The size is in pixels, or up to `1` a part of the output: `(0.6, 0.6)`.
 

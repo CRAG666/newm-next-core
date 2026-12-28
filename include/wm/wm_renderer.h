@@ -92,6 +92,13 @@ bool wm_renderer_buffers_ensure(struct wm_renderer* renderer, struct wm_output* 
 
 #endif
 
+/* What is behind a window, blurred at half the resolution of the output */
+struct wm_blur_cache {
+    unsigned int frame_buffer;
+    unsigned int texture;
+    struct wlr_box box; // In pixels of the first downsample buffer
+};
+
 enum wm_renderer_mode {
     /* Pass all methods to wlr_renderer */
     WM_RENDERER_WLR,
@@ -240,13 +247,23 @@ void wm_renderer_render_primitive(struct wm_renderer* renderer,
                                   struct wlr_box* box,
                                   double opacity, double corner_radius, int* params_int, float* params_float);
 
+/*
+ * Everything from outdated is computed, and kept if there is a cache. The rest of damage comes from the cache, without having to draw
+ * what is below
+ */
 void wm_renderer_apply_blur(struct wm_renderer* renderer,
                             pixman_region32_t* damage,
+                            pixman_region32_t* outdated,
+                            struct wm_blur_cache* cache,
                             int extend_damage,
                             struct wlr_box* box,
                             int radius,
                             int passes,
                             double cornerradius);
+
+/* While drawing on the output box is part of */
+bool wm_blur_cache_create(struct wm_blur_cache* cache, struct wm_renderer* renderer, const struct wlr_box* box, int radius);
+void wm_blur_cache_destroy(struct wm_blur_cache* cache, struct wm_renderer* renderer);
 
 void wm_renderer_clear(struct wm_renderer* renderer,
                        pixman_region32_t* damage,

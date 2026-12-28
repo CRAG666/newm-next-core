@@ -171,6 +171,8 @@ void wm_content_get_box(struct wm_content* content, double* display_x, double* d
 void wm_content_set_z_index(struct wm_content* content, double z_index){
     if(fabs(z_index - content->z_index) < NO_CHANGE) return;
 
+    /* What it has been below of so far, too */
+    wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
     content->z_index = z_index;
     restack(content);
     if(wm_content_is_composite(content)) wm_composite_restack(wm_cast(wm_composite, content));

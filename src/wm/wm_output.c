@@ -145,7 +145,8 @@ struct layer {
 };
 
 /* From the topmost one to the bottom */
-static void find_layers(struct wm_output* output, struct wl_array* layers){
+/* Behind something opaque nothing is in sight, except for what is about to be blurred next to it */
+static void find_layers(struct wm_output* output, struct wm_compose_chain* chain, struct wl_array* layers){
     pixman_region32_t seen;
     int width, height;
     wlr_output_transformed_resolution(output->wlr_output, &width, &height);
@@ -157,6 +158,10 @@ static void find_layers(struct wm_output* output, struct wl_array* layers){
         if(!layer) abort();
         layer->content = content;
         layer->covered = wm_content_is_view(content) && !wm_view_is_uncovered(wm_cast(wm_view, content), output, &seen);
+        if(chain && chain->lower && content == &chain->lower->composite->super){
+            chain = chain->lower;
+            if(pixman_region32_not_empty(&chain->outdated)) pixman_region32_union(&seen, &seen, &chain->damage);
+        }
         pixman_region32_init(&layer->damage);
         pixman_region32_init(&layer->opaque);
         wm_content_add_opaque(content, output, &layer->opaque);
@@ -178,7 +183,7 @@ void wm_output_find_in_sight(struct wm_output* output){
     if(!output->wlr_output->enabled || output->wm_server->wm_session_lock->active) return;
     struct wl_array layers;
     wl_array_init(&layers);
-    find_layers(output, &layers);
+    find_layers(output, NULL, &layers);
     struct layer* layer;
     wl_array_for_each(layer, &layers) if(!layer->covered && wm_content_is_view(layer->content)) wm_cast(wm_view, layer->content)->in_sight = true;
     free_layers(&layers);
@@ -207,11 +212,11 @@ static bool render_contents(struct wm_output* output, pixman_region32_t* damage,
     struct wm_compose_chain* last = chain;
     while(last->lower) last = last->lower;
 
-    wm_renderer_to_buffer(renderer, last != chain ? 1 : wm_renderer_first_buffer(renderer));
+    wm_renderer_to_buffer(renderer, wm_compose_chain_is_outdated(chain) ? 1 : wm_renderer_first_buffer(renderer));
 
     struct wl_array found;
     wl_array_init(&found);
-    find_layers(output, &found);
+    find_layers(output, chain, &found);
     struct layer* layers = found.data;
     size_t n = found.size / sizeof(struct layer);
 
@@ -222,7 +227,7 @@ static bool render_contents(struct wm_output* output, pixman_region32_t* damage,
         while(begin > 0 && (!at->composite || layers[begin - 1].content != &at->composite->super)) begin--;
         render_layers(output, layers + begin, end - begin, &at->damage, at == last, now);
         end = begin > 0 ? begin - 1 : 0;
-        if(at->composite) wm_composite_apply(at->composite, output, &at->composite_output, now);
+        if(at->composite) wm_compose_chain_apply(at, output);
     }
 
     free_layers(&found);
@@ -711,6 +716,7 @@ bool wm_output_damage(struct wm_output* output, const pixman_region32_t* region)
 }
 
 void wm_output_damage_whole(struct wm_output* output){
+    wm_composites_forget(output->wm_server, output);
     wlr_damage_ring_add_box(&output->wlr_damage_ring, &(struct wlr_box){
         .width = output->wlr_output->width, .height = output->wlr_output->height });
     wlr_output_schedule_frame(output->wlr_output);
@@ -749,6 +755,7 @@ void wm_output_destroy(struct wm_output *output) {
     wm_layout_remove_output(output->wm_layout, output);
     wlr_damage_ring_finish(&output->wlr_damage_ring);
 
+    wm_composites_forget(output->wm_server, output);
     wm_renderer_finish_output(output->wm_server->wm_renderer, output);
     /* Continues with the next output of this name, once the session is active again */
     if(!output->paused_name) wm_layout_free_output(output->wm_layout, output);

@@ -13,10 +13,24 @@
 
 struct wm_content_vtable wm_composite_vtable;
 
+static void forget(struct wm_composite* comp){
+    wm_blur_cache_destroy(&comp->cache.blur, comp->super.wm_server->wm_renderer);
+    pixman_region32_clear(&comp->cache.valid);
+    comp->cache.output = NULL;
+}
+
+void wm_composites_forget(struct wm_server* server, struct wm_output* output){
+    struct wm_composite* comp;
+    wl_list_for_each(comp, &server->wm_composites, link) if(comp->cache.output == output) forget(comp);
+}
+
 void wm_composite_init(struct wm_composite* comp, struct wm_server* server){
     wm_content_init(&comp->super, server);
     comp->super.vtable = &wm_composite_vtable;
     wl_list_init(&comp->link);
+    comp->cache.output = NULL;
+    comp->cache.blur = (struct wm_blur_cache){ 0 };
+    pixman_region32_init(&comp->cache.valid);
     wm_composite_restack(comp);
     comp->type = WM_COMPOSITE_BLUR;
 
@@ -30,6 +44,8 @@ static void wm_composite_destroy(struct wm_content* super){
     wm_content_base_destroy(super);
     struct wm_composite* comp = wm_cast(wm_composite, super);
     wl_list_remove(&comp->link);
+    forget(comp);
+    pixman_region32_fini(&comp->cache.valid);
 
     free(comp->params.params_float);
     free(comp->params.params_int);
@@ -38,6 +54,7 @@ static void wm_composite_destroy(struct wm_content* super){
 void wm_composite_set_type(struct wm_composite* comp, const char* type, int n_params_int, int* params_int, int n_params_float, float* params_float){
     assert(!strcmp(type, "blur"));
     comp->type = WM_COMPOSITE_BLUR;
+    forget(comp);
 
     free(comp->params.params_int);
     free(comp->params.params_float);
@@ -53,35 +70,21 @@ static void wm_composite_render(struct wm_content* super, struct wm_output* outp
     // Nop
 }
 
+static int blur_radius(const struct wm_composite* comp){
+    return comp->params.n_params_int >= 1 ? comp->params.params_int[0] : 1;
+}
+
+static int blur_passes(const struct wm_composite* comp){
+    return comp->params.n_params_int >= 2 ? comp->params.params_int[1] : 2;
+}
+
+/* Each pass looks radius pixels of its target around, on the way down and up again */
 static int blur_extend(int passes, int radius){
-    return radius * pow(2., passes);
+    return 2 * radius * pow(2., passes);
 }
 
 static int wm_composite_extend(struct wm_composite* comp){
-    if(comp->type == WM_COMPOSITE_BLUR){
-        int radius = comp->params.n_params_int >= 1 ? comp->params.params_int[0] : 1;
-        int passes = comp->params.n_params_int >= 2 ? comp->params.params_int[1] : 2;
-        return blur_extend(passes, radius);
-    }
-    return 0;
-}
-
-static void wm_composite_extend_box(struct wlr_box* box, struct wlr_box* comp_box, int extend){
-    struct wlr_box extended_comp_box = {
-        .x = comp_box->x - extend,
-        .y = comp_box->y - extend,
-        .width = comp_box->width + 2*extend,
-        .height = comp_box->height + 2*extend,
-    };
-
-    struct wlr_box extended_box = {
-        .x = box->x - extend,
-        .y = box->y - extend,
-        .width = box->width + 2*extend,
-        .height = box->height + 2*extend,
-    };
-
-    wlr_box_intersection(box, &extended_comp_box, &extended_box);
+    return blur_extend(blur_passes(comp), blur_radius(comp));
 }
 
 static void wm_composite_get_effective_box(struct wm_composite* composite, struct wm_output* output, struct wlr_box* box){
@@ -107,6 +110,7 @@ static void wm_composite_get_effective_box(struct wm_composite* composite, struc
 }
 
 void wm_composite_restack(struct wm_composite* comp){
+    pixman_region32_clear(&comp->cache.valid);
     wl_list_remove(&comp->link);
 
     struct wl_list* above = &comp->super.wm_server->wm_composites;
@@ -118,14 +122,10 @@ void wm_composite_restack(struct wm_composite* comp){
     wl_list_insert(above, &comp->link);
 }
 
-static void get_damage_from_below(struct wm_composite* comp, struct wm_output* output, pixman_region32_t* below, pixman_region32_t* damage){
-    struct wlr_box box;
-    wm_composite_get_effective_box(comp, output, &box);
-    if(wlr_box_empty(&box)) return;
-
-    int extend = wm_composite_extend(comp);
+/* All around region, but only within box */
+static void add_extended(pixman_region32_t* extended_region, pixman_region32_t* region, int extend, const struct wlr_box* box){
     int nrects;
-    pixman_box32_t* rects = pixman_region32_rectangles(below, &nrects);
+    pixman_box32_t* rects = pixman_region32_rectangles(region, &nrects);
     for(int i = 0; i < nrects; i++){
         struct wlr_box extended = {
             .x = rects[i].x1 - extend,
@@ -134,8 +134,8 @@ static void get_damage_from_below(struct wm_composite* comp, struct wm_output* o
             .height = rects[i].y2 - rects[i].y1 + 2*extend
         };
         struct wlr_box inters;
-        if(!wlr_box_intersection(&inters, &extended, &box)) continue;
-        pixman_region32_union_rect(damage, damage, inters.x, inters.y, inters.width, inters.height);
+        if(!wlr_box_intersection(&inters, &extended, box)) continue;
+        pixman_region32_union_rect(extended_region, extended_region, inters.x, inters.y, inters.width, inters.height);
     }
 }
 
@@ -152,8 +152,12 @@ void wm_composites_propagate_damage(struct wm_server* server, struct wm_output* 
     wl_list_for_each_reverse(comp, &server->wm_composites, link){
         if(&comp->super == from || comp->super.z_index <= from->z_index) continue;
         pixman_region32_clear(&added);
-        get_damage_from_below(comp, output, &total, &added);
+        struct wlr_box box;
+        wm_composite_get_effective_box(comp, output, &box);
+        if(wlr_box_empty(&box)) continue;
+        add_extended(&added, &total, wm_composite_extend(comp), &box);
         if(!pixman_region32_not_empty(&added)) continue;
+        if(comp->cache.output == output) pixman_region32_subtract(&comp->cache.valid, &comp->cache.valid, &added);
         wm_output_damage(output, &added);
         pixman_region32_union(&total, &total, &added);
     }
@@ -162,17 +166,35 @@ void wm_composites_propagate_damage(struct wm_server* server, struct wm_output* 
     pixman_region32_fini(&total);
 }
 
-void wm_composite_apply(struct wm_composite* composite, struct wm_output* output, pixman_region32_t* damage, struct timespec now){
-    struct wlr_box box;
-    wm_composite_get_effective_box(composite, output, &box);
-
-    if(composite->type == WM_COMPOSITE_BLUR){
-        int radius = composite->params.n_params_int >= 1 ? composite->params.params_int[0] : 1;
-        int passes = composite->params.n_params_int >= 2 ? composite->params.params_int[1] : 2;
-        wm_renderer_apply_blur(composite->super.wm_server->wm_renderer, damage, blur_extend(passes, radius), &box,
-                radius, passes,
-                output->wlr_output->scale * composite->super.corner_radius);
+/* There is no use in keeping what is only valid for a single frame of an animation */
+static bool find_cache(struct wm_composite* comp, struct wm_output* output, const struct wlr_box* box){
+    struct wlr_box screen = { 0 }, visible;
+    wlr_output_transformed_resolution(output->wlr_output, &screen.width, &screen.height);
+    bool is_visible = wlr_box_intersection(&visible, box, &screen);
+    if(comp->cache.output == output && (!is_visible || !wlr_box_equal(box, &comp->cache.box))) forget(comp);
+    if(!is_visible) return false;
+    if(!comp->cache.output){
+        comp->cache.output = output;
+        comp->cache.box = *box;
+        return false;
     }
+    return comp->cache.output == output && (comp->cache.blur.texture ||
+            wm_blur_cache_create(&comp->cache.blur, comp->super.wm_server->wm_renderer, &visible, blur_radius(comp)));
+}
+
+void wm_compose_chain_apply(struct wm_compose_chain* chain, struct wm_output* output){
+    struct wm_composite* comp = chain->composite;
+    struct wlr_box box;
+    wm_composite_get_effective_box(comp, output, &box);
+    bool is_cached = comp->cache.output == output && comp->cache.blur.texture;
+    wm_renderer_apply_blur(comp->super.wm_server->wm_renderer, &chain->composite_output, &chain->outdated, is_cached ? &comp->cache.blur : NULL,
+            wm_composite_extend(comp), &box, blur_radius(comp), blur_passes(comp), output->wlr_output->scale * comp->super.corner_radius);
+    if(is_cached) pixman_region32_union(&comp->cache.valid, &comp->cache.valid, &chain->outdated);
+}
+
+bool wm_compose_chain_is_outdated(const struct wm_compose_chain* chain){
+    for(const struct wm_compose_chain* at=chain; at; at=at->lower) if(at->composite && pixman_region32_not_empty(&at->outdated)) return true;
+    return false;
 }
 
 bool wm_content_is_composite(struct wm_content* content){
@@ -192,80 +214,67 @@ struct wm_content_vtable wm_composite_vtable = {
 };
 
 
+static struct wm_compose_chain* create_chain(struct wm_compose_chain* higher, struct wm_content* content){
+    struct wm_compose_chain* chain = calloc(1, sizeof(struct wm_compose_chain));
+    if(!chain) abort();
+    chain->higher = higher;
+    if(content){
+        chain->composite = wm_cast(wm_composite, content);
+        chain->z_index = wm_content_get_z_index(content);
+    }
+    pixman_region32_init(&chain->damage);
+    pixman_region32_init(&chain->composite_output);
+    pixman_region32_init(&chain->outdated);
+    return chain;
+}
+
+/*
+ * What is covered by something opaque is not blurred. It stays outdated, as windows nobody is able to see are not drawn either
+ */
 struct wm_compose_chain* wm_compose_chain_from_damage(struct wm_server* server, struct wm_output* output, pixman_region32_t* damage){
+    struct wm_compose_chain* result = create_chain(NULL, NULL), *at = result;
+    pixman_region32_copy(&result->damage, damage);
+    if(wl_list_empty(&server->wm_composites)) return result;
 
-    struct wm_compose_chain* result = calloc(1, sizeof(struct wm_compose_chain));
-    pixman_region32_init(&result->damage);
-    pixman_region32_union(&result->damage, &result->damage, damage);
-
-    pixman_region32_init(&result->composite_output);
-
-    struct wm_compose_chain* at = result;
-
+    pixman_region32_t opaque;
+    pixman_region32_init(&opaque);
     struct wm_content* content;
-    bool initial = true;
-
     wl_list_for_each(content, &server->wm_contents, link){
-        if(initial) result->z_index = wm_content_get_z_index(content) + 1.;
+        if(!wm_content_is_composite(content)){
+            wm_content_add_opaque(content, output, &opaque);
+            continue;
+        }
+        struct wm_composite* comp = wm_cast(wm_composite, content);
+        struct wlr_box box;
+        wm_composite_get_effective_box(comp, output, &box);
+        bool is_cached = find_cache(comp, output, &box);
 
-        if(wm_content_is_composite(content)){
-            at->lower = calloc(1, sizeof(struct wm_compose_chain));
-            at->lower->higher = at;
-            at = at->lower;
-
-            at->composite = wm_cast(wm_composite, content);
-            at->z_index = wm_content_get_z_index(content);
-            pixman_region32_init(&at->damage);
-            pixman_region32_init(&at->composite_output);
-
-
-            int extend = wm_composite_extend(at->composite);
-            struct wlr_box box;
-            wm_composite_get_effective_box(at->composite, output, &box);
-
-            int nrects;
-            pixman_box32_t* rects = pixman_region32_rectangles(&at->higher->damage, &nrects);
-            for(int i=0; i<nrects; i++){
-                struct wlr_box damage_box = {
-                    .x = rects[i].x1,
-                    .y = rects[i].y1,
-                    .width = rects[i].x2 - rects[i].x1,
-                    .height = rects[i].y2 - rects[i].y1
-                };
-
-                struct wlr_box composite_output;
-                wlr_box_intersection(&composite_output, &box, &damage_box);
-                pixman_region32_union_rect(&at->composite_output, &at->composite_output, 
-                        composite_output.x, composite_output.y, composite_output.width, composite_output.height);
-
-
-                pixman_region32_union_rect(&at->damage, &at->damage,
-                        damage_box.x, damage_box.y, damage_box.width, damage_box.height);
-
-                wm_composite_extend_box(&damage_box, &box, extend);
-                pixman_region32_union_rect(&at->damage, &at->damage,
-                        damage_box.x, damage_box.y, damage_box.width, damage_box.height);
-
-            }
-
-            if(!pixman_region32_not_empty(&at->composite_output)){
-                at = at->higher;
-                wm_compose_chain_free(at->lower);
-                at->lower = NULL;
-            }
+        struct wm_compose_chain* chain = create_chain(at, content);
+        pixman_region32_intersect_rect(&chain->composite_output, &at->damage, box.x, box.y, box.width, box.height);
+        pixman_region32_subtract(&chain->composite_output, &chain->composite_output, &opaque);
+        if(!pixman_region32_not_empty(&chain->composite_output)){
+            wm_compose_chain_free(chain);
+            continue;
         }
 
-        initial = false;
-    }
+        pixman_region32_copy(&chain->outdated, &chain->composite_output);
+        if(is_cached) pixman_region32_subtract(&chain->outdated, &chain->outdated, &comp->cache.valid);
 
+        int extend = wm_composite_extend(comp);
+        struct wlr_box around = { box.x - extend, box.y - extend, box.width + 2*extend, box.height + 2*extend };
+        pixman_region32_copy(&chain->damage, &at->damage);
+        add_extended(&chain->damage, &chain->outdated, extend, &around);
+        at->lower = chain;
+        at = chain;
+    }
+    pixman_region32_fini(&opaque);
     return result;
 }
 
 void wm_compose_chain_free(struct wm_compose_chain* chain){
-    if(chain->lower){
-        wm_compose_chain_free(chain->lower);
-    }
+    if(chain->lower) wm_compose_chain_free(chain->lower);
     pixman_region32_fini(&chain->damage);
     pixman_region32_fini(&chain->composite_output);
+    pixman_region32_fini(&chain->outdated);
     free(chain);
 }
