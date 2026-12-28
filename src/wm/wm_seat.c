@@ -320,6 +320,7 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
             if(!view->super.lock_enabled) return;
         }
 
+        if(view && view->vtable != &wm_view_layer_vtable) seat->active_window = view->id;
         if(view) wm_view_set_activated(view, true);
         struct wlr_keyboard* keyboard = wlr_seat_get_keyboard(seat->wlr_seat);
         if(keyboard){
@@ -335,6 +336,7 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
             wlr_seat_keyboard_notify_enter(seat->wlr_seat, surface, NULL, 0, NULL);
         }
     }else{
+        seat->active_window = 0;
         wlr_seat_keyboard_clear_focus(seat->wlr_seat);
         wlr_seat_pointer_clear_focus(seat->wlr_seat);
     }

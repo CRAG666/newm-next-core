@@ -14,6 +14,7 @@
 #include <wlr/backend/libinput.h>
 #include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/types/wlr_cursor.h>
+#include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/util/log.h>
 #include <wlr/version.h>
@@ -22,6 +23,7 @@
 #include "wm/wm.h"
 #include "wm/wm_config.h"
 #include "wm/wm_cursor.h"
+#include "wm/wm_foreign_toplevel.h"
 #include "wm/wm_ipc.h"
 #include "wm/wm_ipc_sway.h"
 #include "wm/wm_keyboard.h"
@@ -258,6 +260,8 @@ static struct json_object* describe_view(struct wm_view* view){
     add_double(object, "opacity", wm_content_get_opacity(&view->super));
 
     add_bool(object, "focused", wm_view_is_focused(view));
+    add_bool(object, "active", view->super.wm_server->wm_seat->active_window == view->id);
+    if(view->foreign_toplevel) add_string(object, "foreign_toplevel_identifier", view->foreign_toplevel->ext_handle->identifier);
     add_bool(object, "fullscreen", wm_view_is_fullscreen(view));
     add_bool(object, "maximized", wm_view_is_maximized(view));
     add_bool(object, "floating", wm_view_is_floating(view));

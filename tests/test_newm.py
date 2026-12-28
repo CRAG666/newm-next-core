@@ -338,6 +338,11 @@ class NewmTest(Test):
         self.wait_for(lambda: self.focused() == "a")
         launcher.send_signal(signal.SIGUSR1)
         self.assertEqual(launcher.stdout.readline(), "enter\n")
+        window = self.sway(4)["nodes"][0]["nodes"][0]["nodes"][0]
+        self.assertTrue(window["focused"])
+        self.assertTrue(window["foreign_toplevel_identifier"])
+        self.assertEqual(self.sway(0, "mark --add below"), [{"success": True}])
+        self.assertEqual(self.windows("marks"), {"a": ["below"]})
         self.open_window("b", "00ff00")
         self.ctl("window", "title:a", "focus")
         time.sleep(.3)

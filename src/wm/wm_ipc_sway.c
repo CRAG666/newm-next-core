@@ -92,7 +92,8 @@ static struct json_object* describe_window(struct json_object* window){
     copy(node, "geometry", get(window, "rect"));
     copy(node, "window_rect", get(window, "rect"));
     copy(node, "pid", get(window, "pid"));
-    copy(node, "focused", get(window, "focused"));
+    copy(node, "focused", get(window, "active"));
+    copy(node, "foreign_toplevel_identifier", get(window, "foreign_toplevel_identifier"));
     copy(node, "inhibit_idle", get(window, "inhibits_idle"));
     add_int(node, "fullscreen_mode", json_object_get_boolean(get(window, "fullscreen")));
     add_bool(node, "visible", json_object_array_length(get(window, "outputs")) > 0);
@@ -195,7 +196,7 @@ static struct json_object* get_tree(struct wm_server* server){
         struct json_object* window = json_object_array_get_idx(windows, i);
         struct json_object* parent = get(workspace_nodes, get_string(window, "workspace"));
         if(!parent) continue;
-        bool focused = json_object_get_boolean(get(window, "focused"));
+        bool focused = json_object_get_boolean(get(window, "active"));
         add_child(parent, json_object_get_boolean(get(window, "floating")) ? "floating_nodes" : "nodes", describe_window(window), focused);
         if(focused) add_bool(parent, "focused", false); // Only the innermost one
     }
@@ -277,7 +278,7 @@ static bool matches(struct json_object* window, const char** criteria, size_t n)
         value++;
 #define IS(name) (length == strlen(name) && !strncmp(criteria[i], name, length))
         bool matched;
-        if(IS("con_id")) matched = !strcmp(value, "__focused__") ? json_object_get_boolean(get(window, "focused")) : !strcmp(value, get_string(window, "id"));
+        if(IS("con_id")) matched = !strcmp(value, "__focused__") ? json_object_get_boolean(get(window, "active")) : !strcmp(value, get_string(window, "id"));
         else if(IS("pid")) matched = !strcmp(value, get_string(window, "pid"));
         else if(IS("app_id")) matched = !x11 && matches_text(value, get_string(window, "app_id"));
         else if(IS("class") || IS("instance")) matched = x11 && matches_text(value, get_string(window, "app_id"));
@@ -362,21 +363,13 @@ static bool run_for_outputs(struct wm_server* server, const char** words, size_t
 
 static bool run_words(struct wm_server* server, const char** criteria, size_t n_criteria, const char** words, size_t n, char** message){
     if(n_criteria && is_for_windows(words, n)) return run_for_windows(server, criteria, n_criteria, words, n, message);
-    if(!strcmp(words[0], "mark") || is_scratchpad(words, n, "move")){
-        char window[24];
-        struct json_object* focused = query(server, "active-window");
-        snprintf(window, sizeof(window), "%s", get_string(focused, "id"));
-        json_object_put(focused);
-        if(*window) return run_for_window(server, window, words, n, message);
-        *message = strdup("There is no focused window");
-        return false;
+    bool alone = !strcmp(words[0], "focus") || !strcmp(words[0], "kill");
+    if(!strcmp(words[0], "mark") || !strcmp(words[0], "fullscreen") || is_scratchpad(words, n, "move") || (alone && n == 1)){
+        return run_for_windows(server, (const char*[]){ "con_id=__focused__" }, 1, words, n, message);
     }
     if(is_scratchpad(words, n, "scratchpad")) return RUN("toggle_scratchpad");
     if(n == 1 && !strcmp(words[0], "unmark")) return run_for_windows(server, (const char*[]){ "title=" }, 1, words, n, message);
     if(n == 2 && !strcmp(words[0], "pin")) return RUN("pin_focused_view", !strcmp(words[1], "end") ? "right" : "left");
-    if(!strcmp(words[0], "focus") || !strcmp(words[0], "kill") || !strcmp(words[0], "fullscreen")){
-        if(n == 1 || !strcmp(words[0], "fullscreen")) return run_for_window(server, "active", words, n, message);
-    }
     if(!strcmp(words[0], "output")) return run_for_outputs(server, words, n, message);
     if(!strcmp(words[0], "exit")) return RUN("terminate");
     if(!strcmp(words[0], "reload")) return RUN("update-config");

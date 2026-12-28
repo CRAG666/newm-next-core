@@ -31,6 +31,8 @@ struct wm_seat{
     struct wl_listener keyboard_focus_change;
     struct wl_listener destroy;
 
+    uint64_t active_window; // wm_view::id, 0 for none. Remains the same while e.g. a launcher has the keyboard
+
     struct {
         double x0, xm;
         double y0, ym;
