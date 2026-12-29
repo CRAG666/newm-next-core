@@ -265,9 +265,32 @@ static struct json_object* next_change(struct connection* connection, const char
     return changed;
 }
 
+static bool are_at_same_places(struct json_object* windows, struct json_object* others){
+    size_t n = json_object_array_length(windows);
+    if(json_object_array_length(others) != n) return false;
+    for(size_t i=0; i<n; i++){
+        if(!json_object_equal(get(json_object_array_get_idx(windows, i), "rect"), get(json_object_array_get_idx(others, i), "rect"))) return false;
+    }
+    return true;
+}
+
+/* As soon as they do not move any more. Borders and videos may go on */
+static struct json_object* query_placed_windows(struct connection* connection, char** error){
+    double end = now_seconds() + SETTLE_LIMIT / 1000.;
+    struct json_object* windows = query(connection, "windows", error);
+    for(bool moving = true; windows && moving && now_seconds() < end;){
+        sleep_msec(SETTLE_INTERVAL);
+        struct json_object* now = query(connection, "windows", error);
+        moving = now && !are_at_same_places(windows, now);
+        json_object_put(windows);
+        windows = now;
+    }
+    return windows;
+}
+
 /* Takes over window. An event does not know where it is in the end */
 static struct json_object* look_again(struct connection* connection, struct json_object* window, char** error){
-    struct json_object* windows = window ? query(connection, "windows", error) : NULL;
+    struct json_object* windows = window ? query_placed_windows(connection, error) : NULL;
     struct json_object* found = windows ? json_object_get(find_window(windows, json_object_get_int64(get(window, "id")))) : NULL;
     json_object_put(windows);
     if(!found) return window;
@@ -564,9 +587,8 @@ static struct json_object* summarize_window(struct json_object* window){
     return summary;
 }
 
-/* name: windows or layers */
-static bool add_windows(struct call* call, const char* name){
-    struct json_object* windows = query(call->connection, name, &call->error);
+/* Takes over windows, or layers */
+static bool add_windows(struct call* call, struct json_object* windows){
     if(!windows) return false;
 
     struct json_object* summaries = json_object_new_array();
@@ -580,7 +602,7 @@ static bool add_windows(struct call* call, const char* name){
 }
 
 static bool run_windows(struct call* call){
-    return add_windows(call, "windows");
+    return add_windows(call, query(call->connection, "windows", &call->error));
 }
 
 static bool run_screenshot(struct call* call){
@@ -801,13 +823,12 @@ static bool run_arrange(struct call* call){
     }
     json_object_put(windows);
     if(call->error || !COMMAND(call->connection, &call->error, "arrange", json_object_to_json_string(places))) return false;
-    sleep_msec(SETTLE_INTERVAL); // It is applied with the next frame
-    return run_windows(call);
+    return add_windows(call, query_placed_windows(call->connection, &call->error));
 }
 
 static bool run_state(struct call* call){
     const char* what = string_of(call, "what");
-    if(!strcmp(what, "layers")) return add_windows(call, what);
+    if(!strcmp(what, "layers")) return add_windows(call, query(call->connection, what, &call->error));
     struct json_object* state = query(call->connection, what, &call->error);
     if(!state) return false;
     add_json(call, state);

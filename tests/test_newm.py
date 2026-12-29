@@ -335,6 +335,16 @@ class NewmTest(Test):
         self.assertFalse(self.tool("wait", window=b, text="a", seconds=.2)[0])
         self.assertTrue(self.tool("wait", window=b, seconds=0, screenshot=True)[0])
 
+    def test_mcp_places_after_animation(self) -> None:
+        self.configure(CONFIG | {"anim_time": .5})
+        self.ctl("update-config")
+        a, b = (json.loads(self.tool("open", command=f"{CLIENT} window {title} ff0000")[1]) for title in "ab")
+        self.assertEqual([(w["rect"]["width"], w["rect"]["height"]) for w in (a, b)], [(948, 628)] * 2)
+        windows = self.tool("arrange", windows=[{"id": a["id"], "i": 0, "j": 0, "w": 2}, {"id": b["id"], "i": 0, "j": 1}])[1]
+        places = {w["title"]: tuple(w["rect"].values()) for w in json.loads(windows)}
+        time.sleep(.6)
+        self.assertEqual(places, self.rects())
+
     def test_mcp_open(self) -> None:
         success, window = self.tool("open", command=f"{CLIENT} window a ff0000", screenshot=True)
         self.assertTrue(success, window)
