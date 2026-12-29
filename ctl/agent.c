@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <cairo.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -25,6 +26,7 @@
 #define DRAG_STEPS 12
 #define DRAG_INTERVAL 15 // ms
 #define MAX_WORDS 32
+#define MAX_PRESSES 16
 
 static void sleep_msec(int msec){
     nanosleep(&(struct timespec){ .tv_sec = msec / 1000, .tv_nsec = msec % 1000 * 1000000L }, NULL);
@@ -315,6 +317,7 @@ static const char instructions[] =
     "Start with 'windows' to see what is open, or 'open' to start a program. 'screenshot' of a window works even if it is not visible, "
     "and its pixels are the coordinates for click, drag, scroll and hover. Prefer the keyboard where it is quicker, e.g. ctrl+l and typing "
     "an address in a browser. Move and resize several windows at once with 'arrange'. "
+    "Shortcuts of the desktop, e.g. super+space, are run by 'action' with press_binding, 'key' is for those of programs. "
     "Pass screenshot: true to see the result of an action right away. The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
 
 struct call {
@@ -639,11 +642,107 @@ static bool collect_words(struct call* call, struct json_object* array, const ch
     return true;
 }
 
+/*
+ * Key bindings of newm, which are written like "L-S-h" or "L-a n". Models write "super+shift+h", or "super" and "h"
+ */
+struct press {
+    unsigned modifiers;
+    char key[32]; // Empty for modifiers on their own
+};
+
+static const struct { const char* name; char letter; } modifiers[] = {
+    { "super", 'L' }, { "meta", 'L' }, { "cmd", 'L' }, { "win", 'L' }, { "logo", 'L' }, { "ctrl", 'C' }, { "control", 'C' }, { "alt", 'A' }, { "shift", 'S' }
+};
+
+static unsigned to_mask(char letter){
+    return 1u << (letter - 'A');
+}
+
+static unsigned find_modifier(const char* name, size_t length, bool is_letter){
+    for(size_t i=0; i<sizeof(modifiers) / sizeof(modifiers[0]); i++){
+        if(is_letter ? length == 1 && *name == modifiers[i].letter : length == strlen(modifiers[i].name) && !strncasecmp(name, modifiers[i].name, length)){
+            return to_mask(modifiers[i].letter);
+        }
+    }
+    return 0;
+}
+
+static struct press parse_press(const char* text){
+    struct press press = { 0 };
+    bool is_binding = text[0] && text[1] == '-';
+    const char* end;
+    unsigned modifier;
+    while((end = strchr(text, is_binding ? '-' : '+')) && (modifier = find_modifier(text, end - text, is_binding))){
+        press.modifiers |= modifier;
+        text = end + 1;
+    }
+    if(!is_binding && (modifier = find_modifier(text, strlen(text), false))){
+        press.modifiers |= modifier;
+        text = "";
+    }
+    if(is_binding && isupper((unsigned char)text[0]) && !text[1]) press.modifiers |= to_mask('S');
+    snprintf(press.key, sizeof(press.key), "%s", !strcasecmp(text, "enter") ? "Return" : !strcasecmp(text, "esc") ? "Escape" : text);
+    return press;
+}
+
+/* join: "super", "h" is a single one */
+static size_t parse_presses(const char* text, bool join, struct press* presses, size_t n){
+    char* copy = strdup(text), *rest = copy, *word;
+    if(!copy) die("Out of memory");
+    while(n < MAX_PRESSES && (word = strsep(&rest, " "))){
+        if(!*word) continue;
+        struct press press = parse_press(word);
+        if(join && n > 0 && !presses[n - 1].key[0]) press.modifiers |= presses[--n].modifiers;
+        presses[n++] = press;
+    }
+    free(copy);
+    return n;
+}
+
+/* The longest one these begin with, NULL if there is none. Owned by the caller */
+static char* find_binding(struct call* call, const struct press* presses, size_t n){
+    struct json_object* bindings = query(call->connection, "binds", &call->error);
+    const char* found = NULL;
+    size_t longest = 0;
+    for(size_t i=0; i<json_object_array_length(bindings); i++){
+        const char* keys = text(json_object_array_get_idx(bindings, i), "keys");
+        struct press steps[MAX_PRESSES];
+        size_t n_steps = parse_presses(keys, false, steps, 0), same = 0;
+        while(same < n_steps && same < n && steps[same].modifiers == presses[same].modifiers && !strcasecmp(steps[same].key, presses[same].key)) same++;
+        if(same < n_steps || same <= longest) continue;
+        longest = same;
+        found = keys;
+    }
+    char* binding = found ? strdup(found) : NULL;
+    json_object_put(bindings);
+    return binding;
+}
+
+static bool check_keys(struct call* call, const char** keys, size_t n_keys){
+    struct press presses[MAX_PRESSES];
+    size_t n = 0;
+    for(size_t i=0; i<n_keys; i++) n = parse_presses(keys[i], true, presses, n);
+    for(size_t i=0; i<n && !call->error; i++){
+        if(!(presses[i].modifiers & to_mask('L'))) continue;
+        char* binding = find_binding(call, presses + i, n - i);
+        if(binding && asprintf(&call->error, "This is a key binding of newm, windows do not get it. Nothing has been pressed. Use the tool 'action' instead, with "
+                "{\"name\": \"press_binding\", \"arguments\": [\"%s\"]}", binding) < 0) die("Out of memory");
+        free(binding);
+    }
+    for(size_t i=0; i + 1<n_keys && !call->error; i++){
+        /* Alt on its own opens menus */
+        unsigned modifier = find_modifier(keys[i], strlen(keys[i]), false);
+        if(!modifier || modifier == to_mask('A') || find_modifier(keys[i + 1], strlen(keys[i + 1]), false)) continue;
+        if(asprintf(&call->error, "Nothing has been pressed. Keys to be pressed together are a single string: \"%s+%s\"", keys[i], keys[i + 1]) < 0) die("Out of memory");
+    }
+    return !call->error;
+}
+
 static bool run_key(struct call* call){
     if(!find_target(call)) return false;
     const char* words[MAX_WORDS] = { "window", call->window, "key" };
     size_t n_words = 3;
-    return collect_words(call, get(call->arguments, "keys"), words, &n_words) &&
+    return collect_words(call, get(call->arguments, "keys"), words, &n_words) && check_keys(call, words + 3, n_words - 3) &&
         finish(call, command(call->connection, n_words, words, NULL, &call->error));
 }
 
@@ -681,13 +780,26 @@ static bool run_state(struct call* call){
     return true;
 }
 
+/* However the keys are written */
+static bool press_binding(struct call* call, const char** keys, size_t n_keys){
+    struct press presses[MAX_PRESSES];
+    size_t n = 0;
+    for(size_t i=0; i<n_keys; i++) n = parse_presses(keys[i], true, presses, n);
+    char* binding = find_binding(call, presses, n);
+    if(!binding && !call->error) call->error = strdup("There is no such key binding, see the tool 'state' with {\"what\": \"binds\"}");
+    bool success = binding && COMMAND(call->connection, &call->error, "press_binding", binding);
+    free(binding);
+    return success;
+}
+
 static bool run_action(struct call* call){
     const char* words[MAX_WORDS] = { string_of(call, "name") };
     size_t n_words = 1;
     struct json_object* answer = NULL;
     if(!collect_words(call, get(call->arguments, "arguments"), words, &n_words)) return false;
     if(get(call->arguments, "window") && !(find_target(call) && focus_target(call))) return false;
-    if(!command(call->connection, n_words, words, &answer, &call->error)) return false;
+    bool is_binding = !strcmp(words[0], "press_binding") || !strcmp(words[0], "press-binding");
+    if(!(is_binding ? press_binding(call, words + 1, n_words - 1) : command(call->connection, n_words, words, &answer, &call->error))) return false;
     add_text(call, answer ? json_object_get_string(answer) : "Done");
     json_object_put(answer);
     return !json_object_get_boolean(get(call->arguments, "screenshot")) || add_picture(call, take_screen(call->connection, PICTURE_SIDE, &call->error));
@@ -745,7 +857,9 @@ static const struct tool {
             "\"window\", \"x\", \"y\", \"to_x\", \"to_y\""), false, run_drag },
     { "type", "Type text into what has the keyboard focus in the window, any Unicode. A line break is the enter key.",
         SCHEMA(WINDOW ", \"text\": {\"type\": \"string\"}, " SCREENSHOT, "\"window\", \"text\""), false, run_type },
-    { "key", "Press keys or combinations one after the other, e.g. [\"ctrl+l\"], [\"Tab\", \"Tab\", \"enter\"], [\"ctrl+shift+t\"], [\"F5\"].",
+    { "key", "Press keys or combinations one after the other, e.g. [\"ctrl+l\"], [\"Tab\", \"Tab\", \"enter\"], [\"ctrl+shift+t\"], [\"F5\"]. "
+        "Keys pressed together are one string: [\"ctrl+l\"], not [\"ctrl\", \"l\"]. Only the window gets them: For shortcuts of the desktop, e.g. super+space, "
+        "use the tool action with press_binding.",
         SCHEMA(WINDOW ", \"keys\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, " SCREENSHOT, "\"window\", \"keys\""), false, run_key },
     { "arrange", "Move and resize any number of windows at once. Those not mentioned stay where they are, windows on the same tile are stacked. "
         "Returns all windows, as empty rows and columns are removed.",
@@ -761,7 +875,9 @@ static const struct tool {
     { "window", "Focus (i.e. show it), close, or make it fullscreen.",
         SCHEMA(WINDOW ", \"action\": {\"type\": \"string\", \"enum\": [\"focus\", \"close\", \"fullscreen\", \"leave_fullscreen\"]}, " SCREENSHOT,
             "\"window\", \"action\""), false, run_window },
-    { "action", "Anything else newm can do with the window (by default the focused one) or the view, e.g. move_focused_view 1 0 (columns, rows), resize_focused_view 1 0, "
+    { "action", "Run a shortcut of the desktop: name press_binding, arguments [\"super+space\"]. The tool state lists them as binds, L is super. "
+        "Launchers and bars it opens are not among the windows but the layers of state, their id can be used as window. "
+        "Or anything else newm can do with the window (by default the focused one) or the view, e.g. move_focused_view 1 0 (columns, rows), resize_focused_view 1 0, "
         "toggle_focused_view_floating, pin_focused_view left (or right, once more to undo it), move_to_scratchpad (hide it), mark <name>, "
         "unmark <name>, focus_mark <name>, move 1 0 (focus the next window), basic_scale 1 (zoom out), toggle_overview, group_focused_view, "
         "name-block <name>, update_config (load the configuration again). screenshot is one of the whole screen.",

@@ -34,11 +34,11 @@ Then ask for something like "open Chrome, look for flights to Oaxaca and show me
 | `open`                            | Start a program, returns its window as soon as there is one                      |
 | `wait`                            | Until the title of a window contains a text                                      |
 | `click`, `hover`, `scroll`, `drag`| Coordinates are the pixels of the screenshot of the window                       |
-| `type`, `key`                     | Any Unicode text, combinations like `ctrl+shift+t`                               |
+| `type`, `key`                     | Any Unicode text, combinations like `ctrl+shift+t` for the window                |
 | `arrange`                         | Move and resize any number of windows at once                                    |
 | `window`                          | Focus, close, fullscreen. Tells if a window stays open because it asks something |
 | `state`                           | Screens, workspaces, bars and launchers, key bindings, inputs, whether it is locked |
-| `action`                          | Every one of the [actions](./actions.md), for any window                         |
+| `action`                          | Every one of the [actions](./actions.md), for any window. Key bindings: `press_binding` with `super+space` or `L-space` |
 
 ## Shell
 

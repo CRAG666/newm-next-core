@@ -210,6 +210,28 @@ class NewmTest(Test):
         self.assertEqual(list(self.rects()), ["a"])
         self.assertEqual(json.loads(self.tool("state", what="outputs")[1])[0]["name"], "HEADLESS-1")
 
+    def test_mcp_keys(self) -> None:
+        self.configure(CONFIG | {"key_bindings": ["L-", "L-space", "L-S-h", "L-a n", "L-A", "L-Return"]})
+        self.ctl("update-config")
+        self.open_window("a", "ff0000")
+        window = self.query("windows")[0]["id"]
+        for keys, binding in ((["super+space"], "L-space"), (["Super", "Space"], "L-space"), (["Meta+Space", "a"], "L-space"), (["super+shift+H"], "L-S-h"),
+                              (["super+a", "n"], "L-a n"), (["shift+super+a"], "L-A"), (["win+enter"], "L-Return"), (["Tab", "super"], "L-")):
+            with self.subTest(keys):
+                success, answer = self.tool("key", window=window, keys=keys)
+                self.assertFalse(success)
+                self.assertIn(f'"arguments": ["{binding}"]', answer)
+        for keys in (["ctrl", "l"], ["ctrl", "shift", "t"], ["super", "x"]):
+            self.assertIn("single string", self.tool("key", window=window, keys=keys)[1])
+        for keys in (["ctrl+l"], ["Tab", "Tab", "enter"], ["super+x"], ["alt", "f"], ["ctrl++"], ["-"], ["shift", "shift"]):
+            self.assertEqual(self.tool("key", window=window, keys=keys), (True, "Done"), keys)
+        for keys in (["L-space"], ["super+space"], ["Super", "Space"], ["L-Space"], ["L-a n"], ["super+a n"], ["L-A"]):
+            self.assertEqual(self.tool("action", name="press_binding", arguments=keys), (True, "Done"), keys)
+        self.assertIn("binds", self.tool("action", name="press_binding", arguments=["super+q"])[1])
+        self.log.seek(0)
+        self.assertEqual([line for line in self.log.read().splitlines() if line.startswith("PRINT")],
+                         [f'PRINT [ "{keys}" ]' for keys in (*["L-space"] * 4, *["L-a n"] * 2, "L-A")])
+
     def test_mcp_layers(self) -> None:
         launcher = self.spawn("launcher")
         self.wait_for(lambda: self.query("layers"))

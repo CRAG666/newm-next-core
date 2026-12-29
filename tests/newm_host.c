@@ -1,6 +1,7 @@
 /*
  * A frontend without a language: The configuration is JSON. It prints the events given as "log", and evaluates
- * [action, arguments, ..]. An argument "print" is a function, view.rules are the same for every window
+ * [action, arguments, ..]. An argument "print" is a function, view.rules are the same for every window,
+ * and key_bindings print their keys
  */
 #include <dlfcn.h>
 #include <json.h>
@@ -49,6 +50,17 @@ static struct newm_value* load(const char* path, char** error){
         struct newm_value* arguments[] = { newm_at(log, i), new_print(newm_to_string(newm_at(log, i), "")) };
         newm_unref(newm_action("on", 2, arguments, error));
         newm_unref(arguments[1]);
+    }
+    const struct newm_value* keys = newm_get(config, "key_bindings");
+    if(keys){
+        struct newm_value* bindings = newm_list();
+        for(size_t i=0; i<newm_length(keys); i++){
+            struct newm_value* binding = newm_list();
+            newm_list_add(binding, newm_ref(newm_at(keys, i)));
+            newm_list_add(binding, new_print(newm_to_string(newm_at(keys, i), "")));
+            newm_list_add(bindings, binding);
+        }
+        newm_table_set(config, "key_bindings", bindings);
     }
     if(!*error) return config;
     newm_unref(config);
