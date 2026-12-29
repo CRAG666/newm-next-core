@@ -48,7 +48,7 @@
 #define MAX_ARGS 64
 #define MAX_SCALE 10.
 
-#define EVENTS(X) X(WINDOW, "window") X(WORKSPACE, "workspace") X(OUTPUT, "output") X(INPUT, "input") X(LOCK, "lock") X(SHUTDOWN, "shutdown")
+#define EVENTS(X) X(WINDOW, "window") X(WORKSPACE, "workspace") X(OUTPUT, "output") X(INPUT, "input") X(LOCK, "lock") X(PROGRAM, "program") X(SHUTDOWN, "shutdown")
 #define EVENT_ENUM(constant, name) EVENT_##constant,
 #define EVENT_NAME(constant, name) name,
 enum { EVENTS(EVENT_ENUM) N_EVENTS };
@@ -567,11 +567,23 @@ static struct wm_output* find_output(struct wm_layout* layout, const char* name)
     return NULL;
 }
 
+static bool fail_output(struct wm_layout* layout, const char* name, char** message){
+    size_t size;
+    FILE* stream = open_memstream(message, &size);
+    if(!stream) return false;
+    fprintf(stream, "Unknown output '%s', expected active", name);
+    struct wm_output* output;
+    wl_list_for_each(output, &layout->wm_outputs, link) fprintf(stream, ", %s", output->wlr_output->name);
+    wl_list_for_each(output, &layout->wm_outputs_disabled, link) fprintf(stream, ", %s", output->wlr_output->name);
+    fclose(stream);
+    return false;
+}
+
 /* As if it had been configured that way, i.e. valid until the configuration is reloaded */
 static bool command_output(struct wm_server* server, size_t argc, const char** argv, char** message){
     if(argc < 2) return fail(message, "Expected output <name> <setting> [<value>] ..");
     struct wm_output* output = find_output(server->wm_layout, argv[0]);
-    if(!output) return fail(message, "Unknown output '%s'", argv[0]);
+    if(!output) return fail_output(server->wm_layout, argv[0], message);
     if(!strcmp(argv[1], "capture")) return wm_remote_capture_output(output, argc - 2, argv + 2, message);
     if(wm_remote_has_action(argv[1])) return wm_remote_run_at_output(output, argc - 1, argv + 1, message);
     struct wlr_output* wlr_output = output->wlr_output;
@@ -855,7 +867,7 @@ static void handle_subscribe(struct wm_ipc_client* client, struct json_object* n
         const char* name = json_object_get_string(json_object_array_get_idx(names, i));
         int event = name ? wm_ipc_find_event(name) : -1;
         if(event < 0){
-            fail(error, "Unknown event '%s', expected window, workspace, output, input, lock or shutdown", name ? name : "");
+            fail(error, "Unknown event '%s', expected window, workspace, output, input, lock, program or shutdown", name ? name : "");
             return;
         }
         subscribed |= 1u << event;

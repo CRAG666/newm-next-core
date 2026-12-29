@@ -31,7 +31,7 @@ Then ask for something like "open Chrome, look for flights to Oaxaca and show me
 | `windows`                         | What is open, where on the screen and in tiles, and in which block               |
 | `overview`                        | Picture of the wall with all windows, and the list                               |
 | `screenshot`                      | Of a screen or a window, or a part of it in full resolution                      |
-| `open`                            | Start a program, returns its window as soon as there is one                      |
+| `open`                            | Run a command, returns its window as soon as there is one, or tells right away that there is no such command or that it failed |
 | `wait`                            | Until the title of a window contains a text                                      |
 | `click`, `hover`, `scroll`, `drag`| Coordinates are the pixels of the screenshot: of the screen, or of the window if there is one given. Clicks with keys held, e.g. `ctrl` |
 | `type`, `key`                     | Any Unicode text, combinations like `ctrl+shift+t`. Without a window they go to what has the focus, and key bindings like `super+space` work |
@@ -57,6 +57,7 @@ newmctl window app:google-chrome click 300 200
 newmctl window active click 300 200 left 1 ctrl   # with a key held
 newmctl output eDP-1 click 960 540                # what is to be seen there
 newmctl keyboard key super+space                  # as at the real one
+newmctl keyboard focus                            # what has it
 ```
 
 A window is an id, `active`, `app:<app_id>` or `title:<part of the title>`.
@@ -65,6 +66,8 @@ A window is an id, `active`, `app:<app_id>` or `title:<part of the title>`.
 
 - Windows get the input directly. They may be covered or anywhere on the wall, and your pointer stays where it is. Clicking and typing focus the window though, so that you see what happens; there is a single keyboard focus, which you share with the agent.
 - `type` and `key` find every character, whatever your keyboard layout is. A window gets the keys directly. Without a window key bindings work as at the keyboard, written as in your configuration, e.g. `L-space` or `L-y r`; `super+space` is the same.
+- What an agent does is answered by a text telling what has the keyboard, e.g. a window or an open launcher, and with `screenshot: true` by a picture as well. So models without vision can follow it, too.
+- After a key binding this waits for up to half a second until something else has the keyboard, after other keys for an eighth.
 - A picture is taken as soon as nothing has changed for a moment, or after 1.5 seconds if there is always something moving, e.g. a video.
 - Bars, launchers and notifications are used like windows, with the id `state` has for them.
 - Nothing works while the session is locked, except for a picture of the lock screen. An agent using the desktop counts as activity, so it does not get locked meanwhile.

@@ -1242,7 +1242,9 @@ bool newm_layout_command(struct newm_layout* layout, const char* command, const 
         newm_layout_launch(layout, argument);
     }else if(!strcmp(command, "spawn")){
         if(!has_argument) return fail(message, "Expected a command");
-        newm_spawn(argument);
+        pid_t pid = newm_script_spawn(layout, argument);
+        if(pid < 0) return fail(message, "Could not start it");
+        if(asprintf(message, "%d", (int)pid) < 0) abort();
     }else if(!strcmp(command, "launcher-entries")){
         struct newm_value* launcher = newm_table();
         newm_table_set(launcher, "entries", newm_ref(conf.launcher_entries));

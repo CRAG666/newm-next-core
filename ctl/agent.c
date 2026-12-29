@@ -22,6 +22,10 @@
 #define WAIT_SECONDS 15
 #define MAX_WAIT_SECONDS 120
 #define REACTION_SECONDS 1. // Until a window has the focus, or is gone
+#define BINDING_SECONDS .5 // Until a key binding has moved the focus, e.g. to a launcher
+#define KEY_SECONDS .12 // The same for other keys
+#define FOCUS_INTERVAL 20 // ms
+#define NOT_FOUND 127 // Exit status of a shell
 #define DRAG_STEPS 12
 #define DRAG_INTERVAL 15 // ms
 #define MAX_WORDS 32
@@ -96,6 +100,16 @@ static struct json_object* query(struct connection* connection, const char* name
     struct json_object* answer = NULL;
     ask(connection, "query", json_object_new_string(name), &answer, error);
     return answer;
+}
+
+/* What has the keyboard, or why this is not known */
+static char* get_focus(struct connection* connection){
+    char* error = NULL;
+    struct json_object* answer = NULL;
+    if(!command(connection, 2, (const char*[]){ "keyboard", "focus" }, &answer, &error)) return error;
+    char* focus = strdup(json_object_get_string(answer));
+    json_object_put(answer);
+    return focus;
 }
 
 /*
@@ -231,23 +245,23 @@ static bool contains(struct json_object* window, const char* key, const char* pa
     return value && strcasestr(value, part);
 }
 
-static bool subscribe(struct connection* connection, char** error){
+static bool subscribe(struct connection* connection, const char* event, char** error){
     struct json_object* events = json_object_new_array();
-    json_object_array_add(events, json_object_new_string("window"));
+    json_object_array_add(events, json_object_new_string(event));
     return ask(connection, "subscribe", events, NULL, error);
 }
 
-/* The next window with one of these changes. NULL if there is none in time */
+/* The next window, or program, with one of these changes. NULL if there is none in time */
 static struct json_object* next_change(struct connection* connection, const char* changes, double end){
-    struct json_object *window = NULL, *event;
-    for(double left; !window && (left = end - now_seconds()) > 1e-3;){
+    struct json_object *changed = NULL, *event;
+    for(double left; !changed && (left = end - now_seconds()) > 1e-3;){
         set_timeout(connection->fd, left);
         if(!(event = receive(connection))) break;
-        if(strstr(changes, text(event, "change"))) window = json_object_get(get(event, "data"));
+        if(strstr(changes, text(event, "change"))) changed = json_object_get(get(event, "data"));
         json_object_put(event);
     }
     set_timeout(connection->fd, TIMEOUT_SECONDS);
-    return window;
+    return changed;
 }
 
 /* Takes over window. An event does not know where it is in the end */
@@ -263,7 +277,7 @@ static struct json_object* look_again(struct connection* connection, struct json
 /* NULL without error if there is none in time */
 static struct json_object* wait_for_window(struct connection* connection, const char* part, double seconds, char** error){
     double end = now_seconds() + seconds;
-    struct json_object* windows = subscribe(connection, error) ? query(connection, "windows", error) : NULL;
+    struct json_object* windows = subscribe(connection, "window", error) ? query(connection, "windows", error) : NULL;
     if(!windows) return NULL;
     struct json_object* found = NULL;
     for(size_t i=0; !found && i<json_object_array_length(windows); i++){
@@ -277,8 +291,25 @@ static struct json_object* wait_for_window(struct connection* connection, const 
 }
 
 static struct json_object* open_program(struct connection* connection, const char* program, double seconds, char** error){
-    if(!subscribe(connection, error) || !COMMAND(connection, error, "spawn", program)) return NULL;
-    return look_again(connection, next_change(connection, "new", now_seconds() + seconds), error);
+    struct json_object* answer = NULL, *changed;
+    if(!subscribe(connection, "window", error) || !subscribe(connection, "program", error) ||
+        !command(connection, 2, (const char*[]){ "spawn", program }, &answer, error)) return NULL;
+    int pid = json_object_get_int(answer), status = -1;
+    json_object_put(answer);
+
+    /* One which has used a running instance is gone before there is a window */
+    double end = now_seconds() + seconds;
+    while(status <= 0 && (changed = next_change(connection, "new ended", end))){
+        if(!get(changed, "status")) return look_again(connection, changed, error);
+        if(json_object_get_int(get(changed, "pid")) == pid) status = json_object_get_int(get(changed, "status"));
+        json_object_put(changed);
+    }
+    int length = status == NOT_FOUND ? asprintf(error, "There is no such command. That of an application in the launcher is the Exec of its .desktop file") :
+        status > 0 ? asprintf(error, "The command has failed with status %d, and there is no new window", status) :
+        status == 0 ? asprintf(error, "The command has ended, but there is no new window. It might have used an existing one, see 'windows'") :
+        asprintf(error, "The command is still running, but there is no new window yet");
+    if(length < 0) die("Out of memory");
+    return NULL;
 }
 
 /* Slowly, as programs decide by distance and time whether it is a drag */
@@ -397,6 +428,15 @@ static void add_text(struct call* call, const char* value){
     json_object_array_add(call->content, item);
 }
 
+/* Also about the keyboard, so that it is noticed if something else than expected has it */
+static void add_outcome(struct call* call, const char* outcome){
+    char* focus = get_focus(call->connection), *value;
+    if(asprintf(&value, "%s. %s", outcome, focus) < 0) die("Out of memory");
+    add_text(call, value);
+    free(value);
+    free(focus);
+}
+
 static void add_json(struct call* call, struct json_object* value){
     add_text(call, json_object_to_json_string_ext(value, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE));
 }
@@ -431,7 +471,7 @@ static bool aim(struct call* call){
     struct json_object* window = get(call->arguments, "window");
     const char* output = string_of(call, "output");
     if(window && output){
-        call->error = strdup("Expected either window or output");
+        call->error = strdup("Expected either window or output, or none of them for the screen as it is");
         return false;
     }
     call->kind = window ? "window" : "output";
@@ -466,9 +506,12 @@ static bool wait_for_target(struct call* call, const char* change){
 }
 
 static bool focus_target(struct call* call){
-    if(!subscribe(call->connection, &call->error) || !COMMAND(call->connection, &call->error, "window", call->target, "focus")) return false;
+    if(!subscribe(call->connection, "window", &call->error) || !COMMAND(call->connection, &call->error, "window", call->target, "focus")) return false;
     if(wait_for_target(call, "focus")) return true;
-    if(!call->error) call->error = strdup("The window does not take the focus");
+    if(call->error) return false;
+    char* focus = get_focus(call->connection);
+    if(asprintf(&call->error, "The window does not take the focus. %s", focus) < 0) die("Out of memory");
+    free(focus);
     return false;
 }
 
@@ -480,18 +523,25 @@ static bool wants_picture(struct call* call){
     return json_object_get_boolean(get(call->arguments, "screenshot"));
 }
 
-/* What most of the tools end with */
-static bool finish(struct call* call, bool success){
-    if(!success) return false;
-    if(wants_picture(call)) return add_picture_of(call, call->kind, call->target, true);
-    add_text(call, "Done");
+/* What most of the tools end with. The text is for the state the picture shows */
+static bool finish_with(struct call* call, const char* outcome){
+    char* error = NULL;
+    struct picture picture = { 0 };
+    if(wants_picture(call)) picture = take_picture(call->connection, call->kind, call->target, true, PICTURE_SIDE, NULL, &error);
+    add_outcome(call, outcome);
+    if(!add_picture(call, picture) && error) add_text(call, error); // It has been done nevertheless, e.g. closed the window
+    free(error);
     return true;
+}
+
+static bool finish(struct call* call, bool success){
+    return success && finish_with(call, "Done");
 }
 
 static struct json_object* summarize_window(struct json_object* window){
     struct json_object* summary = json_object_new_object();
     static const char* const keys[] = { "id", "title", "app_id", "pid", "size", "rect", "focused", "fullscreen", "floating", "workspace", "i", "j", "w", "h" };
-    for(size_t i=0; i<sizeof(keys) / sizeof(keys[0]); i++) json_object_object_add(summary, keys[i], json_object_get(get(window, keys[i])));
+    for(size_t i=0; i<sizeof(keys) / sizeof(keys[0]); i++) if(get(window, keys[i])) json_object_object_add(summary, keys[i], json_object_get(get(window, keys[i])));
     static const char* const optional[] = { "marks", "hidden", "scratchpad", "pinned", "block", "block_name" };
     for(size_t i=0; i<sizeof(optional) / sizeof(optional[0]); i++){
         struct json_object* value = get(window, optional[i]);
@@ -503,8 +553,9 @@ static struct json_object* summarize_window(struct json_object* window){
     return summary;
 }
 
-static bool run_windows(struct call* call){
-    struct json_object* windows = query(call->connection, "windows", &call->error);
+/* name: windows or layers */
+static bool add_windows(struct call* call, const char* name){
+    struct json_object* windows = query(call->connection, name, &call->error);
     if(!windows) return false;
 
     struct json_object* summaries = json_object_new_array();
@@ -517,17 +568,22 @@ static bool run_windows(struct call* call){
     return true;
 }
 
+static bool run_windows(struct call* call){
+    return add_windows(call, "windows");
+}
+
 static bool run_screenshot(struct call* call){
     struct json_object* region = get(call->arguments, "region");
-    if(!region) return aim(call) && add_picture_of(call, call->kind, call->target, false);
-    if(json_object_array_length(region) != 4){
+    if(region && json_object_array_length(region) != 4){
         call->error = strdup("region is [x, y, width, height]");
         return false;
     }
-    if(!aim_at_picture(call)) return false;
+    if(!(region ? aim_at_picture(call) : aim(call))) return false;
     double part[4];
-    for(int i=0; i<4; i++) part[i] = json_object_get_double(json_object_array_get_idx(region, i)) / call->scale;
-    return add_picture(call, take_picture(call->connection, call->kind, call->target, false, PICTURE_SIDE, part, &call->error));
+    for(int i=0; region && i<4; i++) part[i] = json_object_get_double(json_object_array_get_idx(region, i)) / call->scale;
+    struct picture picture = take_picture(call->connection, call->kind, call->target, false, PICTURE_SIDE, region ? part : NULL, &call->error);
+    if(picture.file) add_outcome(call, "Done");
+    return add_picture(call, picture);
 }
 
 static bool in_overview(struct connection* connection){
@@ -568,16 +624,13 @@ static double seconds_of(struct call* call){
 
 static bool run_open(struct call* call){
     struct json_object* window = open_program(call->connection, string_of(call, "command"), seconds_of(call), &call->error);
-    if(window) return add_window(call, window);
-    if(!call->error) call->error = strdup("The program has been started, but there is no new window. It might have used an existing one, see 'windows'");
-    return false;
+    return window && add_window(call, window);
 }
 
 static bool run_wait(struct call* call){
     if(!get(call->arguments, "text")){
         sleep_msec(seconds_of(call) * 1000);
-        add_text(call, "Done");
-        return true;
+        return finish(call, aim(call));
     }
     struct json_object* window = wait_for_window(call->connection, string_of(call, "text"), seconds_of(call), &call->error);
     if(window) return add_window(call, window);
@@ -633,6 +686,17 @@ static bool collect_words(struct call* call, struct json_object* array, const ch
     return true;
 }
 
+/* Programs need a moment to open or close something */
+static void wait_for_other_focus(struct connection* connection, const char* before, double seconds){
+    double end = now_seconds() + seconds;
+    for(bool same = true; same && now_seconds() < end;){
+        char* focus = get_focus(connection);
+        same = !strcmp(focus, before);
+        free(focus);
+        if(same) sleep_msec(FOCUS_INTERVAL);
+    }
+}
+
 /* For the window, or as at the keyboard */
 static bool use_keyboard(struct call* call, const char* action, size_t n, const char* const* arguments){
     const char* words[MAX_WORDS + 3] = { "window", call->target, action };
@@ -644,12 +708,16 @@ static bool use_keyboard(struct call* call, const char* action, size_t n, const 
     }
     size_t n_words = of_window ? 3 : 2;
     memcpy(words + n_words, arguments, n * sizeof(arguments[0]));
+    char* before = of_window ? NULL : get_focus(call->connection);
     struct json_object* answer = NULL;
     bool success = command(call->connection, n_words + n, words, &answer, &call->error);
-    bool explains = success && answer && !wants_picture(call);
-    if(explains) add_text(call, json_object_get_string(answer));
+    if(success){
+        if(!of_window) wait_for_other_focus(call->connection, before, answer ? BINDING_SECONDS : KEY_SECONDS);
+        finish_with(call, answer ? json_object_get_string(answer) : "Done");
+    }
     json_object_put(answer);
-    return explains || finish(call, success);
+    free(before);
+    return success;
 }
 
 static bool run_type(struct call* call){
@@ -691,7 +759,7 @@ static bool run_window(struct call* call){
         return finish(call, focus_target(call) && (!strcmp(action, "focus") ||
                 COMMAND(call->connection, &call->error, "window", call->target, "fullscreen", !strcmp(action, "fullscreen") ? "on" : "off")));
     }
-    if(!subscribe(call->connection, &call->error) || !COMMAND(call->connection, &call->error, "window", call->target, "close")) return false;
+    if(!subscribe(call->connection, "window", &call->error) || !COMMAND(call->connection, &call->error, "window", call->target, "close")) return false;
     bool closed = wait_for_target(call, "close");
     if(call->error) return false;
     add_text(call, closed ? "Done" : "The window is still open, it might be asking something");
@@ -711,7 +779,9 @@ static bool run_arrange(struct call* call){
 }
 
 static bool run_state(struct call* call){
-    struct json_object* state = query(call->connection, string_of(call, "what"), &call->error);
+    const char* what = string_of(call, "what");
+    if(!strcmp(what, "layers")) return add_windows(call, what);
+    struct json_object* state = query(call->connection, what, &call->error);
     if(!state) return false;
     add_json(call, state);
     json_object_put(state);
@@ -743,8 +813,9 @@ static bool run_power(struct call* call){
 #define WINDOW "\"window\": {\"type\": \"integer\", \"description\": \"id of a window or layer\"}"
 #define POINT "\"x\": {\"type\": \"number\", \"description\": \"Pixels of the screenshot, from the left\"}, " \
     "\"y\": {\"type\": \"number\", \"description\": \"From the top\"}"
-#define WHERE WINDOW ", \"output\": {\"type\": \"string\"}, " POINT
-#define SCREENSHOT "\"screenshot\": {\"type\": \"boolean\", \"description\": \"Return a picture afterwards: of the window, or of the screen without window\"}"
+#define OUTPUT "\"output\": {\"type\": \"string\", \"description\": \"Name of a screen, see state with outputs. Leave it out for the one in use\"}"
+#define WHERE WINDOW ", " OUTPUT ", " POINT
+#define SCREENSHOT "\"screenshot\": {\"type\": \"boolean\", \"description\": \"Return a picture as well: of the window, or of the screen without window\"}"
 #define SCHEMA(properties, required) "{\"type\": \"object\", \"additionalProperties\": false, \"properties\": {" properties "}, \"required\": [" required "]}"
 #define SECONDS "\"seconds\": {\"type\": \"number\", \"description\": \"At most, 15 by default\"}"
 
@@ -765,7 +836,7 @@ static const struct tool {
     { "screenshot", "Picture of a window, even if it is covered or not on the screen. Without window it is the one of the screen, as a person "
         "sees it: Its coordinates are for click etc. without window. output is another screen than the one with the pointer. "
         "region returns a part in full resolution, to read small text.",
-        SCHEMA(WINDOW ", \"output\": {\"type\": \"string\"}, "
+        SCHEMA(WINDOW ", " OUTPUT ", "
             "\"region\": {\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"description\": \"[x, y, width, height] in pixels of the "
             "whole picture\"}", ""), true, run_screenshot },
     { "open", "Run a shell command, e.g. a browser, and wait for its window. Returns the window.",

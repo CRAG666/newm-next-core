@@ -1,12 +1,16 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/pidfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <wlr/util/log.h>
+
+#include "wm/wm.h"
+#include "wm/wm_ipc.h"
 
 #include "layout.h"
 #include "minmax.h"
@@ -201,7 +205,7 @@ static void free_job(struct job* job){
     wl_list_remove(&job->link);
     if(job->output_source) wl_event_source_remove(job->output_source);
     wl_event_source_remove(job->process_source);
-    close(job->output);
+    if(job->output >= 0) close(job->output);
     close(job->process);
     newm_unref(job->function);
     free(job->text);
@@ -235,10 +239,18 @@ static int handle_exit(int fd, uint32_t mask, void* data){
     struct job* job = data;
     int status = 0;
     while(waitpid(job->pid, &status, 0) < 0 && errno == EINTR);
+    status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    if(!job->function){
+        char json[64];
+        snprintf(json, sizeof(json), "{\"pid\": %d, \"status\": %d}", (int)job->pid, status);
+        free_job(job);
+        wm_ipc_emit(get_wm()->server, "program", "ended", json);
+        return 0;
+    }
     if(job->output_source) read_output(job);
 
     struct newm_value* function = newm_ref(job->function);
-    struct newm_value* arguments[] = { newm_string(job->text ? job->text : ""), newm_number(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) };
+    struct newm_value* arguments[] = { newm_string(job->text ? job->text : ""), newm_number(status) };
     free_job(job);
     newm_unref(newm_call(function, 2, arguments));
     newm_unref(arguments[0]);
@@ -247,32 +259,48 @@ static int handle_exit(int fd, uint32_t mask, void* data){
     return 0;
 }
 
-bool newm_script_exec(struct newm_layout* layout, const char* command, struct newm_value* function){
-    int fds[2];
-    if(pipe2(fds, O_CLOEXEC)) return false;
+/* NULL if it could not be started. The shell writes to output unless that is negative */
+static struct job* start_job(struct newm_layout* layout, const char* command, int output){
     pid_t pid = fork();
     if(pid == 0){
         setsid();
-        dup2(fds[1], STDOUT_FILENO);
+        if(output >= 0) dup2(output, STDOUT_FILENO);
         execl("/bin/sh", "/bin/sh", "-c", command, (char*)NULL);
         _exit(127);
     }
-    close(fds[1]);
     int process = pid < 0 ? -1 : pidfd_open(pid, 0);
     if(process < 0){
         wlr_log_errno(WLR_ERROR, "Could not start %s", command);
+        return NULL;
+    }
+
+    struct job* job = calloc(1, sizeof(struct job));
+    if(!job) abort();
+    *job = (struct job){ .pid = pid, .output = -1, .process = process };
+    job->process_source = wl_event_loop_add_fd(layout->loop, job->process, WL_EVENT_READABLE, handle_exit, job);
+    wl_list_insert(&jobs, &job->link);
+    return job;
+}
+
+bool newm_script_exec(struct newm_layout* layout, const char* command, struct newm_value* function){
+    int fds[2];
+    if(pipe2(fds, O_CLOEXEC)) return false;
+    struct job* job = start_job(layout, command, fds[1]);
+    close(fds[1]);
+    if(!job){
         close(fds[0]);
         return false;
     }
     fcntl(fds[0], F_SETFL, O_NONBLOCK);
-
-    struct job* job = calloc(1, sizeof(struct job));
-    if(!job) abort();
-    *job = (struct job){ .pid = pid, .output = fds[0], .process = process, .function = newm_ref(function) };
+    job->output = fds[0];
+    job->function = newm_ref(function);
     job->output_source = wl_event_loop_add_fd(layout->loop, job->output, WL_EVENT_READABLE, handle_output, job);
-    job->process_source = wl_event_loop_add_fd(layout->loop, job->process, WL_EVENT_READABLE, handle_exit, job);
-    wl_list_insert(&jobs, &job->link);
     return true;
+}
+
+pid_t newm_script_spawn(struct newm_layout* layout, const char* command){
+    struct job* job = start_job(layout, command, -1);
+    return job ? job->pid : -1;
 }
 
 void newm_script_finish(void){

@@ -24,7 +24,7 @@ bool wm_remote_capture_output(struct wm_output* output, size_t argc, const char*
 /* size, rest or one of the actions of the pointer, at a pixel of that picture in full size: For what is to be seen there. message is the id of the window */
 bool wm_remote_run_at_output(struct wm_output* output, size_t argc, const char** argv, char** message);
 
-/* type or key as at the real keyboard: For whatever has the focus, and with key bindings */
+/* type or key as at the real keyboard: For whatever has the focus, and with key bindings. focus tells what that is */
 bool wm_remote_run_keyboard(struct wm_server* server, size_t argc, const char** argv, char** message);
 
 /* What has been copied, written to argv[0], e.g. a named pipe */

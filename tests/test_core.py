@@ -277,7 +277,7 @@ class CoreTest(Test):
         results = [r["result"] for r in replies[6:]]
         self.assertEqual([r["isError"] for r in results], [False, False, True, True, False, False, False])
         self.assertEqual(json.loads(results[0]["content"][0]["text"])[0]["id"], window)
-        pictures = [self.decode_png(base64.b64decode(results[i]["content"][0]["data"], validate=True)) for i in (1, 5, 6)]
+        pictures = [self.decode_png(base64.b64decode(results[i]["content"][1]["data"], validate=True)) for i in (1, 5, 6)]
         self.assertEqual(pictures, [(300, 200, {bytes(3)}), (300, 200, {b"\xff\x80\x00"}), (10, 5, {b"\xff\x80\x00"})])
         self.ctl("window", str(window), "close")
         self.assertEqual(child.stdout.read().splitlines(), ["at 7 8", "button 110 1", "button 110 0"])

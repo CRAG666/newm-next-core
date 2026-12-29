@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -192,7 +193,8 @@ class NewmTest(Test):
     def tool(self, name: str, /, **arguments) -> tuple[bool, str]:
         self.ctl("mcp", "on")
         result = self.mcp(("tools/call", {"name": name, "arguments": arguments}))[0]["result"]
-        return not result["isError"], result["content"][0].get("text", "")
+        self.assertEqual([item["type"] for item in result["content"][1:]], ["image"] if arguments.get("screenshot") or name == "screenshot" and not result["isError"] else [])
+        return not result["isError"], result["content"][0]["text"]
 
     def test_mcp_windows(self) -> None:
         self.open_two()
@@ -228,17 +230,17 @@ class NewmTest(Test):
         self.assertEqual(listed, ["L-", "L-space", "L-S-h", "L-a n", "L-A", "L-Return", "Print"])
         for keys in listed:
             self.assertTrue(self.tool("key", keys=[keys])[0], keys)
-        self.assertEqual(self.tool("key", keys=["L-space"]), (True, "This is a key binding of newm"))
+        self.assertRegex(self.tool("key", keys=["L-space"])[1], rf"^This is a key binding of newm\. The keyboard is at window {window}, .*: a$")
         self.assertEqual(self.tool("action", name="press_binding", arguments=["L-a n"]), (True, "Done"))
-        for target, answer in (({}, "The keyboard is at "), ({"window": window}, "Done")):
+        for target in ({}, {"window": window}):
             for keys in (["C-l"], ["Tab", "Tab", "enter"], ["super+x"], ["ctrl++"], ["-"]):
                 success, said = self.tool("key", **target, keys=keys)
-                self.assertTrue(success and said.startswith(answer), said)
+                self.assertTrue(success and "The keyboard is at " in said, said)
             for keys in (["Super", "space"], ["ctrl", "shift", "t"]):
                 self.assertIn(f"{keys[0]}+{keys[1]}", self.tool("key", **target, keys=keys)[1])
         self.assertIn("Unknown key", self.tool("key", keys=["nose"])[1])
-        self.assertEqual(self.tool("key", window=window, keys=["super+space"]), (True, "Done"))
-        self.assertRegex(self.tool("type", text="d")[1], "^The keyboard is at .*: a$")
+        self.assertIn("Only the window got it", self.tool("key", window=window, keys=["super+space"])[1])
+        self.assertRegex(self.tool("type", text="d")[1], r"^Done\. The keyboard is at .*: a$")
         self.log.seek(0)
         self.assertEqual([line for line in self.log.read().splitlines() if line.startswith("PRINT")],
                          [f'PRINT [ "{keys}", "an argument" ]' for keys in (*(binding for _, binding in bindings), *listed, "L-space", "L-a n")])
@@ -271,12 +273,13 @@ class NewmTest(Test):
             x, y, width, height = self.rects()[title]
             scale = 1568 / 1920
             place = {"x": (x + width / 2) * scale, "y": (y + height / 2) * scale}
-            self.assertEqual(self.tool("click", **place), (True, "Done"))
+            self.assertRegex(self.tool("click", **place)[1], rf"^Done\. The keyboard is at .*: {title}$")
             self.wait_for(lambda: self.focused() == title)
         self.assertTrue(self.tool("scroll", **place, down=1, output="HEADLESS-1")[0])
         self.assertTrue(self.tool("drag", **place, to_x=place["x"] + 100, to_y=place["y"])[0])
-        self.assertEqual(self.tool("click", **place, screenshot=True), (True, ""))
-        self.assertIn("Unknown output", self.tool("click", **place, output="nose")[1])
+        for name, arguments in (("click", place | {"screenshot": True}), ("wait", {"seconds": 0, "screenshot": True}), ("screenshot", {})):
+            self.assertRegex(self.tool(name, **arguments)[1], r"^Done\. The keyboard is at .*: a$")
+        self.assertIn("HEADLESS-1", self.tool("click", **place, output="nose")[1])
         self.assertFalse(self.tool("click", **place, output="HEADLESS-1", window=1)[0])
 
     @unittest.skipUnless(shutil.which("wl-copy"), "needs wl-copy")
@@ -294,10 +297,38 @@ class NewmTest(Test):
         self.wait_for(lambda: self.query("layers"))
         layer = json.loads(self.tool("state", what="layers")[1])[0]["id"]
         self.assertTrue(self.tool("click", window=layer, x=0, y=0)[0])
-        self.assertFalse(self.tool("type", window=layer, text="a")[0])
+        self.assertIn("Nothing has the keyboard", self.tool("type", window=layer, text="a")[1])
+        window = self.open_window("a", "ff0000")
         launcher.send_signal(signal.SIGUSR1)
         self.wait_for(lambda: self.tool("type", window=layer, text="a")[0])
         self.assertTrue(self.tool("screenshot", window=layer)[0])
+        for name, arguments in (("window", {"action": "focus"}), ("type", {"text": "a"})):
+            success, said = self.tool(name, window=window, **arguments)
+            self.assertFalse(success)
+            self.assertIn(f"does not take the focus. The keyboard is at layer {layer}, ", said)
+            self.assertIn("Escape", said)
+
+    def test_mcp_key_binding_opens_launcher(self) -> None:
+        self.open_window("a", "ff0000")
+        launcher = self.spawn("launcher")
+        self.wait_for(lambda: self.query("layers"))
+        self.ctl("window", "title:a", "focus")
+        self.configure(CONFIG | {"key_bindings": ["L-space"]})
+        self.ctl("update-config")
+        threading.Timer(.2, launcher.send_signal, [signal.SIGUSR1]).start()
+        self.assertRegex(self.tool("key", keys=["L-space"])[1], r"^This is a key binding of newm\. The keyboard is at layer ")
+
+    def test_mcp_open(self) -> None:
+        success, window = self.tool("open", command=f"{CLIENT} window a ff0000", screenshot=True)
+        self.assertTrue(success, window)
+        self.assertEqual(json.loads(window)["title"], "a")
+        start = time.monotonic()
+        for command, said in (("no-such-program", "There is no such command"), ("exit 3", "failed with status 3")):
+            self.assertIn(said, self.tool("open", command=command)[1])
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertIn("has ended", self.tool("open", command="true", seconds=.5)[1])
+        self.assertIn("still running", self.tool("open", command="sleep 2", seconds=.5)[1])
+        self.assertNotEqual(self.ctl("open", "no-such-program", check=False).returncode, 0)
 
     def test_words_of_actions(self) -> None:
         self.open_window("a", "ff0000")

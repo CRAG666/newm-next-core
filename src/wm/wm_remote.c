@@ -637,7 +637,10 @@ static bool tell_focus(struct wm_server* server, char** message){
     if(!view) return asprintf(message, "Nothing has the keyboard") >= 0;
     const char *title, *app_id, *role;
     wm_view_get_info(view, &title, &app_id, &role);
-    return asprintf(message, "The keyboard is at %s: %s", app_id ? app_id : "a window", title ? title : "") >= 0;
+    if(!app_id) app_id = "unnamed";
+    if(view->vtable != &wm_view_layer_vtable) return asprintf(message, "The keyboard is at window %" PRIu64 ", %s: %s", view->id, app_id, title ? title : "") >= 0;
+    return asprintf(message, "The keyboard is at layer %" PRIu64 ", %s%s", view->id, app_id,
+        wm_view_layer_holds_keyboard(view) ? ", which keeps it until it is closed, e.g. by the key Escape" : "") >= 0;
 }
 
 static bool press_keys(struct wm_server* server, bool as_person, size_t argc, const char** argv, char** message){
@@ -646,7 +649,7 @@ static bool press_keys(struct wm_server* server, bool as_person, size_t argc, co
         if(is_modifier(parse_keysym(argv[i]))) return fail(message, "Nothing has been pressed. Keys to be pressed together are a single one: %s+%s", argv[i], argv[i + 1]);
     }
     if(!open_keyboard(&keyboard, server, message)) return false;
-    bool success = true, captured = false;
+    bool success = true, captured = false, super = false;
     for(size_t i=0; success && i<argc; i++){
         /* Key bindings of several steps: "L-y r" */
         char* copy = strdup(argv[i]), *rest = copy, *combination;
@@ -658,12 +661,14 @@ static bool press_keys(struct wm_server* server, bool as_person, size_t argc, co
             success = is_locked(server) ? fail(message, "The session is locked") : hold_combination(&keyboard, combination, held, &n, message);
             if(!success) break;
             captured = held[n - 1].captured;
+            for(size_t j=0; j<n; j++) super |= held[j].keycode == KEY_LEFTMETA + KEYCODE_OFFSET || held[j].keycode == KEY_RIGHTMETA + KEYCODE_OFFSET;
             release_keys(&keyboard, held, n);
         }
         free(copy);
     }
     close_keyboard(&keyboard);
-    if(success && as_person) return captured ? asprintf(message, "This is a key binding of newm") >= 0 : tell_focus(server, message);
+    if(success && captured) return asprintf(message, "This is a key binding of newm") >= 0;
+    if(success && super && !as_person) return asprintf(message, "Only the window got it, for key bindings of newm press it without window") >= 0;
     return success;
 }
 
@@ -720,17 +725,23 @@ bool wm_remote_run(struct wm_view* view, size_t argc, const char** argv, char** 
     bool keyboard = !strcmp(argv[0], "type") || !strcmp(argv[0], "key");
     /* Bars are clicked without */
     bool focuses = keyboard || (strcmp(argv[0], "hover") && strcmp(argv[0], "scroll") && strcmp(argv[0], "release") && !wm_view_layer_refuses_keyboard(view));
-    if(focuses && !focus(view)) return fail(message, "The window does not take the focus");
+    if(focuses && !focus(view)){
+        char* holder = NULL;
+        if(tell_focus(server, &holder)) fail(message, "The window does not take the focus. %s", holder);
+        free(holder);
+        return false;
+    }
     if(keyboard) return use_keyboard(server, false, argc, argv, message);
     return argc == 6 && !strcmp(argv[0], "click") ? click_with_keys(view, argv, message) : use_pointer(view, argc, argv, message);
 }
 
 bool wm_remote_run_keyboard(struct wm_server* server, size_t argc, const char** argv, char** message){
     if(is_locked(server)) return fail(message, "The session is locked");
-    if(argc < 1 || (strcmp(argv[0], "type") && strcmp(argv[0], "key"))) return fail(message, "Expected keyboard type <text>|key <key>[+<key> ..] ..");
+    if(argc == 1 && !strcmp(argv[0], "focus")) return tell_focus(server, message);
+    if(argc < 1 || (strcmp(argv[0], "type") && strcmp(argv[0], "key"))) return fail(message, "Expected keyboard focus|type <text>|key <key>[+<key> ..] ..");
     if(!strcmp(argv[0], "type") && !server->wm_seat->wlr_seat->keyboard_state.focused_surface) return fail(message, "Nothing has the keyboard. Click on something first, or tell the window");
     wm_seat_notify_activity(server->wm_seat);
-    return use_keyboard(server, true, argc, argv, message) && (*message || tell_focus(server, message));
+    return use_keyboard(server, true, argc, argv, message);
 }
 
 bool wm_remote_run_at_output(struct wm_output* output, size_t argc, const char** argv, char** message){

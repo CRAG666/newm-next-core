@@ -561,6 +561,7 @@ struct newm_value* newm_script_on(struct newm_layout* layout, const char* event,
 struct newm_value* newm_script_after(struct newm_layout* layout, double seconds, bool repeats, struct newm_value* function);
 bool newm_script_cancel(int id);
 bool newm_script_exec(struct newm_layout* layout, const char* command, struct newm_value* function); // Given output and exit status
+pid_t newm_script_spawn(struct newm_layout* layout, const char* command); // The event program tells when it ends. Negative if not started
 void newm_script_tell(struct newm_layout* layout, const char* event, struct newm_value* argument); // Consumed, possibly NULL
 void newm_script_tell_view(struct newm_view* view, const char* event);
 void newm_script_tell_closed(struct newm_view* view); // While title and app_id are still known
