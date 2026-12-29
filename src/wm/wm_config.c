@@ -8,6 +8,7 @@
 #include <strings.h>
 #include <wlr/util/log.h>
 
+#include "wm/wm_background_effect.h"
 #include "wm/wm_config.h"
 #include "wm/wm_server.h"
 #include "wm/wm_layout.h"
@@ -61,6 +62,8 @@ void wm_config_init_default(struct wm_config *config) {
     config->focus_follows_mouse = true;
     config->focus_on_enter_only = false;
     config->resize_blend_time = 0.15;
+    config->blur_radius = 5;
+    config->blur_passes = 3;
     config->constrain_popups_to_toplevel = false;
 
     config->encourage_csd = true;
@@ -85,6 +88,7 @@ void wm_config_reconfigure(struct wm_config* config, struct wm_server* server){
     xcursor_setenv(config);
     wm_renderer_select_texture_shaders(server->wm_renderer, config->texture_shaders);
     wm_renderer_ensure_mode(server->wm_renderer, wm_config_get_renderer_mode(config));
+    wm_background_effects_reconfigure(server->wm_background_effects);
 }
 
 enum wm_renderer_mode wm_config_get_renderer_mode(struct wm_config* config){

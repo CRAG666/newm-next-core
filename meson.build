@@ -32,7 +32,7 @@ endif
 # Dependencies
 
 wayland_server = dependency('wayland-server')
-wayland_protos = dependency('wayland-protocols', version: '>=1.14')
+wayland_protos = dependency('wayland-protocols', version: '>=1.46')
 xkbcommon      = dependency('xkbcommon')
 libinput       = dependency('libinput')
 pixman         = dependency('pixman-1')
@@ -81,7 +81,9 @@ deps = [
 ]
 
 sources = [
+    background_effect_protos,
     'src/wm/wm.c',
+    'src/wm/wm_background_effect.c',
     'src/wm/wm_server.c',
     'src/wm/wm_remote.c',
     'src/wm/wm_renderer.c',

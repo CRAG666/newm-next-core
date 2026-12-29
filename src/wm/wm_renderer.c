@@ -1394,10 +1394,27 @@ void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* dam
     struct wlr_box buffer_box = *box;
     to_buffer_box(renderer, &buffer_box);
 
-    /* All of it first, the results are drawn to where it is read from */
+    /* Around each of many small ones it would be the same pixels over and over */
     int nrects;
     pixman_box32_t *rects = pixman_region32_rectangles(outdated, &nrects);
-    for(int pass=0; pass<2; pass++) for(int i=0; i<nrects; i++){
+    bool at_once = nrects > WM_RENDERER_BLUR_RECTS;
+    struct wlr_box all;
+    if(at_once){
+        const pixman_box32_t* extents = pixman_region32_extents(outdated);
+        all = (struct wlr_box){ extents->x1, extents->y1, extents->x2 - extents->x1, extents->y2 - extents->y1 };
+        to_buffer_box(renderer, &all);
+        at_once = wlr_box_intersection(&all, &all, &buffer_box);
+        all = extended(&all, extend_damage);
+    }
+    if(at_once){
+        downsample(renderer, &all, radius, passes);
+        begin_upsample(renderer, quad_texcoord, radius);
+        upsample(renderer, &all, radius, passes);
+        end_upsample(renderer);
+    }
+
+    /* All of it first, the results are drawn to where it is read from */
+    for(int pass=at_once; pass<2; pass++) for(int i=0; i<nrects; i++){
         struct wlr_box rect = { rects[i].x1, rects[i].y1, rects[i].x2 - rects[i].x1, rects[i].y2 - rects[i].y1 };
         to_buffer_box(renderer, &rect);
         if(!wlr_box_intersection(&rect, &rect, &buffer_box)) continue;
@@ -1409,7 +1426,7 @@ void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* dam
 
         const struct wm_renderer_buffers* buffers = renderer->current->renderer_buffers;
         begin_upsample(renderer, quad_texcoord, radius);
-        upsample(renderer, &around, radius, passes);
+        if(!at_once) upsample(renderer, &around, radius, passes);
         if(cache) keep_blurred(renderer, cache, &rect, radius);
         set_upsample_target(renderer, buffers->width, buffers->height, &buffer_box, cornerradius);
         wm_renderer_scissor(renderer, &rect);

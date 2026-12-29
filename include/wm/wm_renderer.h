@@ -70,6 +70,7 @@ struct wm_renderer_primitive_shader {
 };
 
 #define WM_RENDERER_DOWNSAMPLE_BUFFERS 4
+#define WM_RENDERER_BLUR_RECTS 4 // From more than those on they are blurred at once
 
 struct wm_renderer_buffers {
     int width;

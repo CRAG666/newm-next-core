@@ -25,10 +25,17 @@ struct wm_composite {
         float* params_float;
     } params;
 
+    /* If limited, only behind this region (in units of their own), whose origin is at x, y of the box */
+    struct {
+        bool limited;
+        pixman_region32_t region;
+        double x, y, x_scale, y_scale;
+    } within;
+
     /* Of the output it stays on without moving */
     struct {
         struct wm_output* output;
-        struct wlr_box box;
+        struct wlr_box box; // What it is limited to
         struct wm_blur_cache blur;
         pixman_region32_t valid; // Nothing below has changed since
     } cache;
@@ -36,6 +43,8 @@ struct wm_composite {
 
 void wm_composite_init(struct wm_composite* comp, struct wm_server* server);
 void wm_composite_set_type(struct wm_composite* comp, const char* type, int n_params_int, int* params_int, int n_params_float, float* params_float);
+
+void wm_composite_set_within(struct wm_composite* comp, const pixman_region32_t* region, double x, double y, double x_scale, double y_scale);
 
 void wm_composite_restack(struct wm_composite* comp);
 

@@ -872,6 +872,9 @@ class NewmTest(Test):
         with open(path, "rb") as file:
             return width, height, file.read()
 
+    def looks_like(self, expected: bytes) -> bool:
+        return max(abs(a - b) for a, b in zip(self.picture()[2], expected)) <= 2
+
     def still_picture(self) -> bytes:
         before, data = b"", self.picture()[2]
         while data != before:
@@ -907,6 +910,67 @@ class NewmTest(Test):
                 self.ctl("output", "HEADLESS-1", "power", "on")
                 computed = self.still_picture()
                 self.assertLessEqual(max(abs(x - y) for x, y in zip(kept, computed)), 2)
+
+    def in_rounded_box(self, x: int, y: int, scale: float) -> bool:
+        """The one of 'client glass', 20 is its radius"""
+        x, y = (x + .499) / scale - 300, (y + .499) / scale - 200  # Edges in the middle of a pixel are rounded up
+        if not (0 <= x < 600 and 0 <= y < 400):
+            return False
+        x, y = max(20 - int(min(x, 599 - int(x))), 0), max(20 - int(min(y, 399 - int(y))), 0)
+        return not x or not y or x * x + y * y <= 400
+
+    @unittest.skipIf(os.environ.get("WLR_RENDERER") == "pixman", "needs shaders")
+    def test_background_effect(self) -> None:
+        self.configure(CONFIG | {"background": {"path": False}, "view": {"shadow": {"enabled": False}}})
+        self.ctl("update-config")
+        self.spawn("pattern", "a")
+        self.wait_for(lambda: "a" in self.rects())
+        self.ctl("basic_scale", "-1")
+        self.wait_for(lambda: self.rects()["a"][2] == 1908)
+        for scale in (1, 1.5):
+            with self.subTest(scale=scale):
+                self.ctl("output", "HEADLESS-1", "scale", str(scale))
+                time.sleep(.5)
+                plain = self.still_picture()
+                glass = subprocess.Popen([CLIENT, "glass"], env=self.env, stdout=subprocess.PIPE, text=True)
+                self.children.append(glass)
+                self.addCleanup(glass.stdout.close)
+                self.assertEqual(glass.stdout.readline(), "capabilities 1\n")
+                self.wait_for(lambda: self.picture()[2] != plain)
+                blurred = self.still_picture()
+                inside = changed = 0
+                for at in range(0, len(plain), 4):
+                    if self.in_rounded_box(at // 4 % 1920, at // 7680, scale):
+                        inside += 1
+                        changed += plain[at:at + 4] != blurred[at:at + 4]
+                    elif plain[at:at + 4] != blurred[at:at + 4]:
+                        self.assertLessEqual(max(abs(a - b) for a, b in zip(plain[at:at + 4], blurred[at:at + 4])), 2)
+                self.assertGreater(changed, .99 * inside)
+
+                self.ctl("output", "HEADLESS-1", "power", "off")
+                self.ctl("output", "HEADLESS-1", "power", "on")
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(self.still_picture(), blurred)), 2)
+
+                for expected in (plain, blurred, plain):
+                    glass.send_signal(signal.SIGUSR1)
+                    self.wait_for(lambda: self.looks_like(expected))
+                glass.terminate()
+
+    @unittest.skipIf(os.environ.get("WLR_RENDERER") == "pixman", "needs shaders")
+    def test_background_effect_turned_off(self) -> None:
+        self.configure(CONFIG | {"view": {"corner_radius": 0, "shadow": {"enabled": False}}, "focus": {"enabled": False}})
+        self.ctl("update-config")
+        self.spawn("pattern", "a")
+        self.wait_for(self.pattern_sizes)
+        plain = self.still_picture()
+        glass = subprocess.Popen([CLIENT, "glass"], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.children.append(glass)
+        self.addCleanup(glass.stdout.close)
+        self.assertEqual(glass.stdout.readline(), "capabilities 1\n")
+        self.wait_for(lambda: self.picture()[2] != plain)
+        self.eval("set", {"wm": {"blur": {"radius": 0}}})
+        self.assertEqual(glass.stdout.readline(), "capabilities 0\n")
+        self.wait_for(lambda: self.looks_like(plain))
 
     def pattern_sizes(self, turns: int = 0) -> list[tuple[int, int]]:
         """Of the parts of the picture which are those of a client drawing the pattern, unchanged"""

@@ -152,6 +152,8 @@ Some basic appearence and animation related configuration:
 | `view.fullscreen_padding`       | `0`           | Number: Padding around windows when they are in fullscreen (pixels)                                                                                                                |
 | `interpolation.size_adjustment` | `.5`          | Number: When window size adjustments of windows (slow) happen during gestures and animations, let them take place at the middle (`.5`) or closer to start / end (`.1` / `.9` e.g.) |
 | `wm.resize_blend_time`        | `0.15`        | Number: Seconds to blend from the old into the new contents of a window when its size is adjusted during an animation (`0` to switch at once) |
+| `wm.blur.radius`              | `5`           | Integer: Blur behind what clients ask for themselves by `ext-background-effect-v1`, e.g. Quickshell's `BackgroundEffect.blurRegion`. `0` for none |
+| `wm.blur.passes`              | `3`           | Integer: Each of them doubles its reach, up to `4` |
 
 A very basic server-side decoration implementation is available (unicolor rounded corners border around a view). This will be displayed on views requesting SSDs and floating views.
 
@@ -210,7 +212,7 @@ The most important configuration options with regard to behaviour are `mod` and 
 
 The following rules can be used in `view.rules`:
 - `opacity` (e.g. `lambda view: {'opacity': 0.8 }`): Set transparency of view.
-- `blur` (e.g. `lambda view: { 'blur': { 'radius': 5, 'passes': 2 }}`): Apply background Kawase blur with radius and passes. It is kept as long as nothing behind the window changes, so what the window itself draws stays cheap. That takes one byte of video memory for each pixel of the window.
+- `blur` (e.g. `lambda view: { 'blur': { 'radius': 5, 'passes': 2 }}`): Apply background Kawase blur with radius and passes. It is kept as long as nothing behind the window changes, so what the window itself draws stays cheap. That takes one byte of video memory for each pixel of the window. It takes precedence over what the client asks for, see `wm.blur`.
 - `shadow` (e.g. `lambda view: { 'shadow': False }`): No shadow for this window.
 - `float`, `float_size` (oprional) and `float_pos` (optional), e.g. `lambda view: { 'float': True, 'float_size': (300, 300), 'float_pos': (0.5, 0.5)}`: Always open certain views floating, possibly supplying size and position. The size is in pixels, or up to `1` a part of the output: `(0.6, 0.6)`.
 

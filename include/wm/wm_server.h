@@ -61,6 +61,7 @@ struct wm_server{
     struct wm_layout* wm_layout;
     struct wm_idle_inhibit* wm_idle_inhibit;
     struct wm_protocols* wm_protocols;
+    struct wm_background_effects* wm_background_effects;
     struct wm_session_lock* wm_session_lock;
     struct wm_input_method* wm_input_method;
     struct wm_ipc* wm_ipc;

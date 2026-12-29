@@ -35,6 +35,7 @@
 
 #include <wlr/types/wlr_session_lock_v1.h>
 #include "wm/wm_server.h"
+#include "wm/wm_background_effect.h"
 #include "wm/wm_protocols.h"
 #include "wm/wm_session_lock.h"
 #include "wm/wm_input_method.h"
@@ -484,6 +485,9 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->wm_protocols = calloc(1, sizeof(struct wm_protocols));
     wm_protocols_init(server->wm_protocols, server);
 
+    server->wm_background_effects = calloc(1, sizeof(struct wm_background_effects));
+    wm_background_effects_init(server->wm_background_effects, server);
+
     server->wlr_subcompositor = 
         wlr_subcompositor_create(server->wl_display);
 
@@ -691,6 +695,7 @@ void wm_server_destroy(struct wm_server* server){
     wm_input_method_destroy(server->wm_input_method);
     wm_session_lock_destroy(server->wm_session_lock);
     wm_protocols_destroy(server->wm_protocols);
+    wm_background_effects_destroy(server->wm_background_effects);
     wm_idle_inhibit_destroy(server->wm_idle_inhibit);
     wm_seat_destroy(server->wm_seat);
     wm_layout_destroy(server->wm_layout);
@@ -701,6 +706,7 @@ void wm_server_destroy(struct wm_server* server){
     free(server->wm_input_method);
     free(server->wm_session_lock);
     free(server->wm_protocols);
+    free(server->wm_background_effects);
     free(server->wm_idle_inhibit);
     free(server->wm_seat);
     free(server->wm_layout);

@@ -61,7 +61,7 @@ It prints text on a terminal and JSON otherwise. The protocol of the socket is d
 | Lock, idle               | `ext-session-lock`, `idle-inhibit`, `ext-idle-notify`                                                      |
 | Outputs                  | `wlr-output-management`, `wlr-output-power-management`, `xdg-output`, `wlr-gamma-control`, `drm-lease`     |
 | Input                    | `text-input-v3`, `input-method-v2`, `tablet-v2`, `keyboard-shortcuts-inhibit`, `pointer-constraints`, `relative-pointer`, `pointer-gestures`, `cursor-shape`, `virtual-keyboard`, `wlr-virtual-pointer` |
-| Rendering                | `linux-dmabuf`, `viewporter`, `presentation-time`, `fractional-scale`, `single-pixel-buffer`, `alpha-modifier`, `content-type`, `tearing-control` |
+| Rendering                | `linux-dmabuf`, `viewporter`, `presentation-time`, `fractional-scale`, `single-pixel-buffer`, `alpha-modifier`, `content-type`, `tearing-control`, `ext-background-effect` (blur) |
 | Windows                  | `xdg-activation`, `xdg-foreign` v1 and v2, `xdg-decoration`, `kde-server-decoration`                       |
 | Clipboard                | `primary-selection`, `ext-data-control`, `wlr-data-control`                                                |
 | Sandboxes                | `security-context`, which hides the privileged protocols from sandboxed clients                            |

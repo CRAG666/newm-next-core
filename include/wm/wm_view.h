@@ -27,6 +27,7 @@ struct wm_view {
     bool inhibiting_idle;
 
     bool accepts_input;
+    bool blurred; // Behind all of it by the frontend, no matter what the client asks for
 
     /* defaults to false; if by means of wlr_server_decoration or wlr_toplevel_decoration we know the view is decorated: true */
     bool shows_csd;

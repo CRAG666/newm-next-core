@@ -10,6 +10,7 @@
 #include "wm/wm_widget.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_cursor.h"
+#include "wm/wm_background_effect.h"
 #include "wm/wm_composite.h"
 #include "wm/wm_ipc.h"
 #include "wm/wm_protocols.h"
@@ -431,6 +432,7 @@ static void draw_frame(struct wm_output* output, struct timespec now){
         wlr_log(WLR_DEBUG, "Output %d dropped frame (%.2fms)", output->key, diff);
     }
 
+    wm_background_effects_place(output->wm_server->wm_background_effects);
     bool needs_frame = output->wlr_output->needs_frame ||
         pixman_region32_not_empty(&output->wlr_damage_ring.current);
 #ifdef DEBUG_DAMAGE_RERENDER

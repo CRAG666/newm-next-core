@@ -8,6 +8,7 @@
 
 #include "wm/wm.h"
 #include "wm/wm_composite.h"
+#include "wm/wm_view.h"
 #include "wm/wm_renderer.h"
 #include "wm/wm_server.h"
 #include "wm/wm_widget.h"
@@ -267,6 +268,7 @@ void newm_view_validate_decorations(struct newm_view* view, int floating){
     }
 
     bool blur = view->rules.blur_radius > 0 && view->rules.blur_passes > 0;
+    view->wm_view->blurred = blur;
     if(blur && !view->blur){
         view->blur = newm_widget_create(layout, -1, true, NULL, reduce_blur);
         view->blur->view = view;

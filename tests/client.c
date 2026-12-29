@@ -8,6 +8,8 @@
  * client capture-output [<file>]    The same at 10, 10 of the first output. All of it is written to the file, xrgb8888
  * client wallpaper <rrggbb>          Covers the background layer until SIGTERM
  * client launcher                    A layer surface of a single pixel, taking the keyboard on SIGUSR1 and returning it with the next one
+ * client glass                       Covers everything, invisibly, and wants a rounded box behind it to be blurred. With each SIGUSR1:
+ *                                   no region, the box again, no effect at all. Prints the capabilities
  * client tiny                        A layer surface of a single pixel, until it is told to draw the next frame
  * client press <key>..                Presses and releases them one after the other, by keysym. With modifiers: L-a
  * client lock <rrggbb>              Locks the session until SIGTERM, then unlocks
@@ -27,6 +29,7 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include "ext-background-effect-v1-client-protocol.h"
 #include "ext-foreign-toplevel-list-v1-client-protocol.h"
 #include "ext-image-capture-source-v1-client-protocol.h"
 #include "ext-image-copy-capture-v1-client-protocol.h"
@@ -49,6 +52,7 @@ static struct ext_foreign_toplevel_image_capture_source_manager_v1* toplevel_sou
 static struct ext_image_copy_capture_manager_v1* capture_manager;
 static struct ext_session_lock_manager_v1* lock_manager;
 static struct zwlr_layer_shell_v1* layer_shell;
+static struct ext_background_effect_manager_v1* effect_manager;
 static struct zwp_virtual_keyboard_manager_v1* keyboard_manager;
 static struct wp_fractional_scale_manager_v1* scale_manager;
 static struct wp_viewporter* viewporter;
@@ -69,6 +73,7 @@ static void die(const char* message){
     exit(EXIT_FAILURE);
 }
 
+static bool is_glass;
 static struct wl_buffer* create_buffer(uint32_t width, uint32_t height, uint32_t fill){
     size_t size = (size_t)width * height * 4;
     int fd = memfd_create("client", MFD_CLOEXEC);
@@ -77,7 +82,7 @@ static struct wl_buffer* create_buffer(uint32_t width, uint32_t height, uint32_t
     if(pixels == MAP_FAILED) die("No memory");
     for(size_t i=0; i<(size_t)width * height; i++) pixels[i] = fill;
     struct wl_shm_pool* pool = wl_shm_create_pool(shm, fd, size);
-    struct wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
+    struct wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, is_glass ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
     return buffer;
@@ -103,6 +108,7 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
         { &ext_image_copy_capture_manager_v1_interface, (void**)&capture_manager },
         { &ext_session_lock_manager_v1_interface, (void**)&lock_manager },
         { &zwlr_layer_shell_v1_interface, (void**)&layer_shell },
+        { &ext_background_effect_manager_v1_interface, (void**)&effect_manager },
         { &zwp_virtual_keyboard_manager_v1_interface, (void**)&keyboard_manager },
         { &wp_fractional_scale_manager_v1_interface, (void**)&scale_manager },
         { &wp_viewporter_interface, (void**)&viewporter },
@@ -338,6 +344,53 @@ static void run_launcher(void){
     }
 }
 
+static void print_capabilities(void* data, struct ext_background_effect_manager_v1* manager, uint32_t flags){ printf("capabilities %u\n", flags); }
+static const struct ext_background_effect_manager_v1_listener effect_listener = { .capabilities = print_capabilities };
+
+/* 600x400 at 300, 200, the corners are lines of a circle */
+#define BOX_RADIUS 20
+static struct wl_region* create_box(void){
+    struct wl_region* region = wl_compositor_create_region(compositor);
+    wl_region_add(region, 300, 200 + BOX_RADIUS, 600, 400 - 2 * BOX_RADIUS);
+    for(int y=0; y<BOX_RADIUS; y++){
+        int inset = 0;
+        while((BOX_RADIUS - inset) * (BOX_RADIUS - inset) + (BOX_RADIUS - y) * (BOX_RADIUS - y) > BOX_RADIUS * BOX_RADIUS) inset++;
+        wl_region_add(region, 300 + inset, 200 + y, 600 - 2 * inset, 1);
+        wl_region_add(region, 300 + inset, 599 - y, 600 - 2 * inset, 1);
+    }
+    return region;
+}
+
+static void run_glass(void){
+    setlinebuf(stdout);
+    is_glass = true;
+    ext_background_effect_manager_v1_add_listener(effect_manager, &effect_listener, NULL);
+    struct zwlr_layer_surface_v1* layer_surface = create_layer();
+    zwlr_layer_surface_v1_set_layer(layer_surface, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY);
+    zwlr_layer_surface_v1_set_anchor(layer_surface, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+            ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    struct ext_background_effect_surface_v1* effect = ext_background_effect_manager_v1_get_background_effect(effect_manager, surface);
+    ext_background_effect_surface_v1_set_blur_region(effect, create_box());
+    wl_surface_commit(surface);
+
+    sigset_t next;
+    sigemptyset(&next);
+    sigaddset(&next, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &next, NULL);
+    struct pollfd fds[] = { { .fd = wl_display_get_fd(display), .events = POLLIN }, { .fd = signalfd(-1, &next, SFD_CLOEXEC), .events = POLLIN } };
+    for(int step=0;;){
+        wl_display_flush(display);
+        if(poll(fds, 2, -1) < 0 || (fds[0].revents && wl_display_dispatch(display) < 0)) return;
+        if(!fds[1].revents) continue;
+        struct signalfd_siginfo info;
+        if(read(fds[1].fd, &info, sizeof(info)) != sizeof(info)) die("No signal");
+        if(step == 2) ext_background_effect_surface_v1_destroy(effect);
+        else ext_background_effect_surface_v1_set_blur_region(effect, step == 0 ? NULL : create_box());
+        wl_surface_commit(surface);
+        step++;
+    }
+}
+
 static void run_tiny(void){
     zwlr_layer_surface_v1_set_size(create_layer(), 1, 1);
     wl_surface_commit(surface);
@@ -514,6 +567,8 @@ int main(int argc, char** argv){
         run_launcher();
     }else if(!strcmp(argv[1], "press")){
         press_keys(argc - 2, argv + 2);
+    }else if(!strcmp(argv[1], "glass")){
+        run_glass();
     }else if(!strcmp(argv[1], "tiny")){
         run_tiny();
     }else if(!strcmp(argv[1], "capture-output")){

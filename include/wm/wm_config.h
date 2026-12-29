@@ -84,6 +84,9 @@ struct wm_config {
     /* Seconds to blend from the old to the new contents of a view resized during an animation, 0 to disable */
     double resize_blend_time;
 
+    /* Behind what clients ask for, see wm_background_effect. 0 for none */
+    int blur_radius, blur_passes;
+
     int constrain_popups_to_toplevel;
 
     int encourage_csd;

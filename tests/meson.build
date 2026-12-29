@@ -1,5 +1,6 @@
 client_protocols = []
 foreach xml : [
+	'staging/ext-background-effect/ext-background-effect-v1.xml',
 	'stable/viewporter/viewporter.xml',
 	'stable/xdg-shell/xdg-shell.xml',
 	'staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml',
