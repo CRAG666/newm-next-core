@@ -24,6 +24,7 @@
 #define REACTION_SECONDS 1. // Until a window has the focus, or is gone
 #define BINDING_SECONDS .5 // Until a key binding has moved the focus, e.g. to a launcher
 #define KEY_SECONDS .12 // The same for other keys
+#define LAUNCH_SECONDS 3. // Until there is the window of what a launcher has started
 #define FOCUS_INTERVAL 20 // ms
 #define NOT_FOUND 127 // Exit status of a shell
 #define DRAG_STEPS 12
@@ -274,19 +275,23 @@ static struct json_object* look_again(struct connection* connection, struct json
     return found;
 }
 
-/* NULL without error if there is none in time */
-static struct json_object* wait_for_window(struct connection* connection, const char* part, double seconds, char** error){
+static bool matches(struct json_object* window, const char* part, int64_t id){
+    return (!id || json_object_get_int64(get(window, "id")) == id) && (contains(window, "title", part) || contains(window, "app_id", part));
+}
+
+/* id: 0 for any. NULL without error if there is none in time */
+static struct json_object* wait_for_window(struct connection* connection, const char* part, int64_t id, double seconds, char** error){
     double end = now_seconds() + seconds;
     struct json_object* windows = subscribe(connection, "window", error) ? query(connection, "windows", error) : NULL;
     if(!windows) return NULL;
     struct json_object* found = NULL;
     for(size_t i=0; !found && i<json_object_array_length(windows); i++){
         struct json_object* window = json_object_array_get_idx(windows, i);
-        if(contains(window, "title", part) || contains(window, "app_id", part)) found = json_object_get(window);
+        if(matches(window, part, id)) found = json_object_get(window);
     }
     json_object_put(windows);
     if(found) return found;
-    while((found = next_change(connection, "new title", end)) && !contains(found, "title", part) && !contains(found, "app_id", part)) json_object_put(found);
+    while((found = next_change(connection, "new title", end)) && !matches(found, part, id)) json_object_put(found);
     return look_again(connection, found, error);
 }
 
@@ -376,7 +381,7 @@ int agent_run(struct connection* connection, size_t argc, char** argv){
         window = open_program(connection, program, WAIT_SECONDS, &error);
         free(program);
     }else if(!strcmp(argv[0], "wait") && (argc == 2 || argc == 3)){
-        window = wait_for_window(connection, argv[1], argc > 2 ? parse_number(argv[2]) : WAIT_SECONDS, &error);
+        window = wait_for_window(connection, argv[1], 0, argc > 2 ? parse_number(argv[2]) : WAIT_SECONDS, &error);
     }else return -1;
 
     if(!window) die("%s", error ? error : "There is no such window yet");
@@ -395,13 +400,19 @@ static const char* const legacy_versions[] = { "2025-11-25", "2025-06-18", "2025
 enum { PARSE_ERROR = -32700, INVALID_REQUEST = -32600, UNKNOWN_METHOD = -32601, INVALID_PARAMS = -32602, UNSUPPORTED_VERSION = -32022 };
 
 static const char instructions[] =
-    "newm is the Wayland compositor of this desktop: Windows are tiles on an endless wall, the screen shows a part of it. "
-    "It is off by default: Turn it on with 'power' once the task needs the desktop, and off again as soon as you are done with it. "
-    "It can be used in two ways. Like a person: 'screenshot' shows the screen, 'click', 'scroll' and 'drag' are at the pixels of that picture, 'type' and "
+    "newm is the Wayland compositor of this desktop. If a task needs the desktop, e.g. a browser, turn it on with 'power', which tells how to use it, "
+    "and off again as soon as you are done with it.";
+
+/* By the first of the tools, as not every client passes the instructions on */
+static const char guide[] =
+    "The tools can be used now, turn them off as soon as you are done. Windows are tiles on an endless wall, the screen shows a part of it. "
+    "There are two ways. Like a person: 'screenshot' shows the screen, 'click', 'scroll' and 'drag' are at the pixels of that picture, 'type' and "
     "'key' go to what has the focus, and shortcuts of the desktop work, see 'state' with binds, e.g. for a launcher. Or with the id of a window from 'windows': This works even if it is "
     "not visible, and the pixels are those of the screenshot of that window. 'open' starts a program. Prefer the keyboard where it is quicker, e.g. ctrl+l and typing "
-    "an address in a browser. Move and resize several windows at once with 'arrange'. "
-    "Pass screenshot: true to see the result right away. 'clipboard' reads what has been copied. The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
+    "an address in a browser, followed by enter. Move and resize several windows at once with 'arrange'. "
+    "Pass screenshot: true to see the result right away, there is no need for another screenshot then. 'clipboard' reads what has been copied: If you do not get pictures, "
+    "read a page by key [\"ctrl+a\", \"ctrl+c\"] and 'clipboard'. Look at the result before you tell that something is done. "
+    "The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
 
 struct call {
     struct connection* connection;
@@ -632,7 +643,8 @@ static bool run_wait(struct call* call){
         sleep_msec(seconds_of(call) * 1000);
         return finish(call, aim(call));
     }
-    struct json_object* window = wait_for_window(call->connection, string_of(call, "text"), seconds_of(call), &call->error);
+    int64_t id = json_object_get_int64(get(call->arguments, "window"));
+    struct json_object* window = wait_for_window(call->connection, string_of(call, "text"), id, seconds_of(call), &call->error);
     if(window) return add_window(call, window);
     if(!call->error) call->error = strdup("There is still no such window");
     return false;
@@ -697,8 +709,20 @@ static void wait_for_other_focus(struct connection* connection, const char* befo
     }
 }
 
-/* For the window, or as at the keyboard */
-static bool use_keyboard(struct call* call, const char* action, size_t n, const char* const* arguments){
+static bool is_at_layer(const char* focus){
+    return strstr(focus, " is at layer ");
+}
+
+/* A launcher is gone before there is the window of what it has started, which gets the keyboard */
+static void wait_for_launch(struct connection* connection, const char* before){
+    wait_for_other_focus(connection, before, BINDING_SECONDS);
+    char* between = get_focus(connection);
+    if(!is_at_layer(between)) wait_for_other_focus(connection, between, LAUNCH_SECONDS);
+    free(between);
+}
+
+/* For the window, or as at the keyboard. confirms: Ends with the enter key */
+static bool use_keyboard(struct call* call, const char* action, size_t n, const char* const* arguments, bool confirms){
     const char* words[MAX_WORDS + 3] = { "window", call->target, action };
     if(!aim(call)) return false;
     bool of_window = !strcmp(call->kind, "window");
@@ -712,7 +736,8 @@ static bool use_keyboard(struct call* call, const char* action, size_t n, const 
     struct json_object* answer = NULL;
     bool success = command(call->connection, n_words + n, words, &answer, &call->error);
     if(success){
-        if(!of_window) wait_for_other_focus(call->connection, before, answer ? BINDING_SECONDS : KEY_SECONDS);
+        if(!of_window && confirms && is_at_layer(before)) wait_for_launch(call->connection, before);
+        else if(!of_window) wait_for_other_focus(call->connection, before, answer ? BINDING_SECONDS : KEY_SECONDS);
         finish_with(call, answer ? json_object_get_string(answer) : "Done");
     }
     json_object_put(answer);
@@ -721,13 +746,15 @@ static bool use_keyboard(struct call* call, const char* action, size_t n, const 
 }
 
 static bool run_type(struct call* call){
-    return use_keyboard(call, "type", 1, (const char*[]){ string_of(call, "text") });
+    const char* typed = string_of(call, "text");
+    return use_keyboard(call, "type", 1, &typed, *typed && typed[strlen(typed) - 1] == '\n');
 }
 
 static bool run_key(struct call* call){
     const char* keys[MAX_WORDS];
     size_t n = 0;
-    return collect_words(call, get(call->arguments, "keys"), keys, &n) && use_keyboard(call, "key", n, keys);
+    return collect_words(call, get(call->arguments, "keys"), keys, &n) &&
+        use_keyboard(call, "key", n, keys, n > 0 && (!strcasecmp(keys[n - 1], "enter") || !strcasecmp(keys[n - 1], "Return")));
 }
 
 static bool run_clipboard(struct call* call){
@@ -806,7 +833,7 @@ static bool run_power(struct call* call){
     bool on = json_object_get_boolean(get(call->arguments, "on"));
     switched_on_here = on && (switched_on_here || !is_switched_on());
     if(!switch_to(on)) return asprintf(&call->error, "Could not switch it: %m") < 0;
-    add_text(call, on ? "The tools can be used now. Turn them off as soon as you are done" : "Off");
+    add_text(call, on ? guide : "Off");
     return true;
 }
 
@@ -841,8 +868,8 @@ static const struct tool {
             "whole picture\"}", ""), true, run_screenshot },
     { "open", "Run a shell command, e.g. a browser, and wait for its window. Returns the window.",
         SCHEMA("\"command\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, "\"command\""), false, run_open },
-    { "wait", "Wait until the title or app_id of a window contains the text, e.g. for a page to be loaded. Without text just wait.",
-        SCHEMA("\"text\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, ""), true, run_wait },
+    { "wait", "Wait until the title or app_id of a window contains the text, e.g. for a page to be loaded. Without text just wait. With window only for that one.",
+        SCHEMA(WINDOW ", \"text\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, ""), true, run_wait },
     { "click", "Click on what is at x, y of the last screenshot: Of the screen without window, or else of that window. This focuses it, "
         "the pointer of the user is not moved.",
         SCHEMA(WHERE ", \"button\": {\"type\": \"string\", \"enum\": [\"left\", \"right\", \"middle\"]}, \"count\": {\"type\": \"integer\", "

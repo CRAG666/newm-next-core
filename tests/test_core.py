@@ -233,6 +233,7 @@ class CoreTest(Test):
         self.assertEqual(failed(call("windows"), call("power", on=True), call("windows"), call("power", on=False), call("windows")),
                          [True, False, False, False, True])
         self.assertEqual(failed(call("power", on=True), call("windows")), [False, False])
+        self.assertIn("screenshot", self.mcp(call("power", on=True))[0]["result"]["content"][0]["text"])
         self.assertEqual(status(), "off")
         self.assertEqual(self.ctl("mcp", "toggle").stdout.strip(), "on")
         self.assertEqual(failed(call("power", on=True), call("windows")), [False, False])

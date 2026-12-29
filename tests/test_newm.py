@@ -318,6 +318,23 @@ class NewmTest(Test):
         threading.Timer(.2, launcher.send_signal, [signal.SIGUSR1]).start()
         self.assertRegex(self.tool("key", keys=["L-space"])[1], r"^This is a key binding of newm\. The keyboard is at layer ")
 
+    def test_mcp_enter_in_launcher(self) -> None:
+        self.open_window("a", "ff0000")
+        launcher = self.spawn("launcher")
+        self.wait_for(lambda: self.query("layers"))
+        for name, arguments in (("key", {"keys": ["b", "enter"]}), ("type", {"text": "b\n"})):
+            launcher.send_signal(signal.SIGUSR1)
+            self.wait_for(lambda: "at layer" in self.ctl("keyboard", "focus").stdout)
+            threading.Timer(.2, launcher.send_signal, [signal.SIGUSR1]).start()
+            threading.Timer(.7, self.spawn, ["window", name, "00ff00"]).start()
+            self.assertRegex(self.tool(name, **arguments)[1], rf": {name}$")
+
+    def test_mcp_wait(self) -> None:
+        a, b = self.open_window("a", "ff0000"), self.open_window("b", "00ff00")
+        self.assertEqual(json.loads(self.tool("wait", window=a, text="a", screenshot=True)[1])["id"], a)
+        self.assertFalse(self.tool("wait", window=b, text="a", seconds=.2)[0])
+        self.assertTrue(self.tool("wait", window=b, seconds=0, screenshot=True)[0])
+
     def test_mcp_open(self) -> None:
         success, window = self.tool("open", command=f"{CLIENT} window a ff0000", screenshot=True)
         self.assertTrue(success, window)
