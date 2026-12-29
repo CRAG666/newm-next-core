@@ -52,8 +52,8 @@ class Test(unittest.TestCase):
             self.assertLess(time.monotonic(), end, "timeout")
             time.sleep(.02)
 
-    def ctl(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        res = subprocess.run([CTL, *args], env=self.env, capture_output=True, text=True, timeout=TIMEOUT)
+    def ctl(self, *args: str, check: bool = True, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+        res = subprocess.run([CTL, *args], env=self.env, input=stdin, capture_output=True, text=True, timeout=TIMEOUT)
         if check:
             self.assertEqual(res.returncode, 0, res.stderr)
         return res

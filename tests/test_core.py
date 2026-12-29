@@ -132,6 +132,9 @@ class CoreTest(Test):
         for args in (("click", "10", "20"), ("click", "30.5", "20", "right", "2"), ("scroll", "5", "5", "2", "-1"), ("drag", "10", "10", "400", "10"),
                      ("type", "aB\n\u00f1"), ("key", "ctrl+l", "shift+Tab", "ctrl++")):
             self.ctl("window", str(window), *args)
+        self.ctl("window", str(window), "type", "-", stdin="-\u00e9")
+        for stdin in ("", "a\0b"):
+            self.assertEqual(self.ctl("window", str(window), "type", "-", check=False, stdin=stdin).returncode, 1)
         for args in (("click", "10"), ("click", "1", "1", "nose"), ("click", "1", "1", "left", "9"), ("click", "900", "1"), ("key", "nose"),
                      ("type", "\x07"), ("scroll", "1", "1")):
             self.assertEqual(self.ctl("window", str(window), *args, check=False).returncode, 1, args)
@@ -143,7 +146,7 @@ class CoreTest(Test):
         self.assertIn("at 400 10", lines)
         released = lines.index("button 110 0", 12)
         self.assertEqual(lines[released + 1:], ["key " + key for key in ("a", "Shift_L", "B", "Return", "ntilde", "Control_L", "ctrl+l",
-                                                "Shift_L", "ISO_Left_Tab", "Control_L", "ctrl+Shift_L", "ctrl+plus")])
+                                                "Shift_L", "ISO_Left_Tab", "Control_L", "ctrl+Shift_L", "ctrl+plus", "minus", "eacute")])
 
     def test_screenshot(self) -> None:
         window = self.open_window("red", "ff0000")

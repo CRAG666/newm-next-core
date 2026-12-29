@@ -48,6 +48,7 @@ newmctl screenshot page.png app:google-chrome     # or without a window: the scr
 newmctl window app:google-chrome key ctrl+l
 newmctl window app:google-chrome type "example.org
 "
+pass show example | head -n1 | tr -d '\n' | newmctl window active type -   # not in the list of processes
 newmctl wait "Example Domain" 10
 newmctl window app:google-chrome click 300 200
 ```

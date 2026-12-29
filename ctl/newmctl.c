@@ -54,6 +54,7 @@ static const char usage[] =
     "      <window> is an id, active, app:<app_id> or title:<part of the title>\n"
     "  window <window> click <x> <y> [left|right|middle] [<count>] | hover|press|release <x> <y> [<button>] |\n"
     "      drag <x> <y> <to x> <to y> | scroll <x> <y> <steps down> [<steps right>] | type <text> | key <key>[+<key> ..] ..\n"
+    "      type - reads the text from the standard input, which keeps it out of the list of processes\n"
     "      Coordinates are those of the window, wherever it is\n"
     "  input <setting> <value>\n"
     "      layout next|prev|<index> | tap on|off | natural-scroll on|off | focus-follows-mouse on|off |\n"
@@ -268,6 +269,16 @@ static bool is_query(size_t argc, char** argv){
     return false;
 }
 
+static char* read_input(void){
+    char* input = NULL;
+    size_t capacity = 0;
+    ssize_t length = getdelim(&input, &capacity, '\0', stdin);
+    if(ferror(stdin)) die("Could not read the standard input");
+    if(length > 0 && !input[length - 1]) die("The text contains a null byte");
+    if(length < 0) die("There is no text at the standard input");
+    return input;
+}
+
 static int request(struct connection* connection, size_t argc, char** argv, enum format format){
     const char* query = NULL;
     if(!strcmp(argv[0], "get") && argc == 2) query = argv[1];
@@ -276,6 +287,7 @@ static int request(struct connection* connection, size_t argc, char** argv, enum
     if(query){
         send_request(connection, "query", json_object_new_string(query));
     }else{
+        if(argc == 4 && !strcmp(argv[0], "window") && !strcmp(argv[2], "type") && !strcmp(argv[3], "-")) argv[3] = read_input();
         bool dispatch = !strcmp(argv[0], "dispatch") && argc > 1;
         send_request(connection, "command", make_array(argc - dispatch, argv + dispatch));
     }
