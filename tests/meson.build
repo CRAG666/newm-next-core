@@ -30,5 +30,5 @@ test_env = {'XDG_CACHE_HOME': meson.current_build_dir() / 'cache'}
 test('core', find_program('python3'), args: ['-B', files('test_core.py'), test_host, test_client, newmctl], env: test_env, timeout: 120)
 
 test_newm_host = executable('test-newm-host', 'newm_host.c', 'fakes.c', dependencies: [newm_core_dep, newm_dep, json_c, pam], export_dynamic: true, c_args: '-D_GNU_SOURCE')
-test('units', executable('test-units', 'units.c', dependencies: [newm_core_dep, newm_dep]))
+test('units', executable('test-units', 'units.c', dependencies: [newm_core_dep, newm_dep], c_args: '-D_GNU_SOURCE'))
 test('newm', find_program('python3'), args: ['-B', files('test_newm.py'), test_newm_host, test_client, newmctl, newm_panel], env: test_env, timeout: 120)

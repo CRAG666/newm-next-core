@@ -135,27 +135,49 @@ static enum outcome process_press(struct newm_press* press, const struct event* 
     return NO_MATCH;
 }
 
+static enum outcome process_binding(struct newm_binding* binding, const struct event* event, bool locked){
+    struct newm_press* press = &binding->presses[binding->at];
+    struct event step = *event;
+    if(binding->at > 0 && event->keysym){
+        /* Released is one of an earlier step */
+        if(!event->pressed && !(press->armed && !strcmp(event->keysym, press->keysym))) return PARTIAL;
+        if(event->modifiers != press->modifiers) for(size_t i=0; i<binding->at; i++) step.modifiers &= ~binding->presses[i].modifiers;
+    }
+    enum outcome outcome = process_press(press, &step, locked);
+    /* Typing fast, the next key is pressed before this one is released */
+    if(outcome == PARTIAL && event->pressed && binding->at + 1 < binding->n){
+        press->armed = false;
+        binding->at++;
+    }
+    return outcome;
+}
+
 static bool process(struct newm_keys* keys, const struct event* event, bool locked){
     bool captured = false;
     struct newm_value* action = NULL;
-    for(size_t i=0; i<keys->n; i++){
-        struct newm_binding* binding = &keys->bindings[i];
-        if(!binding->n) continue;
-        if(action){
-            reset(binding);
-            continue;
-        }
-        enum outcome outcome = process_press(&binding->presses[binding->at], event, locked);
-        if(outcome == NO_MATCH){
-            binding->at = 0;
-            continue;
-        }
-        captured = true;
-        if(outcome == MATCH && ++binding->at == binding->n){
-            binding->at = 0;
-            action = newm_ref(binding->action);
+    /* Those which have been started go first: With the modifier still held, "L-a n" is not "L-n" */
+    for(int started=1; started>=0; started--){
+        bool continued = captured && event->pressed;
+        for(size_t i=0; i<keys->n; i++){
+            struct newm_binding* binding = &keys->bindings[i];
+            if(!binding->n || (binding->at > 0) != started) continue;
+            if(action || continued){
+                reset(binding);
+                continue;
+            }
+            enum outcome outcome = process_binding(binding, event, locked);
+            if(outcome == NO_MATCH){
+                binding->at = 0;
+                continue;
+            }
+            captured = true;
+            if(outcome == MATCH && ++binding->at == binding->n){
+                binding->at = 0;
+                action = newm_ref(binding->action);
+            }
         }
     }
+    if(action) for(size_t i=0; i<keys->n; i++) if(keys->bindings[i].at > 0) reset(&keys->bindings[i]);
 
     /* Possibly replaces the bindings */
     newm_unref(newm_call(action, 0, NULL));

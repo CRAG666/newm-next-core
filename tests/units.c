@@ -2,7 +2,11 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <wlr/types/wlr_keyboard.h>
 
+#include "newm/newm.h"
+#include "../src/newm/keys.h"
 #include "../src/newm/state.h"
 #include "wm/wm_late.h"
 #include "wm/wm_output.h"
@@ -128,9 +132,75 @@ static void test_pin(void){
     }
 }
 
+static char pressed_bindings[64];
+
+static struct newm_value* note_binding(void* data, size_t argc, struct newm_value* const* argv){
+    strncat(pressed_bindings, data, sizeof(pressed_bindings) - strlen(pressed_bindings) - 1);
+    strncat(pressed_bindings, ";", sizeof(pressed_bindings) - strlen(pressed_bindings) - 1);
+    return NULL;
+}
+
+/* +L presses a modifier, -a releases a key */
+static void type_keys(struct newm_keys* keys, const char* text){
+    uint32_t modifiers = 0;
+    char* copy = strdup(text), *rest = copy, *word;
+    while((word = strsep(&rest, " "))){
+        bool pressed = word[0] == '+';
+        uint32_t modifier = word[1] == 'L' ? WLR_MODIFIER_LOGO : word[1] == 'S' ? WLR_MODIFIER_SHIFT : 0, last = modifiers;
+        if(!modifier){
+            newm_keys_key(keys, pressed, word + 1, modifiers, false);
+            continue;
+        }
+        modifiers = pressed ? modifiers | modifier : modifiers & ~modifier;
+        newm_keys_modifiers(keys, modifiers, last, false);
+    }
+    free(copy);
+}
+
+static void test_keys(void){
+    static const char* const bindings[] = { "L-", "L-n", "L-h", "L-a n", "L-a d", "L-a N", "L-y 2 3", "L-s s" };
+    static const struct { const char* keys, *expected; } cases[] = {
+        { "+L -L", "L-;" },
+        { "+L +n -n -L", "L-n;" },
+        { "+L +a -a -L +n -n", "L-a n;" },
+        { "+L +a -L -a +n -n", "L-a n;" },
+        { "+L +a -a +n -n -L", "L-a n;" }, // Super is still held
+        { "+L +a -L +n -a -n", "L-a n;" }, // The next key before the last one is released
+        { "+L +a +n -a -n -L", "L-a n;" },
+        { "+L +a +n -n -a -L", "L-a n;" },
+        { "+L +a -a -L +S +n -n -S", "L-a N;" },
+        { "+L +a -a +S +n -n -S -L", "L-a N;" },
+        { "+L +y +2 -y +3 -2 -3 -L", "L-y 2 3;" },
+        { "+L +s -s +s -s -L", "L-s s;" },
+        { "+L +s -s -L +s -s", "L-s s;" },
+        { "+L +a -L +n -a -n +n -n", "L-a n;" },
+        { "+L +a -a -L +x -x +n -n", "" },
+        { "+L +a -a +h -h -L", "L-h;" }, // Not a part of it
+        { "+L +a -a -L +L -L", "L-;" },
+        { "+L +a -a +n -n +n -n -L", "L-a n;L-n;" },
+    };
+    struct newm_value* list = newm_list();
+    for(size_t i=0; i<sizeof(bindings) / sizeof(bindings[0]); i++){
+        struct newm_value* binding = newm_list();
+        newm_list_add(binding, newm_string(bindings[i]));
+        newm_list_add(binding, newm_function(note_binding, NULL, (void*)bindings[i]));
+        newm_list_add(list, binding);
+    }
+    struct newm_keys keys = { 0 };
+    for(size_t i=0; i<sizeof(cases) / sizeof(cases[0]); i++){
+        newm_keys_set(&keys, list);
+        pressed_bindings[0] = '\0';
+        type_keys(&keys, cases[i].keys);
+        CHECK(!strcmp(pressed_bindings, cases[i].expected), "%s: Expected '%s', got '%s'", cases[i].keys, cases[i].expected, pressed_bindings);
+    }
+    newm_keys_finish(&keys);
+    newm_unref(list);
+}
+
 int main(void){
     test_scale();
     test_late();
     test_pin();
+    test_keys();
     return EXIT_SUCCESS;
 }
