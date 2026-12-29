@@ -433,7 +433,8 @@ static const char guide[] =
     "'key' go to what has the focus, and shortcuts of the desktop work, see 'state' with binds, e.g. for a launcher. Or with the id of a window from 'windows': This works even if it is "
     "not visible, and the pixels are those of the screenshot of that window. 'open' starts a program. Prefer the keyboard where it is quicker, e.g. ctrl+l and typing "
     "an address in a browser, followed by enter. Move and resize several windows at once with 'arrange'. "
-    "Pass screenshot: true to see the result right away, there is no need for another screenshot then. 'clipboard' reads what has been copied: If you do not get pictures, "
+    "Pass screenshot: true to see the result right away, there is no need for another screenshot then. If a page is still loading, look again "
+    "by 'wait' with a second or two and screenshot: true, until it is there, instead of waiting for long without looking. 'clipboard' reads what has been copied: If you do not get pictures, "
     "read a page by key [\"ctrl+a\", \"ctrl+c\"] and 'clipboard'. Look at the result before you tell that something is done. "
     "The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
 
