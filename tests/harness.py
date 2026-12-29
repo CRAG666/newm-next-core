@@ -53,7 +53,7 @@ class Test(unittest.TestCase):
             time.sleep(.02)
 
     def ctl(self, *args: str, check: bool = True, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
-        res = subprocess.run([CTL, *args], env=self.env, input=stdin, capture_output=True, text=True, timeout=TIMEOUT)
+        res = subprocess.run([CTL, *args], env=self.env, input=stdin, capture_output=True, text=True, timeout=TIMEOUT, start_new_session=True) # Without a terminal to ask at
         if check:
             self.assertEqual(res.returncode, 0, res.stderr)
         return res

@@ -48,7 +48,7 @@
 #define MAX_ARGS 64
 #define MAX_SCALE 10.
 
-#define EVENTS(X) X(WINDOW, "window") X(WORKSPACE, "workspace") X(OUTPUT, "output") X(INPUT, "input") X(LOCK, "lock") X(PROGRAM, "program") X(SHUTDOWN, "shutdown")
+#define EVENTS(X) X(WINDOW, "window") X(WORKSPACE, "workspace") X(OUTPUT, "output") X(INPUT, "input") X(LOCK, "lock") X(PROGRAM, "program") X(AGENTS, "agents") X(SHUTDOWN, "shutdown")
 #define EVENT_ENUM(constant, name) EVENT_##constant,
 #define EVENT_NAME(constant, name) name,
 enum { EVENTS(EVENT_ENUM) N_EVENTS };

@@ -226,20 +226,49 @@ class CoreTest(Test):
         self.assertEqual([(o["active"], o["scale"]) for o in self.query("outputs")], [(True, 2)])
 
     def test_mcp_switch(self) -> None:
-        call = lambda name, **arguments: ("tools/call", {"name": name, "arguments": arguments})
-        failed = lambda *requests: [r["result"]["isError"] for r in self.mcp(*requests)]
         status = lambda: self.ctl("mcp", "status").stdout.strip()
+        modern = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}
+        requests = (("initialize", {}), ("server/discover", modern), ("tools/list", {}), ("tools/call", {"name": "windows"}))
         self.assertEqual(status(), "off")
-        self.assertEqual(failed(call("windows"), call("power", on=True), call("windows"), call("power", on=False), call("windows")),
-                         [True, False, False, False, True])
-        self.assertEqual(failed(call("power", on=True), call("windows")), [False, False])
-        self.assertIn("screenshot", self.mcp(call("power", on=True))[0]["result"]["content"][0]["text"])
-        self.assertEqual(status(), "off")
-        self.assertEqual(self.ctl("mcp", "toggle").stdout.strip(), "on")
-        self.assertEqual(failed(call("power", on=True), call("windows")), [False, False])
+        *described, listed, called = [r["result"] for r in self.mcp(*requests)]
+        self.assertEqual((listed["tools"], called["isError"]), ([], True))
+        self.assertFalse([r for r in described if "instructions" in r])
+        refused = self.ctl("mcp", "toggle", check=False, stdin="wrong\n")
+        self.assertEqual((refused.returncode, status()), (1, "off"))
+        self.assertEqual(self.ctl("mcp", "toggle", stdin="right\n").stdout.strip(), "on")
+        *_, listed, called = [r["result"] for r in self.mcp(*requests)]
+        self.assertEqual((listed["tools"][0]["name"], called["isError"]), ("windows", False))
         self.assertEqual(status(), "on")
         self.assertEqual(self.ctl("mcp", "toggle").stdout.strip(), "off")
         self.assertEqual(self.ctl("mcp", "nonsense", check=False).returncode, 1)
+
+    def test_mcp_tells_about_switch(self) -> None:
+        server = subprocess.Popen([CTL, "mcp"], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.stdin.close)
+        send = lambda **message: server.stdin.write(json.dumps({"jsonrpc": "2.0"} | message) + "\n")
+        receive = lambda: json.loads(server.stdout.readline())
+        changed = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {}}
+        subscribed = {"_meta": {"io.modelcontextprotocol/subscriptionId": "a"}}
+
+        send(method="notifications/initialized")
+        send(id=1, method="ping")
+        self.assertEqual(receive()["id"], 1)
+        self.ctl("mcp", "on", stdin="right\n")
+        self.assertEqual(receive(), changed)
+        send(id="a", method="subscriptions/listen", params={"notifications": {"toolsListChanged": True, "promptsListChanged": True}})
+        self.assertEqual(receive(), {"jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
+                                     "params": subscribed | {"notifications": {"toolsListChanged": True}}})
+        self.ctl("mcp", "off")
+        self.assertEqual([receive(), receive()], [changed, changed | {"params": subscribed}])
+        send(method="notifications/cancelled", params={"requestId": "a"})
+        send(id=2, method="ping")
+        self.assertEqual(receive()["id"], 2)
+        self.ctl("mcp", "on", stdin="right\n")
+        self.assertEqual(receive(), changed)
+        send(id=3, method="ping")
+        self.assertEqual(receive()["id"], 3)
 
     def decode_png(self, png: bytes) -> tuple[int, int, set[bytes]]:
         """Size and colors of an RGB one, with the filter newmctl uses"""
@@ -261,7 +290,7 @@ class CoreTest(Test):
         return width, height, colors
 
     def test_mcp(self) -> None:
-        self.ctl("mcp", "on")
+        self.ctl("mcp", "on", stdin="right\n")
         orange = self.open_window("orange", "ff8000")
         window, child = self.open_input()
         modern = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}

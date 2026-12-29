@@ -191,7 +191,7 @@ class NewmTest(Test):
         self.expect(a=(6, 326, 948, 628), b=(966, 326, 948, 628))
 
     def tool(self, name: str, /, **arguments) -> tuple[bool, str]:
-        self.ctl("mcp", "on")
+        self.ctl("mcp", "on", stdin="right\n")
         result = self.mcp(("tools/call", {"name": name, "arguments": arguments}))[0]["result"]
         self.assertEqual([item["type"] for item in result["content"][1:]], ["image"] if arguments.get("screenshot") or name == "screenshot" and not result["isError"] else [])
         return not result["isError"], result["content"][0]["text"]
@@ -721,6 +721,18 @@ class NewmTest(Test):
                 else:
                     self.assertGreater(self.receive(lines, "auth")["id"], request["id"])
                     self.assertTrue(self.locked())
+
+    def test_password_of_agents(self) -> None:
+        allow = lambda password: self.ctl("mcp", "on", check=False, stdin=password + "\n").returncode
+        allowed = lambda: self.ctl("mcp", "status").stdout == "on\n"
+        self.assertEqual((allow("wrong"), allowed()), (1, False))
+        self.assertEqual((allow(""), allowed()), (1, False))
+        self.assertEqual((allow("right"), allowed()), (0, True))
+        self.ctl("mcp", "off")
+        self.assertFalse(allowed())
+        self.ctl("lock")
+        self.wait_for(self.locked)
+        self.assertEqual((allow("right"), allowed()), (1, False))
 
     def test_broken_shader(self) -> None:
         for broken in ("taps", "halfpixel"):

@@ -7,6 +7,7 @@
 
 #include "wm/wm.h"
 #include "wm/wm_config.h"
+#include "wm/wm_ipc.h"
 #include "wm/wm_server.h"
 #include "wm/wm_view.h"
 
@@ -14,6 +15,7 @@
 #define HEIGHT 200
 
 static int n_views = 0;
+static bool allows_agents = false;
 
 static void init_view(struct wm_view* view){
     wm_content_set_box(&view->super, n_views * WIDTH, 0, WIDTH, HEIGHT);
@@ -29,6 +31,11 @@ static void view_event(struct wm_view* view, const char* event){
     if(!strcmp(event, "request_nofullscreen")) wm_view_set_fullscreen(view, false);
 }
 
+/* After the reply, as if it had to be verified */
+static void tell_agents(void* change){
+    wm_ipc_emit(get_wm()->server, "agents", change, "{}");
+}
+
 static bool command(size_t argc, const char** argv, char** message){
     if(!strcmp(argv[0], "terminate")){
         wm_terminate();
@@ -38,11 +45,17 @@ static bool command(size_t argc, const char** argv, char** message){
         *message = strdup(argv[1]);
         return true;
     }
+    if(!strcmp(argv[0], "allow-agents") || !strcmp(argv[0], "refuse-agents")){
+        allows_agents = argc > 1 && !strcmp(argv[1], "right");
+        wl_event_loop_add_idle(get_wm()->server->wl_event_loop, tell_agents, allows_agents ? "on" : argc > 1 ? "refused" : "off");
+        return true;
+    }
     *message = strdup("Unknown command");
     return false;
 }
 
 static char* query(const char* name){
+    if(!strcmp(name, "agents")) return strdup(allows_agents ? "{\"allowed\": true}" : "{\"allowed\": false}");
     if(strcmp(name, "workspaces")) return NULL;
     return strdup("[{\"name\": \"1\", \"outputs\": [\"HEADLESS-1\"], \"windows\": [1, 2, 3, 4], \"active\": true}]");
 }

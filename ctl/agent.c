@@ -29,6 +29,7 @@
 #define NOT_FOUND 127 // Exit status of a shell
 #define DRAG_STEPS 12
 #define DRAG_INTERVAL 15 // ms
+#define PASSWORD_SECONDS 30. // PAM takes its time to refuse one
 #define MAX_WORDS 32
 #define MAX_COPIED (1 << 20)
 #define COPY_TIMEOUT 2000 // ms
@@ -41,39 +42,6 @@ static double now_seconds(void){
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return now.tv_sec + now.tv_nsec / 1e9;
-}
-
-/*
- * Whether agents may use the desktop, for all of them until logging out. There is a file as long as they may
- */
-static char* get_switch_path(void){
-    char* path;
-    if(asprintf(&path, "%s/newmctl-mcp", get_runtime_dir()) < 0) die("Out of memory");
-    return path;
-}
-
-static bool is_switched_on(void){
-    char* path = get_switch_path();
-    bool on = !access(path, F_OK);
-    free(path);
-    return on;
-}
-
-static bool switch_to(bool on){
-    char* path = get_switch_path();
-    int fd = on ? open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600) : -1;
-    bool success = on ? fd >= 0 : !unlink(path) || errno == ENOENT;
-    if(fd >= 0) close(fd);
-    free(path);
-    return success;
-}
-
-int agent_switch(const char* word){
-    bool status = !strcmp(word, "status"), toggle = !strcmp(word, "toggle"), on = !strcmp(word, "on");
-    if(!status && !toggle && !on && strcmp(word, "off")) die("Expected on, off, toggle or status");
-    if(!status && !switch_to(toggle ? !is_switched_on() : on)) die("Could not switch it: %m");
-    puts(is_switched_on() ? "on" : "off");
-    return EXIT_SUCCESS;
 }
 
 /*
@@ -101,6 +69,16 @@ static struct json_object* query(struct connection* connection, const char* name
     struct json_object* answer = NULL;
     ask(connection, "query", json_object_new_string(name), &answer, error);
     return answer;
+}
+
+/* Whether the user allows agents to use the desktop. newm knows it, as only the password turns it on */
+static bool is_allowed(struct connection* connection){
+    char* error = NULL;
+    struct json_object* answer = query(connection, "agents", &error);
+    bool allowed = json_object_get_boolean(get(answer, "allowed"));
+    json_object_put(answer);
+    free(error);
+    return allowed;
 }
 
 /* What has the keyboard, or why this is not known */
@@ -265,6 +243,32 @@ static struct json_object* next_change(struct connection* connection, const char
     return changed;
 }
 
+static void allow_agents(struct connection* connection){
+    char* error = NULL;
+    char* password = getpass("Password: "); // Of the terminal, or else a line of the standard input
+    if(!password || !*password) die("Expected the password");
+    bool success = subscribe(connection, "agents", &error) && COMMAND(connection, &error, "allow-agents", password);
+    explicit_bzero(password, strlen(password));
+    if(!success) die("%s", error);
+    struct json_object* outcome = next_change(connection, "on refused", now_seconds() + PASSWORD_SECONDS);
+    if(!outcome) die("There is no answer");
+    json_object_put(outcome);
+    if(!is_allowed(connection)) die("The password has been refused");
+}
+
+int agent_switch(const char* path, const char* word){
+    bool status = !strcmp(word, "status"), toggle = !strcmp(word, "toggle"), on = !strcmp(word, "on");
+    if(!status && !toggle && !on && strcmp(word, "off")) die("Expected on, off, toggle or status");
+    struct connection connection = open_connection(path);
+    bool allowed = is_allowed(&connection), wanted = toggle ? !allowed : on;
+    char* error = NULL;
+    if(!status && wanted && !allowed) allow_agents(&connection);
+    if(!status && !wanted && !COMMAND(&connection, &error, "refuse-agents")) die("%s", error);
+    puts(is_allowed(&connection) ? "on" : "off");
+    close_connection(&connection);
+    return EXIT_SUCCESS;
+}
+
 static bool are_at_same_places(struct json_object* windows, struct json_object* others){
     size_t n = json_object_array_length(windows);
     if(json_object_array_length(others) != n) return false;
@@ -422,21 +426,14 @@ static const char* const legacy_versions[] = { "2025-11-25", "2025-06-18", "2025
 
 enum { PARSE_ERROR = -32700, INVALID_REQUEST = -32600, UNKNOWN_METHOD = -32601, INVALID_PARAMS = -32602, UNSUPPORTED_VERSION = -32022 };
 
-static const char instructions[] =
-    "newm is the Wayland compositor of this desktop. If a task needs the desktop, e.g. a browser, turn it on with 'power', which tells how to use it, "
-    "and off again as soon as you are done with it.";
-
-/* By the first of the tools, as not every client passes the instructions on */
-static const char guide[] =
-    "The tools can be used now, turn them off as soon as you are done. Windows are tiles on an endless wall, the screen shows a part of it. "
-    "There are two ways. Like a person: 'screenshot' shows the screen, 'click', 'scroll' and 'drag' are at the pixels of that picture, 'type' and "
-    "'key' go to what has the focus, and shortcuts of the desktop work, see 'state' with binds, e.g. for a launcher. Or with the id of a window from 'windows': This works even if it is "
-    "not visible, and the pixels are those of the screenshot of that window. 'open' starts a program. Prefer the keyboard where it is quicker, e.g. ctrl+l and typing "
-    "an address in a browser, followed by enter. Move and resize several windows at once with 'arrange'. "
-    "Pass screenshot: true to see the result right away, there is no need for another screenshot then. If a page is still loading, look again "
-    "by 'wait' with a second or two and screenshot: true, until it is there, instead of waiting for long without looking. 'clipboard' reads what has been copied: If you do not get pictures, "
-    "read a page by key [\"ctrl+a\", \"ctrl+c\"] and 'clipboard'. Look at the result before you tell that something is done. "
-    "The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
+/* A part of the first tool, as not every client passes instructions on */
+#define GUIDE \
+    "Windows are tiles on an endless wall, the screen shows a part of it. There are two ways to use them. Like a person: 'screenshot' shows the screen, " \
+    "'click', 'scroll' and 'drag' are at the pixels of that picture, 'type' and 'key' go to what has the focus, and shortcuts of the desktop work, see 'state' with binds. " \
+    "Or with the id of a window: This works even if it is not visible, and the pixels are those of the screenshot of that window. " \
+    "Prefer the keyboard where it is quicker. Pass screenshot: true to see the result of an action right away. If the program is still busy, look again by 'wait' with a second " \
+    "or two and screenshot: true, instead of waiting for long without looking. Look at the result before you tell that something is done. " \
+    "The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened."
 
 struct call {
     struct connection* connection;
@@ -849,16 +846,6 @@ static bool run_action(struct call* call){
     return !wants_picture(call) || add_picture_of(call, "output", "active", true);
 }
 
-static bool switched_on_here = false; // By the agent, and not turned off by it
-
-static bool run_power(struct call* call){
-    bool on = json_object_get_boolean(get(call->arguments, "on"));
-    switched_on_here = on && (switched_on_here || !is_switched_on());
-    if(!switch_to(on)) return asprintf(&call->error, "Could not switch it: %m") < 0;
-    add_text(call, on ? guide : "Off");
-    return true;
-}
-
 #define WINDOW "\"window\": {\"type\": \"integer\", \"description\": \"id of a window or layer\"}"
 #define POINT "\"x\": {\"type\": \"number\", \"description\": \"Pixels of the screenshot, from the left\"}, " \
     "\"y\": {\"type\": \"number\", \"description\": \"From the top\"}"
@@ -875,9 +862,7 @@ static const struct tool {
     bool reads_only;
     bool (*run)(struct call* call);
 } tools[] = {
-    { "power", "Turn the other tools on before using the desktop, and off as soon as you are done with it. They are off by default.",
-        SCHEMA("\"on\": {\"type\": \"boolean\"}", "\"on\""), false, run_power },
-    { "windows", "List all open windows, topmost first: id, title, app, block (group), whether it is visible, focused etc. rect is the place on the "
+    { "windows", GUIDE " This tool lists all open windows, topmost first: id, title, app, block (group), whether it is visible, focused etc. rect is the place on the "
         "screen in pixels, size the one of the window itself. i, j, w, h are column, row, width and height in tiles "
         "(w and h in pixels if floating). marks are names given to it, hidden ones are in the scratchpad until they are focused, "
         "a pinned one stays at the left or right edge of the screen.", SCHEMA("", ""), true, run_windows },
@@ -888,9 +873,9 @@ static const struct tool {
         SCHEMA(WINDOW ", " OUTPUT ", "
             "\"region\": {\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"description\": \"[x, y, width, height] in pixels of the "
             "whole picture\"}", ""), true, run_screenshot },
-    { "open", "Run a shell command, e.g. a browser, and wait for its window. Returns the window.",
+    { "open", "Run a shell command, e.g. a program, and wait for its window. Returns the window.",
         SCHEMA("\"command\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, "\"command\""), false, run_open },
-    { "wait", "Wait until the title or app_id of a window contains the text, e.g. for a page to be loaded. Without text just wait. With window only for that one.",
+    { "wait", "Wait until the title or app_id of a window contains the text, e.g. for something to be loaded. Without text just wait. With window only for that one.",
         SCHEMA(WINDOW ", \"text\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, ""), true, run_wait },
     { "click", "Click on what is at x, y of the last screenshot: Of the screen without window, or else of that window. This focuses it, "
         "the pointer of the user is not moved.",
@@ -977,9 +962,6 @@ static struct json_object* call_tool(const char* path, const struct tool* tool, 
     struct json_object* schema = parse_constant(tool->schema);
     struct call call = { .arguments = arguments ? arguments : none, .content = json_object_new_array(), .scale = 1. };
     call.error = check_arguments(call.arguments, schema);
-    if(!call.error && tool->run != run_power && !is_switched_on()){
-        call.error = strdup("The tools for the desktop are off. If the task needs them, turn them on with 'power', and off again when you are done");
-    }
     bool success = false;
     if(!call.error){
         /* Each time, as newm may have been restarted */
@@ -987,7 +969,8 @@ static struct json_object* call_tool(const char* path, const struct tool* tool, 
         struct connection connection = { .fd = connect_to(path, &error) };
         call.connection = &connection;
         if(connection.fd >= 0){
-            success = (*tool->run)(&call);
+            if(is_allowed(&connection)) success = (*tool->run)(&call);
+            else call.error = strdup("The user has turned this off");
             close_connection(&connection);
         }else{
             call.error = strdup(error);
@@ -1005,14 +988,16 @@ static struct json_object* call_tool(const char* path, const struct tool* tool, 
     return result;
 }
 
+/* Not at all, there may be tools at any time */
 static void add_caching(struct json_object* result){
-    json_object_object_add(result, "ttlMs", json_object_new_int(3600000));
+    json_object_object_add(result, "ttlMs", json_object_new_int(0));
     json_object_object_add(result, "cacheScope", json_object_new_string("public"));
 }
 
-static struct json_object* list_tools(void){
+/* None as long as the user does not allow it, agents are not even told that there is something to turn on */
+static struct json_object* list_tools(bool allowed){
     struct json_object* list = json_object_new_array();
-    for(size_t i=0; i<N_TOOLS; i++){
+    for(size_t i=0; allowed && i<N_TOOLS; i++){
         struct json_object* tool = json_object_new_object();
         json_object_object_add(tool, "name", json_object_new_string(tools[i].name));
         json_object_object_add(tool, "description", json_object_new_string(tools[i].description));
@@ -1038,8 +1023,7 @@ static struct json_object* list_versions(void){
 /* Both what initialize and server/discover tell */
 static struct json_object* describe_server(struct json_object** info){
     struct json_object* result = new_result();
-    json_object_object_add(result, "capabilities", parse_constant("{\"tools\": {}}"));
-    json_object_object_add(result, "instructions", json_object_new_string(instructions));
+    json_object_object_add(result, "capabilities", parse_constant("{\"tools\": {\"listChanged\": true}}"));
     *info = json_object_new_object();
     json_object_object_add(*info, "name", json_object_new_string("newm"));
     json_object_object_add(*info, "version", json_object_new_string(NEWM_CORE_VERSION));
@@ -1052,6 +1036,85 @@ static struct json_object* new_error(int code, const char* message, struct json_
     json_object_object_add(error, "message", json_object_new_string(message));
     if(data) json_object_object_add(error, "data", data);
     return error;
+}
+
+/*
+ * Telling that there are tools now, or none any more
+ */
+#define SUBSCRIPTION "io.modelcontextprotocol/subscriptionId"
+
+static struct listener {
+    struct connection newm; // Tells about the switch
+    bool is_allowed;
+    bool is_legacy; // Is told without asking for it
+    struct json_object* subscriptions; // Ids of the requests
+} listener = { .newm = { .fd = -1 } };
+
+static void notify(const char* method, struct json_object* subscription, const char* notifications){
+    struct json_object* message = json_object_new_object(), *params = json_object_new_object();
+    json_object_object_add(message, "jsonrpc", json_object_new_string("2.0"));
+    json_object_object_add(message, "method", json_object_new_string(method));
+    if(subscription){
+        struct json_object* meta = json_object_new_object();
+        json_object_object_add(meta, SUBSCRIPTION, json_object_get(subscription));
+        json_object_object_add(params, "_meta", meta);
+    }
+    if(notifications) json_object_object_add(params, "notifications", parse_constant(notifications));
+    json_object_object_add(message, "params", params);
+    puts(json_object_to_json_string_ext(message, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE));
+    if(fflush(stdout)) die("Could not notify: %m");
+    json_object_put(message);
+}
+
+static void tell_tools_changed(void){
+    if(listener.is_legacy) notify("notifications/tools/list_changed", NULL, NULL);
+    for(size_t i=0; i<json_object_array_length(listener.subscriptions); i++){
+        notify("notifications/tools/list_changed", json_object_array_get_idx(listener.subscriptions, i), NULL);
+    }
+}
+
+static void subscribe_client(struct json_object* id, struct json_object* params){
+    bool wanted = json_object_get_boolean(get(get(params, "notifications"), "toolsListChanged"));
+    notify("notifications/subscriptions/acknowledged", id, wanted ? "{\"toolsListChanged\": true}" : "{}");
+    if(wanted) json_object_array_add(listener.subscriptions, json_object_get(id));
+}
+
+static void handle_notification(const char* method, struct json_object* params){
+    if(!strcmp(method, "notifications/initialized")) listener.is_legacy = true;
+    if(strcmp(method, "notifications/cancelled")) return;
+    for(size_t i=json_object_array_length(listener.subscriptions); i-- > 0;){
+        if(json_object_equal(json_object_array_get_idx(listener.subscriptions, i), get(params, "requestId"))) json_object_array_del_idx(listener.subscriptions, i, 1);
+    }
+}
+
+/* Again for each request, as newm may have been restarted */
+static void listen_to_newm(const char* path){
+    const char* reason;
+    char* error = NULL;
+    if(listener.newm.fd >= 0) return;
+    listener.newm.fd = connect_to(path, &reason);
+    listener.is_allowed = listener.newm.fd >= 0 && subscribe(&listener.newm, "agents", &error) && is_allowed(&listener.newm);
+    free(error);
+}
+
+static void handle_switch(void){
+    bool was_allowed = listener.is_allowed;
+    struct json_object* event = receive(&listener.newm);
+    if(!event) close_connection(&listener.newm);
+    json_object_put(event);
+    listener.is_allowed = event && is_allowed(&listener.newm);
+    if(listener.is_allowed != was_allowed) tell_tools_changed();
+}
+
+/* Until there is a request */
+static void wait_for_input(const char* path){
+    struct pollfd fds[] = { { .fd = STDIN_FILENO, .events = POLLIN }, { .events = POLLIN } };
+    while(!fds[0].revents){
+        fds[1].fd = listener.newm.fd;
+        if(poll(fds, 2, -1) < 0 && errno != EINTR) die("Could not wait: %m");
+        if(fds[1].revents) handle_switch();
+    }
+    listen_to_newm(path);
 }
 
 /* Returns the result, or else sets error */
@@ -1084,7 +1147,7 @@ static struct json_object* handle(const char* path, const char* method, struct j
         return result;
     }
     if(!strcmp(method, "ping")) return new_result();
-    if(!strcmp(method, "tools/list")) return list_tools();
+    if(!strcmp(method, "tools/list")) return list_tools(listener.is_allowed);
     if(!strcmp(method, "tools/call")){
         const char* name = text(params, "name");
         struct json_object* arguments = get(params, "arguments");
@@ -1116,16 +1179,21 @@ static void send_reply(const char* reply, struct picture* picture){
 }
 
 int agent_serve_mcp(const char* path){
+    listen_to_newm(path);
+    listener.subscriptions = json_object_new_array();
+    setvbuf(stdin, NULL, _IONBF, 0); // Else poll does not know of lines read already
     char* line = NULL;
     size_t capacity = 0;
-    while(getline(&line, &capacity, stdin) > 0){
+    while(wait_for_input(path), getline(&line, &capacity, stdin) > 0){
         struct json_object* message = json_tokener_parse(line);
         struct json_object *id = NULL, *error = NULL, *result = NULL;
         struct picture picture = { 0 };
         const char* method = json_object_is_type(message, json_type_object) ? json_object_get_string(get(message, "method")) : NULL;
         bool has_id = json_object_is_type(message, json_type_object) && json_object_object_get_ex(message, "id", &id);
-        if(method && !has_id){
-            json_object_put(message); // A notification
+        if(method && (!has_id || !strcmp(method, "subscriptions/listen"))){
+            if(has_id) subscribe_client(id, get(message, "params")); // Is answered when it ends
+            else handle_notification(method, get(message, "params"));
+            json_object_put(message);
             continue;
         }
 
@@ -1141,6 +1209,7 @@ int agent_serve_mcp(const char* path){
         json_object_put(message);
     }
     free(line);
-    if(switched_on_here && !switch_to(false)) die("Could not switch it off: %m");
+    json_object_put(listener.subscriptions);
+    if(listener.newm.fd >= 0) close_connection(&listener.newm);
     return EXIT_SUCCESS;
 }

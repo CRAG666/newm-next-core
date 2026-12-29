@@ -539,6 +539,10 @@ void newm_auth_lock(struct newm_auth* auth);
 struct json_object* newm_auth_request(const struct newm_auth* auth, int* id);
 void newm_auth_reply(struct newm_auth* auth, int id, struct json_object* reply);
 void newm_auth_done(struct newm_auth* auth);
+/* Whether agents may use the desktop, until newm ends. The outcome is the event agents: on or refused. False if it is not possible now */
+bool newm_auth_allow_agents(struct newm_auth* auth, const char* password);
+void newm_auth_refuse_agents(struct newm_auth* auth);
+bool newm_auth_allows_agents(const struct newm_auth* auth);
 
 /*
  * ipc.c - socket used by desktop shells, NEWM_SOCKET

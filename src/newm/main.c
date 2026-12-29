@@ -109,6 +109,10 @@ static char* handle_query(const char* name){
     struct json_object* json = NULL;
     if(!strcmp(name, "workspaces")) json = newm_layout_describe_workspaces(&layout);
     if(!strcmp(name, "binds")) json = newm_keys_describe(&layout.keys);
+    if(!strcmp(name, "agents")){
+        json = json_object_new_object();
+        json_object_object_add(json, "allowed", json_object_new_boolean(layout.auth && newm_auth_allows_agents(layout.auth)));
+    }
     char* text = json ? strdup(json_object_to_json_string(json)) : NULL;
     json_object_put(json);
     return text;

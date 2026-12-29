@@ -13,21 +13,20 @@ A program can see and use the whole desktop: list the windows, take pictures of 
 | opencode (>= 2.6)     | `opencode mcp add --global newm -- newmctl mcp`                                   |
 | Most of the others    | `{"mcpServers": {"newm": {"command": "newmctl", "args": ["mcp"]}}}`               |
 
-The tools are off until you or the agent turn them on, and off again after logging out:
+It is off until you turn it on, and off again after logging out:
 
 ```sh
-newmctl mcp toggle                                # or on, off, status
+newmctl mcp toggle                                # or on, off, status. Asks for your password to turn it on
 ```
 
-This is made for a key binding as well. An agent does the same by the tool `power`, and is told to turn them off when it is done. If it forgets to, they are turned off when it closes the server, but not if that is killed. While they are off, the server only waits for the agent and every other tool is refused. It is a switch, not a lock: a program running commands as your user can turn it on, or use the commands [below](#shell), which do not depend on it.
+The password is verified by newm itself, the same way as to unlock the screen, and newm keeps in mind whether it is on: No file or command turns it on without. For a key binding, run it in a terminal which can ask, e.g. `ghostty -e newmctl mcp toggle`. While it is off there are no tools at all: The agent does not see any, does not know that there is something to turn on, and they do not take a part of its context. Running agents (tested: Claude Code, pi and opencode) get them as soon as you turn it on, and lose them when you turn it off. This is about the MCP server only: The commands [below](#shell) do not depend on it, an agent which may run any command as your user can use them.
 
 The model has to accept images to make use of the pictures. pi and opencode can also call the tools from scripts of the model: This is what pi does without `--exposure direct`, and opencode unless there is `"codemode": false` next to the `command` in its configuration.
 
-Then ask for something like "open Chrome, look for flights to Oaxaca and show me what you find".
+It is for what can only be done by looking and clicking: programs without commands or an interface for scripts, sites you are logged in to, and checking what a program you are working on really looks like. Anything else is quicker and more reliable by commands.
 
 | Tool                              |                                                                                  |
 |-----------------------------------|----------------------------------------------------------------------------------|
-| `power`                           | Turn the others on or off. Tells how to use them, as not every client passes on the instructions of a server |
 | `windows`                         | What is open, where on the screen and in tiles, and in which block               |
 | `overview`                        | Picture of the wall with all windows, and the list                               |
 | `screenshot`                      | Of a screen or a window, or a part of it in full resolution                      |

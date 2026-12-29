@@ -1245,6 +1245,11 @@ bool newm_layout_command(struct newm_layout* layout, const char* command, const 
         pid_t pid = newm_script_spawn(layout, argument);
         if(pid < 0) return fail(message, "Could not start it");
         if(asprintf(message, "%d", (int)pid) < 0) abort();
+    }else if(!strcmp(command, "allow-agents")){
+        if(!has_argument) return fail(message, "Expected the password");
+        if(!layout->auth || !newm_auth_allow_agents(layout->auth, argument)) return fail(message, "Not possible now");
+    }else if(!strcmp(command, "refuse-agents")){
+        if(layout->auth) newm_auth_refuse_agents(layout->auth);
     }else if(!strcmp(command, "launcher-entries")){
         struct newm_value* launcher = newm_table();
         newm_table_set(launcher, "entries", newm_ref(conf.launcher_entries));

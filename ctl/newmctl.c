@@ -74,7 +74,7 @@ static const char usage[] =
     "  open <command> ..      Start a program, and print its window as soon as there is one\n"
     "  wait <text> [<seconds>]  Until there is a window whose title or app_id contains the text\n"
     "  mcp                    Server of the Model Context Protocol at standard input and output, for agents\n"
-    "  mcp on|off|toggle|status  Whether agents may use it, off by default\n"
+    "  mcp on|off|toggle|status  Whether agents may use it, off by default. Turning it on needs your password\n"
     "  eval <code>            Run code in the configuration, e.g. 'newm.views()'\n"
     "  dispatch <command> ..  Skip the queries, for commands of the frontend named like one\n"
     "  Everything else is up to the frontend, e.g. lock, update-config, overview, terminate\n";
@@ -450,7 +450,7 @@ int main(int argc, char** argv){
     if(n_words == 1 && !strcmp(words[0], "instances")) return list_instances(format);
 
     if(n_words == 1 && !strcmp(words[0], "mcp")) return agent_serve_mcp(path);
-    if(n_words == 2 && !strcmp(words[0], "mcp")) return agent_switch(words[1]);
+    if(n_words == 2 && !strcmp(words[0], "mcp")) return agent_switch(path, words[1]);
 
     struct connection connection = open_connection(path);
     int status = is_batch || is_subscribe ? -1 : agent_run(&connection, n_words, words);

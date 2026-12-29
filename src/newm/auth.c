@@ -12,6 +12,8 @@
 #include <wlr/util/log.h>
 
 #include "layout.h"
+#include "wm/wm.h"
+#include "wm/wm_ipc.h"
 
 #define SERVICE "login"
 #define MAX_REPLY (1 << 20)
@@ -20,7 +22,7 @@
  * Who asks for a password: PAM to unlock, greetd to log in. Both take their time, so they are talked to in a thread - one
  * task after the other, the next one is not started before the last one has been noticed.
  */
-enum task { TASK_VERIFY, TASK_GREETD_USER, TASK_GREETD_CRED, TASK_GREETD_START };
+enum task { TASK_VERIFY, TASK_ALLOW_AGENTS, TASK_GREETD_USER, TASK_GREETD_CRED, TASK_GREETD_START };
 enum outcome { OUTCOME_FAILURE, OUTCOME_SUCCESS, OUTCOME_MESSAGE };
 
 struct newm_auth {
@@ -30,6 +32,8 @@ struct newm_auth {
 
     struct json_object* request;
     int request_id;
+    bool allows_agents;
+    bool lock_waits; // For the password of agents to be verified
 
     /* The task, not to be touched while it is running */
     bool running;
@@ -171,7 +175,7 @@ static enum outcome greetd_run(struct newm_auth* auth){
 
 static void* run(void* data){
     struct newm_auth* auth = data;
-    auth->outcome = auth->task == TASK_VERIFY ? verify(auth->user, auth->secret) : greetd_run(auth);
+    auth->outcome = auth->task == TASK_VERIFY || auth->task == TASK_ALLOW_AGENTS ? verify(auth->user, auth->secret) : greetd_run(auth);
     eventfd_write(auth->done, 1);
     return NULL;
 }
@@ -212,6 +216,11 @@ static void request_cred(struct newm_auth* auth, const char* message){
     publish(auth, request);
 }
 
+static void set_agents(struct newm_auth* auth, bool allowed, const char* change){
+    auth->allows_agents = allowed;
+    wm_ipc_emit(get_wm()->server, "agents", change, allowed ? "{\"allowed\": true}" : "{\"allowed\": false}");
+}
+
 static int handle_done(int fd, uint32_t mask, void* data){
     struct newm_auth* auth = data;
     eventfd_t value;
@@ -224,6 +233,11 @@ static int handle_done(int fd, uint32_t mask, void* data){
         request_cred(auth, auth->message);
         free(auth->message);
         auth->message = NULL;
+    }else if(auth->task == TASK_ALLOW_AGENTS){
+        bool accepted = auth->outcome == OUTCOME_SUCCESS;
+        set_agents(auth, accepted, accepted ? "on" : "refused");
+        if(auth->lock_waits) request_cred(auth, "Password?");
+        auth->lock_waits = false;
     }else if(auth->task == TASK_VERIFY){
         if(auth->outcome == OUTCOME_SUCCESS) newm_layout_unlock(auth->layout);
         else request_cred(auth, "Password?");
@@ -282,6 +296,7 @@ void newm_auth_init_session(struct newm_auth* auth){
 }
 
 void newm_auth_lock(struct newm_auth* auth){
+    auth->lock_waits = auth->running && auth->task == TASK_ALLOW_AGENTS;
     /* Do not disturb whoever is about to enter it */
     if(auth->greeter || auth->running || auth->request) return;
     request_cred(auth, "Password?");
@@ -309,7 +324,22 @@ void newm_auth_reply(struct newm_auth* auth, int id, struct json_object* reply){
     }
 }
 
+bool newm_auth_allows_agents(const struct newm_auth* auth){
+    return auth->allows_agents;
+}
+
+bool newm_auth_allow_agents(struct newm_auth* auth, const char* password){
+    if(auth->greeter || auth->running || newm_layout_is_locked(auth->layout)) return false;
+    start(auth, TASK_ALLOW_AGENTS, password);
+    return true;
+}
+
+void newm_auth_refuse_agents(struct newm_auth* auth){
+    set_agents(auth, false, "off");
+}
+
 void newm_auth_done(struct newm_auth* auth){
+    auth->lock_waits = false;
     json_object_put(auth->request);
     auth->request = NULL;
     if(auth->layout->ipc) newm_ipc_auth(auth->layout->ipc);
