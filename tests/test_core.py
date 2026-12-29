@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import unittest
+import zlib
 
 from harness import CLIENT, CTL, TIMEOUT, Test
 
@@ -148,6 +149,26 @@ class CoreTest(Test):
         self.assertEqual(lines[released + 1:], ["key " + key for key in ("a", "Shift_L", "B", "Return", "ntilde", "Control_L", "ctrl+l",
                                                 "Shift_L", "ISO_Left_Tab", "Control_L", "ctrl+Shift_L", "ctrl+plus", "minus", "eacute")])
 
+    def test_input_at_output(self) -> None:
+        window, child = self.open_input()
+        self.ctl("output", "HEADLESS-1", "scale", "2")
+        self.wait_for(lambda: self.query("windows")[0]["rect"]["width"] == 300)
+        rect = self.query("windows")[0]["rect"]
+        at = lambda x, y: (str(2 * (rect["x"] + x)), str(2 * (rect["y"] + y)))
+        output = ("output", "HEADLESS-1")
+        self.assertEqual(json.loads(self.ctl("-j", *output, "click", *at(10, 20)).stdout), str(window))
+        self.ctl(*output, "click", *at(10, 20), "right", "1", "ctrl+shift")
+        self.ctl(*output, "scroll", *at(5, 5), "1")
+        self.ctl(*output, "press", *at(5, 5))
+        self.ctl(*output, "hover", *at(400, 5))
+        self.ctl(*output, "release", *at(400, 5))
+        for args in (("click", *at(400, 5)), ("click", "99999", "1"), ("click", "1")):
+            self.assertEqual(self.ctl(*output, *args, check=False).returncode, 1, args)
+        self.ctl("window", str(window), "close")
+        press = lambda button: [f"button {button} 1", f"button {button} 0"]
+        self.assertEqual(child.stdout.read().splitlines(), ["at 10 20", *press("110"), "key Control_L", "key ctrl+Shift_L", *press("111"), "at 5 5", "axis 0 15",
+                                                            "button 110 1", "at 400 5", "button 110 0"])
+
     def test_screenshot(self) -> None:
         window = self.open_window("red", "ff0000")
         self.open_window("green", "00ff00")
@@ -165,11 +186,37 @@ class CoreTest(Test):
         self.ctl("window", str(window), "capture", raw, "30")
         with open(raw, "rb") as file:
             self.assertEqual(file.read(), b"\x00\x00\xff\xff" * 30 * 20)
+        self.assertEqual(self.ctl("window", str(window), "size").stdout.strip(), '"300x200"')
+        self.wait_for(lambda: float(json.loads(self.ctl("output", "active", "rest").stdout)) > 50)
+        for args in (("1", "2"), ("-1",), ("0", "300", "0", "1", "1"), ("0", "0", "0", "0", "1")):
+            self.assertEqual(self.ctl("window", str(window), "capture", raw, *args, check=False).returncode, 1, args)
 
+    def test_part_of_a_screen(self) -> None:
+        self.open_window("green", "00ff00")
+        raw = os.path.join(self.runtime.name, "raw")
+        for transform in ("normal", "90", "flipped-270"):
+            with self.subTest(transform):
+                self.ctl("output", "HEADLESS-1", "transform", transform)
+                rect = self.query("windows")[0]["rect"]
+                corner = [str(rect[key]) for key in ("x", "y")]
+                for args, size in ((("0", *corner, "20", "10"), "20x10"), (("10", *corner, "20", "10"), "10x5")):
+                    self.assertEqual(json.loads(self.ctl("-j", "output", "active", "capture", raw, *args).stdout), size)
+                    with open(raw, "rb") as file:
+                        self.assertEqual(set(struct.iter_unpack("4s", file.read())), {(b"\x00\xff\x00\xff",)})
+                self.ctl("output", "active", "capture", raw, "0", str(rect["x"] + rect["width"] - 2), corner[1], "4", "1")
+                with open(raw, "rb") as file:
+                    self.assertEqual(file.read(8), b"\x00\xff\x00\xff" * 2)
+                    self.assertNotIn(b"\x00\xff\x00\xff", file.read())
+
+    def test_locked_windows_are_out_of_reach(self) -> None:
+        window = self.open_window("red", "ff0000")
+        raw = os.path.join(self.runtime.name, "raw")
         lock = self.spawn("lock", "0000ff")
         self.wait_for(lambda: self.query("locked")["locked"])
-        for args in (("capture", raw), ("click", "1", "1"), ("type", "a")):
+        for args in (("capture", raw), ("size",), ("rest",), ("click", "1", "1"), ("type", "a")):
             self.assertIn("locked", self.ctl("window", str(window), *args, check=False).stderr)
+        for args in (("key", "a"), ("type", "a")):
+            self.assertIn("locked", self.ctl("keyboard", *args, check=False).stderr)
         lock.send_signal(signal.SIGTERM)
         self.wait_for(lambda: not self.query("locked")["locked"])
 
@@ -193,23 +240,45 @@ class CoreTest(Test):
         self.assertEqual(self.ctl("mcp", "toggle").stdout.strip(), "off")
         self.assertEqual(self.ctl("mcp", "nonsense", check=False).returncode, 1)
 
+    def decode_png(self, png: bytes) -> tuple[int, int, set[bytes]]:
+        """Size and colors of an RGB one, with the filter newmctl uses"""
+        chunks, at = {}, 8
+        while at < len(png):
+            size, kind = struct.unpack_from(">I4s", png, at)
+            data = png[at + 8:at + 8 + size]
+            self.assertEqual(struct.unpack_from(">I", png, at + 8 + size)[0], zlib.crc32(kind + data))
+            chunks[kind] = chunks.get(kind, b"") + data
+            at += size + 12
+        width, height = struct.unpack_from(">II", chunks[b"IHDR"])
+        rows, previous, colors = zlib.decompress(chunks[b"IDAT"]), bytes(3 * width), set()
+        for start in range(0, len(rows), 3 * width + 1):
+            row = rows[start + 1:start + 1 + 3 * width]
+            if rows[start]:
+                row = bytes((a + b) & 255 for a, b in zip(row, previous))
+            previous = row
+            colors |= {row[i:i + 3] for i in range(0, len(row), 3)}
+        return width, height, colors
+
     def test_mcp(self) -> None:
         self.ctl("mcp", "on")
+        orange = self.open_window("orange", "ff8000")
         window, child = self.open_input()
         modern = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}
         call = lambda name, **arguments: ("tools/call", {"name": name, "arguments": arguments})
         replies = self.mcp(("initialize", {"protocolVersion": "2025-06-18"}), ("server/discover", modern),
                            ("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}}), ("tools/list", modern),
                            ("nonsense", {}), call("nonsense"), call("windows"), call("click", window=window, x=7, y=8, screenshot=True),
-                           call("click", window=window, x="7", y=8), call("click", window=99, x=7, y=8), call("wait", text="INP"))
+                           call("click", window=window, x="7", y=8), call("click", window=99, x=7, y=8), call("wait", text="INP"), call("screenshot", window=orange),
+                           call("screenshot", window=orange, region=[290, 0, 20, 5]))
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
         self.assertIn("2026-07-28", replies[1]["result"]["supportedVersions"])
         self.assertEqual([replies[i]["error"]["code"] for i in (2, 4, 5)], [-32022, -32601, -32602])
         self.assertIn("click", [tool["name"] for tool in replies[3]["result"]["tools"]])
         results = [r["result"] for r in replies[6:]]
-        self.assertEqual([r["isError"] for r in results], [False, False, True, True, False])
+        self.assertEqual([r["isError"] for r in results], [False, False, True, True, False, False, False])
         self.assertEqual(json.loads(results[0]["content"][0]["text"])[0]["id"], window)
-        self.assertEqual(base64.b64decode(results[1]["content"][0]["data"])[:4], b"\x89PNG")
+        pictures = [self.decode_png(base64.b64decode(results[i]["content"][0]["data"], validate=True)) for i in (1, 5, 6)]
+        self.assertEqual(pictures, [(300, 200, {bytes(3)}), (300, 200, {b"\xff\x80\x00"}), (10, 5, {b"\xff\x80\x00"})])
         self.ctl("window", str(window), "close")
         self.assertEqual(child.stdout.read().splitlines(), ["at 7 8", "button 110 1", "button 110 0"])
 

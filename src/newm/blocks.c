@@ -11,8 +11,13 @@ static const char* const default_colors[] = { "#5cc8c0ff", "#ffb454ff", "#e8a0ff
 /*
  * Lifetime
  */
-void newm_block_unref(struct newm_block* block){
+void newm_block_unref(struct newm_layout* layout, struct newm_block* block){
     if(!block || --block->refs) return;
+    struct newm_block* newer;
+    wl_list_for_each(newer, &layout->blocks, link){
+        if(newer == block) break;
+        newer->number--;
+    }
     wl_list_remove(&block->link);
     free(block->color);
     free(block->name);
@@ -21,7 +26,7 @@ void newm_block_unref(struct newm_block* block){
 
 void newm_view_set_block(struct newm_view* view, struct newm_block* block){
     if(block) block->refs++;
-    newm_block_unref(view->block);
+    newm_block_unref(view->layout, view->block);
     view->block = block;
 }
 
@@ -38,6 +43,8 @@ static struct newm_block* create_block(struct newm_layout* layout){
     struct newm_block* block = calloc(1, sizeof(struct newm_block));
     if(!block) abort();
     block->color = strdup(color);
+    const struct newm_block* latest = wl_list_empty(&layout->blocks) ? NULL : wl_container_of(layout->blocks.next, latest, link);
+    block->number = latest ? latest->number + 1 : 1;
     wl_list_insert(&layout->blocks, &block->link);
     layout->n_blocks_created++;
     return block;
@@ -590,7 +597,7 @@ void newm_block_merge(struct newm_layout* layout, struct newm_change* change, st
         struct newm_view* member = units.of_view[v] == index_a || units.of_view[v] == index_b ? newm_view_find(layout, state->views[v].id) : NULL;
         if(member) newm_view_set_block(member, block);
     }
-    newm_block_unref(block);
+    newm_block_unref(layout, block);
     newm_units_finish(&units);
     make_way(layout, state, view, ws);
 }
@@ -692,7 +699,7 @@ static bool reduce_label(struct newm_widget* widget, const struct newm_state* st
 }
 
 static void finish_widget(struct newm_widget* widget){
-    newm_block_unref(widget->block.block);
+    newm_block_unref(widget->layout, widget->block.block);
 }
 
 static struct newm_widget* create_widget(struct newm_layout* layout, int ws, struct newm_block* block, bool (*reduce)(struct newm_widget*, const struct newm_state*, struct newm_down*)){

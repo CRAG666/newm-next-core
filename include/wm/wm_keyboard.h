@@ -3,6 +3,9 @@
 #include <wayland-server.h>
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_keyboard.h>
+#include <xkbcommon/xkbcommon.h>
+
+#define WM_KEY_NAME_LENGTH 256
 
 struct wm_seat;
 struct wm_config;
@@ -28,6 +31,9 @@ struct wm_keyboard {
 void wm_keyboard_init(struct wm_keyboard* keyboard, struct wm_seat* seat, struct wlr_input_device* input_device);
 void wm_keyboard_destroy(struct wm_keyboard* keyboard);
 void wm_keyboard_reconfigure(struct wm_keyboard* keyboard);
+
+/* What key bindings call it, i.e. without modifiers. Returns the first keysym */
+xkb_keysym_t wm_keyboard_get_key_name(struct wlr_keyboard* keyboard, uint32_t keycode, char name[static WM_KEY_NAME_LENGTH]);
 
 /* Returns NULL if there is no keymap with these names */
 struct xkb_keymap* wm_keyboard_create_keymap(struct wm_config* config);

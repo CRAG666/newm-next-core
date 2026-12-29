@@ -710,16 +710,8 @@ void wm_server_destroy(struct wm_server* server){
     wl_display_destroy(server->wl_display);
 }
 
-void wm_server_surface_at(struct wm_server* server, double at_x, double at_y, 
-        struct wlr_surface** result, double* result_sx, double* result_sy, double* result_scale_x, double* result_scale_y){
-    if(server->wm_session_lock->active){
-        double sx, sy;
-        *result = wm_session_lock_surface_at(server->wm_session_lock, at_x, at_y, result_sx ? result_sx : &sx, result_sy ? result_sy : &sy);
-        if(result_scale_x) *result_scale_x = 1.;
-        if(result_scale_y) *result_scale_y = 1.;
-        return;
-    }
-
+struct wm_view* wm_server_view_at(struct wm_server* server, double at_x, double at_y, double* view_x, double* view_y, struct wlr_surface** result,
+        double* result_sx, double* result_sy, double* result_scale_x, double* result_scale_y){
     struct wm_content* content;
     wl_list_for_each(content, &server->wm_contents, link){
         if(!wm_content_is_view(content)) continue;
@@ -749,12 +741,12 @@ void wm_server_surface_at(struct wm_server* server, double at_x, double at_y,
         double scale_x = display_width/width;
         double scale_y = display_height/height;
 
-        int view_at_x = round((at_x - display_x) / scale_x);
-        int view_at_y = round((at_y - display_y) / scale_y);
+        int at_view_x = round((at_x - display_x) / scale_x);
+        int at_view_y = round((at_y - display_y) / scale_y);
 
         double sx;
         double sy;
-        struct wlr_surface* surface = wm_view_surface_at(view, view_at_x, view_at_y, &sx, &sy);
+        struct wlr_surface* surface = wm_view_surface_at(view, at_view_x, at_view_y, &sx, &sy);
 
         if(surface){
             *result = surface;
@@ -762,11 +754,27 @@ void wm_server_surface_at(struct wm_server* server, double at_x, double at_y,
             if(result_sy) *result_sy = sy;
             if(result_scale_x) *result_scale_x = scale_x;
             if(result_scale_y) *result_scale_y = scale_y;
-            return;
+            if(view_x) *view_x = at_view_x;
+            if(view_y) *view_y = at_view_y;
+            return view;
         }
     }
 
     *result = NULL;
+    return NULL;
+}
+
+void wm_server_surface_at(struct wm_server* server, double at_x, double at_y,
+        struct wlr_surface** result, double* result_sx, double* result_sy, double* result_scale_x, double* result_scale_y){
+    if(server->wm_session_lock->active){
+        double sx, sy;
+        *result = wm_session_lock_surface_at(server->wm_session_lock, at_x, at_y, result_sx ? result_sx : &sx, result_sy ? result_sy : &sy);
+        if(result_scale_x) *result_scale_x = 1.;
+        if(result_scale_y) *result_scale_y = 1.;
+        return;
+    }
+
+    wm_server_view_at(server, at_x, at_y, NULL, NULL, result, result_sx, result_sy, result_scale_x, result_scale_y);
 }
 
 /* Views set wlr_surface::data of their root surface */

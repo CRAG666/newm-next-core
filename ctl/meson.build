@@ -2,7 +2,7 @@ newmctl = executable(
 	'newmctl',
 	['newmctl.c', 'agent.c', 'connection.c'],
 	c_args: '-DNEWM_CORE_VERSION="@0@"'.format(meson.project_version()),
-	dependencies: [json_c, cairo, math],
+	dependencies: [json_c, libpng, math],
 	install: true,
 )
 

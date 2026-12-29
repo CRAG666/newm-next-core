@@ -14,7 +14,7 @@ A frontend only turns a configuration file into a `struct newm_value` and calls 
 
 ## Build
 
-Needs meson (>= 1.3), ninja, a C compiler, python (generates the shaders), json-c, cairo, gdk-pixbuf, pam, libsystemd and the [dependencies of wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/0.20.3/README.md#building), including EGL, GLESv2, libinput, libseat, hwdata, libdisplay-info and xwayland.
+Needs meson (>= 1.3), ninja, a C compiler, python (generates the shaders), json-c, cairo, libpng, gdk-pixbuf, pam, libsystemd and the [dependencies of wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/0.20.3/README.md#building), including EGL, GLESv2, libinput, libseat, hwdata, libdisplay-info and xwayland.
 
 ```
 git submodule update --init

@@ -22,6 +22,12 @@ static inline long msec_diff(struct timespec t1, struct timespec t2){
     return (t1.tv_sec - t2.tv_sec) * 1000L + (t1.tv_nsec - t2.tv_nsec) / 1000000L;
 }
 
+static inline double wm_now_msec(){
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000. + now.tv_nsec / 1000000.;
+}
+
 static inline double secs_now(){
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);

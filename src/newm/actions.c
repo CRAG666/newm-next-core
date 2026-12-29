@@ -46,14 +46,6 @@ static struct newm_view* get_view(struct newm_layout* layout, const struct argum
     return newm_view_find(layout, newm_to_number(value, 0.));
 }
 
-/* Counted from the oldest one, which is the last of the list */
-static struct newm_value* block_number(const struct newm_layout* layout, const struct newm_block* block){
-    if(!block) return NULL;
-    size_t number = 1;
-    for(const struct wl_list* link = block->link.next; link != &layout->blocks; link = link->next) number++;
-    return newm_number(number);
-}
-
 struct newm_value* newm_view_describe(const struct newm_view* view){
     const struct newm_state* state = newm_layout_target(view->layout);
     const struct newm_view_state* s = newm_state_view(state, view->id);
@@ -80,7 +72,7 @@ struct newm_value* newm_view_describe(const struct newm_view* view){
     const struct newm_mark* mark;
     wl_list_for_each(mark, &view->marks, link) newm_list_add(marks, newm_string(mark->name));
     newm_table_set(table, "marks", marks);
-    newm_table_set(table, "block", block_number(view->layout, view->block));
+    if(view->block) newm_table_set(table, "block", newm_number(view->block->number));
     if(view->block && view->block->name) newm_table_set(table, "block_name", newm_string(view->block->name));
     return table;
 }

@@ -1,16 +1,19 @@
 /*
  * A frontend without a language: The configuration is JSON. It prints the events given as "log", and evaluates
  * [action, arguments, ..]. An argument "print" is a function, view.rules are the same for every window,
- * and key_bindings print their keys
+ * and key_bindings print their keys. ["keyboard"] plugs one in
  */
 #include <dlfcn.h>
 #include <json.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wlr/interfaces/wlr_keyboard.h>
 
 #include "newm/newm.h"
 #include "wm/wm.h"
+#include "wm/wm_seat.h"
+#include "wm/wm_server.h"
 
 static struct newm_value* print(void* data, size_t argc, struct newm_value* const* argv){
     struct newm_value* line = newm_list();
@@ -86,13 +89,22 @@ static void swipe(const struct newm_value* given){
     is_down = true;
 }
 
+static void plug_in_keyboard(void){
+    static const struct wlr_keyboard_impl impl = { .name = "test" };
+    static struct wlr_keyboard keyboard;
+    wlr_keyboard_init(&keyboard, &impl, "test");
+    wm_seat_add_input_device(get_wm()->server->wm_seat, &keyboard.base);
+}
+
 static struct newm_value* eval(const char* code, char** error){
     struct json_object* json = json_tokener_parse(code);
     struct newm_value* given = newm_from_json(json), *arguments = newm_list();
     json_object_put(json);
     const char* name = newm_to_string(newm_at(given, 0), "");
-    if(!strcmp(name, "swipe")){
-        swipe(given);
+    bool is_swipe = !strcmp(name, "swipe");
+    if(is_swipe || !strcmp(name, "keyboard")){
+        if(is_swipe) swipe(given);
+        else plug_in_keyboard();
         newm_unref(given);
         newm_unref(arguments);
         return NULL;

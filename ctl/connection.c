@@ -12,8 +12,6 @@
 
 #include "connection.h"
 
-#define TIMEOUT_SECONDS 5
-
 void die(const char* format, ...){
     va_list args;
     va_start(args, format);
@@ -27,8 +25,8 @@ void die(const char* format, ...){
 /*
  * Connection
  */
-void set_timeout(int fd, int seconds){
-    struct timeval timeout = { .tv_sec = seconds };
+void set_timeout(int fd, double seconds){
+    struct timeval timeout = { .tv_sec = seconds, .tv_usec = (seconds - (long)seconds) * 1e6 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 }
 

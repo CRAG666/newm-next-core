@@ -40,6 +40,7 @@ struct wm_view {
     bool in_sight; // On any output, as of wm_output_find_in_sight
     bool suspended;
     double awake_until_msec; // See wm_view_wake
+    double changed_msec, looked_at_msec; // What it shows, and by wm_remote while it is out of sight
 
     /* See wm_view_track_surfaces */
     struct wl_array surfaces; // struct wm_view_surface

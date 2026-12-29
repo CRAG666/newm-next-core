@@ -16,9 +16,6 @@
 #include "wm/wm_protocols.h"
 #include "wm/wm.h"
 
-
-#define KEYS_STRING_LENGTH 256
-
 /*
  * Callbacks
  */
@@ -69,14 +66,6 @@ static void handle_key(struct wl_listener* listener, void* data){
     if(pressed) add_captured(keyboard, event->keycode);
 
     xkb_keycode_t keycode = event->keycode + 8;
-    size_t keysyms_len;
-    const xkb_keysym_t* keysyms;
-
-    xkb_layout_index_t layout_index = xkb_state_key_get_layout(
-            keyboard->wlr_keyboard->xkb_state, keycode);
-    keysyms_len = xkb_keymap_key_get_syms_by_level(
-            keyboard->wlr_keyboard->keymap,
-            keycode, layout_index, 0, &keysyms);
 
     /* Translated logic consuming modifiers */
     size_t keysyms_trans_len;
@@ -98,12 +87,8 @@ static void handle_key(struct wl_listener* listener, void* data){
         }
     }
 
-    char keys[KEYS_STRING_LENGTH] = { 0 };
-    size_t at=0;
-    for(size_t i=0; i<keysyms_len; i++){
-        at += xkb_keysym_get_name(keysyms[i], keys + at, KEYS_STRING_LENGTH - at);
-    }
-    assert(at < KEYS_STRING_LENGTH - 1);
+    char keys[WM_KEY_NAME_LENGTH];
+    xkb_keysym_t keysym = wm_keyboard_get_key_name(keyboard->wlr_keyboard, event->keycode, keys);
 
 
     if(keyboard->wm_seat->wm_server->wm_config->debug){
@@ -119,7 +104,7 @@ static void handle_key(struct wl_listener* listener, void* data){
     }else if(was_captured){
         return;
     }
-    if(pressed && keyboard->wm_seat->wm_server->wm_config->hide_cursor_while_typing && keysyms_len && !(keysyms[0] >= XKB_KEY_Shift_L && keysyms[0] <= XKB_KEY_Hyper_R)){
+    if(pressed && keyboard->wm_seat->wm_server->wm_config->hide_cursor_while_typing && keysym != XKB_KEY_NoSymbol && !(keysym >= XKB_KEY_Shift_L && keysym <= XKB_KEY_Hyper_R)){
         wm_cursor_set_typing(keyboard->wm_seat->wm_cursor, true);
     }
 
@@ -146,6 +131,16 @@ static void handle_modifiers(struct wl_listener* listener, void* data){
 /*
  * Class implementation
  */
+xkb_keysym_t wm_keyboard_get_key_name(struct wlr_keyboard* keyboard, uint32_t keycode, char name[static WM_KEY_NAME_LENGTH]){
+    const xkb_keysym_t* keysyms;
+    xkb_layout_index_t layout = xkb_state_key_get_layout(keyboard->xkb_state, keycode + 8);
+    size_t n = xkb_keymap_key_get_syms_by_level(keyboard->keymap, keycode + 8, layout, 0, &keysyms), at = 0;
+    name[0] = '\0';
+    for(size_t i=0; i<n; i++) at += xkb_keysym_get_name(keysyms[i], name + at, WM_KEY_NAME_LENGTH - at);
+    assert(at < WM_KEY_NAME_LENGTH - 1);
+    return n > 0 ? keysyms[0] : XKB_KEY_NoSymbol;
+}
+
 void wm_keyboard_init(struct wm_keyboard* keyboard, struct wm_seat* seat, struct wlr_input_device* input_device){
     keyboard->wm_seat = seat;
     keyboard->n_captured = 0;

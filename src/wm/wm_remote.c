@@ -3,6 +3,7 @@
 #include <drm_fourcc.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
 #include <stdarg.h>
@@ -15,16 +16,20 @@
 #include <wlr/render/drm_format_set.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_data_device.h>
 #include <wlr/util/transform.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include "wm/wm_keyboard.h"
 #include "wm/wm_layout.h"
 #include "wm/wm_output.h"
+#include "wm/wm_protocols.h"
 #include "wm/wm_remote.h"
 #include "wm/wm_renderer.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_server.h"
 #include "wm/wm_session_lock.h"
+#include "wm/wm_util.h"
 #include "wm/wm_view.h"
 #include "wm/wm_view_layer.h"
 #include "wm/wm.h"
@@ -33,6 +38,9 @@
 #define SCROLL_STEP 15. // Of a wheel, as libinput has it
 #define SCROLL_STEP_V120 120
 #define MAX_SIDE 16384
+#define STRIPE_HEIGHT 64
+#define LOOK_MSEC 1000. // Between looking at a window out of sight, so that it still belongs together
+#define MAX_HELD 8
 
 /*
  * Keys which nobody has a name for, characters missing on the keyboard are put there. With a name, as F13, some programs look at the
@@ -57,6 +65,10 @@ static bool parse(const char* string, double* number){
     return end != string && !*end && isfinite(*number) && fabs(*number) < 1e6;
 }
 
+static bool is_locked(struct wm_server* server){
+    return server->wm_session_lock->active || wm_server_is_locked(server);
+}
+
 static uint32_t now_msec(struct timespec* now){
     clock_gettime(CLOCK_MONOTONIC, now);
     return now->tv_sec * 1000 + now->tv_nsec / 1000000;
@@ -71,41 +83,58 @@ static struct wlr_buffer* create_buffer(struct wm_server* server, int width, int
     return format ? wlr_allocator_create_buffer(server->wlr_allocator, width, height, format) : NULL;
 }
 
+/* In stripes, as a whole picture is several MB */
 static bool write_pixels(struct wm_server* server, struct wlr_buffer* buffer, const char* path, char** message){
-    size_t stride = 4 * (size_t)buffer->width, size = stride * buffer->height, written = 0;
-    void* pixels = malloc(size);
+    size_t stride = 4 * (size_t)buffer->width;
+    void* pixels = malloc(stride * STRIPE_HEIGHT);
     struct wlr_texture* texture = wlr_texture_from_buffer(server->wm_renderer->wlr_renderer, buffer);
-    bool success = pixels && texture && wlr_texture_read_pixels(texture, &(struct wlr_texture_read_pixels_options){
-        .data = pixels, .format = DRM_FORMAT_ARGB8888, .stride = stride });
-    wlr_texture_destroy(texture);
-    if(!success){
-        free(pixels);
-        return fail(message, "Could not read the pixels");
-    }
-
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    while(fd >= 0 && written < size){
-        ssize_t n = write(fd, (char*)pixels + written, size - written);
-        if(n < 0) break;
-        written += n;
+    bool success = fd >= 0 || fail(message, "Could not write %s: %s", path, strerror(errno));
+    for(int y=0; success && y<buffer->height; y+=STRIPE_HEIGHT){
+        int height = buffer->height - y < STRIPE_HEIGHT ? buffer->height - y : STRIPE_HEIGHT;
+        success = (pixels && texture && wlr_texture_read_pixels(texture, &(struct wlr_texture_read_pixels_options){
+            .data = pixels, .format = DRM_FORMAT_ARGB8888, .stride = stride, .src_box = { .y = y, .width = buffer->width, .height = height }
+        })) || fail(message, "Could not read the pixels");
+        for(size_t written=0; success && written<stride * height;){
+            ssize_t n = write(fd, (char*)pixels + written, stride * height - written);
+            if(n < 0) success = fail(message, "Could not write %s: %s", path, strerror(errno));
+            else written += n;
+        }
     }
-    int error = errno;
     if(fd >= 0) close(fd);
+    wlr_texture_destroy(texture);
     free(pixels);
-    return written == size || fail(message, "Could not write %s: %s", path, strerror(error));
+    return success;
 }
 
-/* argv: <file> [<longest side>] */
-static bool parse_capture(size_t argc, const char** argv, double width, double height, double* scale, char** message){
-    double longest = 0.;
-    if(argc < 1 || argc > 2 || (argc == 2 && (!parse(argv[1], &longest) || longest < 1.))) return fail(message, "Expected capture <file> [<longest side>]");
+struct picture {
+    struct wlr_fbox part;
+    double scale;
+};
+
+/* argv: <file> [<longest side> [<x> <y> <width> <height>]], width and height are what the longest side is about, there may be more to be seen */
+static bool parse_capture(size_t argc, const char** argv, double width, double height, double total_width, double total_height, struct picture* picture, char** message){
+    double longest = 0., x, y, part_width, part_height;
+    if((argc != 1 && argc != 2 && argc != 6) || (argc > 1 && (!parse(argv[1], &longest) || longest < 0.))) return fail(message, "Expected capture " WM_REMOTE_CAPTURE);
+    picture->part = (struct wlr_fbox){ .width = total_width, .height = total_height };
+    if(argc == 6){
+        if(!parse(argv[2], &x) || !parse(argv[3], &y) || !parse(argv[4], &part_width) || !parse(argv[5], &part_height)) return fail(message, "Expected capture " WM_REMOTE_CAPTURE);
+        picture->part.x = fmax(0., floor(x));
+        picture->part.y = fmax(0., floor(y));
+        width = picture->part.width = fmin(total_width, ceil(x + part_width)) - picture->part.x;
+        height = picture->part.height = fmin(total_height, ceil(y + part_height)) - picture->part.y;
+    }
     if(width < 1. || height < 1. || width > MAX_SIDE || height > MAX_SIDE) return fail(message, "There is nothing to be seen");
-    *scale = longest > 0. ? fmin(1., longest / fmax(width, height)) : 1.;
+    picture->scale = longest > 0. ? fmin(1., longest / fmax(width, height)) : 1.;
     return true;
 }
 
-static bool describe_capture(const struct wlr_buffer* buffer, char** message){
-    return asprintf(message, "%dx%d", buffer->width, buffer->height) >= 0;
+static int scaled(double size, double scale){
+    return fmax(1., fmin(MAX_SIDE, round(size * scale)));
+}
+
+static bool tell_size(int width, int height, char** message){
+    return asprintf(message, "%dx%d", width, height) >= 0;
 }
 
 struct capture {
@@ -154,15 +183,17 @@ static bool capture_view(struct wm_view* view, size_t argc, const char** argv, c
     struct capture capture = { .renderer = server->wm_renderer };
     wm_view_get_size(view, &width, &height);
     wm_view_get_offset(view, &capture.offset_x, &capture.offset_y);
-    double scale;
-    if(!parse_capture(argc, argv, width, height, &scale, message)) return false;
-    capture.scale = scale;
     capture.width = width;
     capture.height = height;
     now_msec(&capture.now);
     wm_view_for_each_surface(view, measure_surface, &capture);
+    struct picture picture;
+    if(!parse_capture(argc, argv, width, height, capture.width, capture.height, &picture, message)) return false;
+    capture.scale = picture.scale;
+    capture.offset_x += picture.part.x;
+    capture.offset_y += picture.part.y;
 
-    struct wlr_buffer* buffer = create_buffer(server, fmin(MAX_SIDE, round(capture.width * scale)), fmin(MAX_SIDE, round(capture.height * scale)));
+    struct wlr_buffer* buffer = create_buffer(server, scaled(picture.part.width, picture.scale), scaled(picture.part.height, picture.scale));
     capture.pass = buffer ? wm_renderer_begin_pass(server->wm_renderer, buffer) : NULL;
     if(!capture.pass){
         wlr_buffer_drop(buffer);
@@ -172,41 +203,78 @@ static bool capture_view(struct wm_view* view, size_t argc, const char** argv, c
         .box = { .width = buffer->width, .height = buffer->height }, .blend_mode = WLR_RENDER_BLEND_MODE_NONE });
     wm_view_for_each_surface(view, capture_surface, &capture);
     bool success = wm_renderer_submit_pass(server->wm_renderer, capture.pass) ? write_pixels(server, buffer, argv[0], message) : fail(message, "Could not render the window");
-    if(success) success = describe_capture(buffer, message);
+    if(success) success = tell_size(buffer->width, buffer->height, message);
     wlr_buffer_drop(buffer);
     return success;
 }
 
-bool wm_remote_capture_output(struct wm_output* output, size_t argc, const char** argv, char** message){
-    struct wm_server* server = output->wm_server;
-    struct wlr_renderer* renderer = server->wm_renderer->wlr_renderer;
-    int width, height;
-    double scale;
-    wlr_output_transformed_resolution(output->wlr_output, &width, &height);
-    if(!output->wlr_output->enabled) return fail(message, "%s is turned off", output->wlr_output->name);
-    if(!parse_capture(argc, argv, width, height, &scale, message)) return false;
-
-    struct wlr_buffer* screen = create_buffer(server, output->wlr_output->width, output->wlr_output->height);
-    struct wlr_buffer* picture = create_buffer(server, round(width * scale), round(height * scale));
-    struct wlr_texture* texture = screen && picture && wm_output_render_to(output, screen) ? wlr_texture_from_buffer(renderer, screen) : NULL;
-    struct wlr_render_pass* pass = texture ? wlr_renderer_begin_buffer_pass(renderer, picture, NULL) : NULL;
+/* The part of what has been rendered, upright */
+static struct wlr_buffer* scale_screen(struct wm_output* output, struct wlr_buffer* screen, int width, int height, const struct picture* picture){
+    struct wlr_renderer* renderer = output->wm_server->wm_renderer->wlr_renderer;
+    enum wl_output_transform transform = wlr_output_transform_invert(output->wlr_output->transform);
+    struct wlr_buffer* scaled_down = create_buffer(output->wm_server, scaled(picture->part.width, picture->scale), scaled(picture->part.height, picture->scale));
+    struct wlr_texture* texture = scaled_down ? wlr_texture_from_buffer(renderer, screen) : NULL;
+    struct wlr_render_pass* pass = texture ? wlr_renderer_begin_buffer_pass(renderer, scaled_down, NULL) : NULL;
     bool success = false;
     if(pass){
-        wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
+        struct wlr_render_texture_options options = {
             .texture = texture,
-            .dst_box = { .width = picture->width, .height = picture->height },
-            .transform = wlr_output_transform_invert(output->wlr_output->transform),
+            .dst_box = { .width = scaled_down->width, .height = scaled_down->height },
+            .transform = transform,
             .filter_mode = WLR_SCALE_FILTER_BILINEAR,
             .blend_mode = WLR_RENDER_BLEND_MODE_NONE
-        });
+        };
+        wlr_fbox_transform(&options.src_box, &picture->part, transform, width, height);
+        wlr_render_pass_add_texture(pass, &options);
         success = wlr_render_pass_submit(pass);
     }
-    if(!success) fail(message, "Could not render %s", output->wlr_output->name);
-    success = success && write_pixels(server, picture, argv[0], message) && describe_capture(picture, message);
     wlr_texture_destroy(texture);
+    if(success) return scaled_down;
+    wlr_buffer_drop(scaled_down);
+    return NULL;
+}
+
+bool wm_remote_capture_output(struct wm_output* output, size_t argc, const char** argv, char** message){
+    struct wm_server* server = output->wm_server;
+    int width, height;
+    struct picture picture;
+    wlr_output_transformed_resolution(output->wlr_output, &width, &height);
+    if(!output->wlr_output->enabled) return fail(message, "%s is turned off", output->wlr_output->name);
+    if(!parse_capture(argc, argv, width, height, width, height, &picture, message)) return false;
+
+    struct wlr_buffer* screen = create_buffer(server, output->wlr_output->width, output->wlr_output->height);
+    bool as_it_is = output->wlr_output->transform == WL_OUTPUT_TRANSFORM_NORMAL && picture.scale == 1. && picture.part.width == width && picture.part.height == height;
+    struct wlr_buffer* buffer = screen && wm_output_render_to(output, screen) ? as_it_is ? wlr_buffer_lock(screen) : scale_screen(output, screen, width, height, &picture) : NULL;
     wlr_buffer_drop(screen);
-    wlr_buffer_drop(picture);
+    if(!buffer) return fail(message, "Could not render %s", output->wlr_output->name);
+    bool success = write_pixels(server, buffer, argv[0], message) && tell_size(buffer->width, buffer->height, message);
+    if(as_it_is) wlr_buffer_unlock(buffer);
+    else wlr_buffer_drop(buffer);
     return success;
+}
+
+/*
+ * Whether it is worth taking a picture yet: Milliseconds since something has changed
+ */
+static bool describe_rest(double changed_msec, char** message){
+    return asprintf(message, "%.0f", fmin(1e6, wm_now_msec() - changed_msec)) >= 0;
+}
+
+static void send_frame_done(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
+    wlr_surface_send_frame_done(surface, data);
+}
+
+static bool tell_rest(struct wm_view* view, char** message){
+    if(!wm_view_is_in_sight(view)){
+        /* What it shows is old, clients do not draw without being asked to */
+        double now = wm_now_msec();
+        if(now - view->looked_at_msec > LOOK_MSEC) view->changed_msec = now;
+        view->looked_at_msec = now;
+        struct timespec when;
+        now_msec(&when);
+        wm_view_for_each_surface(view, send_frame_done, &when);
+    }
+    return describe_rest(view->changed_msec, message);
 }
 
 /*
@@ -284,19 +352,55 @@ static bool use_pointer(struct wm_view* view, size_t argc, const char** argv, ch
 }
 
 /*
- * Keyboard. An American one of its own, so that neither the layout of the user nor key bindings matter
+ * Keyboard. One of its own, so that what the user holds does not matter. Clients know the keymap of the user already, the
+ * American one is for what that lacks
  */
 static const struct wlr_keyboard_impl keyboard_impl = { .name = "newm-remote" };
 
 struct remote_keyboard {
+    struct wm_server* server;
     struct wlr_seat* seat;
     struct wlr_keyboard base, *previous;
+    bool as_person; // I.e. there are key bindings
+    struct { uint8_t keycode; bool shift; } latin[256]; // By keysym, which is the character
     uint32_t spare[N_SPARE];
     size_t n_spare;
     uint32_t time_msec;
 };
 
-static bool set_keymap(struct remote_keyboard* keyboard){
+struct held_key {
+    xkb_keycode_t keycode;
+    bool captured;
+};
+
+/* wlr_keyboard_set_keymap writes all of it as text, for clients which have it already */
+static bool share_keymap(struct wlr_keyboard* keyboard, const struct wlr_keyboard* with){
+    keyboard->xkb_state = xkb_state_new(with->keymap);
+    if(!keyboard->xkb_state) return false;
+    keyboard->keymap = xkb_keymap_ref(with->keymap);
+    memcpy(keyboard->mod_indexes, with->mod_indexes, sizeof(with->mod_indexes));
+    memcpy(keyboard->led_indexes, with->led_indexes, sizeof(with->led_indexes));
+    return true;
+}
+
+static bool set_keymap(struct remote_keyboard* keyboard, struct xkb_keymap* keymap){
+    const struct wlr_keyboard* previous = keyboard->previous;
+    if(!keymap || !(previous && previous->keymap == keymap ? share_keymap(&keyboard->base, previous) : wlr_keyboard_set_keymap(&keyboard->base, keymap))) return false;
+    wlr_seat_set_keyboard(keyboard->seat, &keyboard->base);
+    memset(keyboard->latin, 0, sizeof(keyboard->latin));
+    xkb_keycode_t last = fmin(UINT8_MAX, xkb_keymap_max_keycode(keymap));
+    for(xkb_keycode_t code=xkb_keymap_min_keycode(keymap); code<=last; code++){
+        for(xkb_level_index_t level=0; level<2; level++){
+            const xkb_keysym_t* keysyms;
+            if(xkb_keymap_key_get_syms_by_level(keymap, code, 0, level, &keysyms) != 1 || keysyms[0] >= 256 || keyboard->latin[keysyms[0]].keycode) continue;
+            keyboard->latin[keysyms[0]].keycode = code;
+            keyboard->latin[keysyms[0]].shift = level == 1;
+        }
+    }
+    return true;
+}
+
+static bool set_american(struct remote_keyboard* keyboard, char** message){
     char symbols[N_SPARE * 32] = "";
     size_t at = 0;
     for(size_t i=0; i<keyboard->n_spare; i++){
@@ -308,43 +412,60 @@ static bool set_keymap(struct remote_keyboard* keyboard){
 
     struct xkb_context* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     struct xkb_keymap* keymap = context ? xkb_keymap_new_from_string(context, text, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
-    bool success = keymap && wlr_keyboard_set_keymap(&keyboard->base, keymap);
+    bool success = set_keymap(keyboard, keymap);
     xkb_keymap_unref(keymap);
     xkb_context_unref(context);
-    if(success) wlr_seat_set_keyboard(keyboard->seat, &keyboard->base);
-    return success;
+    return success || fail(message, "Could not create a keymap");
 }
 
-static bool open_keyboard(struct remote_keyboard* keyboard, struct wm_view* view, char** message){
+static bool open_keyboard(struct remote_keyboard* keyboard, struct wm_server* server, char** message){
     struct timespec now;
-    keyboard->seat = view->super.wm_server->wm_seat->wlr_seat;
+    keyboard->server = server;
+    keyboard->seat = server->wm_seat->wlr_seat;
     keyboard->previous = wlr_seat_get_keyboard(keyboard->seat);
     keyboard->time_msec = now_msec(&now);
     wlr_keyboard_init(&keyboard->base, &keyboard_impl, "newm-remote");
     if(keyboard->previous) wlr_keyboard_set_repeat_info(&keyboard->base, keyboard->previous->repeat_info.rate, keyboard->previous->repeat_info.delay);
-    if(set_keymap(keyboard)) return true;
+    if(set_keymap(keyboard, server->wm_seat->keymap) || set_american(keyboard, message)) return true;
     wlr_keyboard_finish(&keyboard->base);
-    return fail(message, "Could not create a keymap");
+    return false;
 }
 
 static void close_keyboard(struct remote_keyboard* keyboard){
     wlr_seat_set_keyboard(keyboard->seat, keyboard->previous);
-    if(keyboard->previous) wlr_seat_keyboard_notify_modifiers(keyboard->seat, &keyboard->previous->modifiers);
+    if(keyboard->previous){
+        wlr_seat_keyboard_notify_modifiers(keyboard->seat, &keyboard->previous->modifiers);
+        if(keyboard->as_person && keyboard->previous->modifiers.depressed) wm_callback_modifiers(&keyboard->previous->modifiers);
+    }
     wlr_keyboard_finish(&keyboard->base);
 }
 
-static void send_key(struct remote_keyboard* keyboard, xkb_keycode_t keycode, bool pressed){
+static void send_key(struct remote_keyboard* keyboard, struct held_key* key, bool pressed){
     struct wlr_keyboard_key_event event = {
-        .time_msec = keyboard->time_msec, .keycode = keycode - KEYCODE_OFFSET, .update_state = true,
+        .time_msec = keyboard->time_msec, .keycode = key->keycode - KEYCODE_OFFSET, .update_state = true,
         .state = pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED
     };
     struct wlr_keyboard_modifiers before = keyboard->base.modifiers;
     wlr_keyboard_notify_key(&keyboard->base, &event);
-    wlr_seat_keyboard_notify_key(keyboard->seat, event.time_msec, event.keycode, event.state);
-    if(memcmp(&before, &keyboard->base.modifiers, sizeof(before))) wlr_seat_keyboard_notify_modifiers(keyboard->seat, &keyboard->base.modifiers);
+    bool changed = memcmp(&before, &keyboard->base.modifiers, sizeof(before));
+
+    bool has_bindings = keyboard->as_person && !wm_protocols_shortcuts_inhibited(keyboard->server->wm_protocols, keyboard->seat);
+    if(has_bindings){
+        char name[WM_KEY_NAME_LENGTH];
+        wm_keyboard_get_key_name(&keyboard->base, event.keycode, name);
+        bool captured = wm_callback_key(&event, name);
+        if(pressed) key->captured = captured;
+    }
+    if(!key->captured) wlr_seat_keyboard_notify_key(keyboard->seat, event.time_msec, event.keycode, event.state);
+    if(changed && !(has_bindings && wm_callback_modifiers(&keyboard->base.modifiers))) wlr_seat_keyboard_notify_modifiers(keyboard->seat, &keyboard->base.modifiers);
 }
 
-static bool find_key(struct remote_keyboard* keyboard, xkb_keysym_t keysym, xkb_keycode_t* keycode, bool* shift){
+static bool find_key(const struct remote_keyboard* keyboard, xkb_keysym_t keysym, xkb_keycode_t* keycode, bool* shift){
+    if(keysym < 256){
+        *keycode = keyboard->latin[keysym].keycode;
+        *shift = keyboard->latin[keysym].shift;
+        return *keycode;
+    }
     struct xkb_keymap* keymap = keyboard->base.keymap;
     xkb_keycode_t last = xkb_keymap_max_keycode(keymap);
     for(xkb_keycode_t code=xkb_keymap_min_keycode(keymap); code<=last; code++){
@@ -360,10 +481,11 @@ static bool find_key(struct remote_keyboard* keyboard, xkb_keysym_t keysym, xkb_
 }
 
 static void press_key(struct remote_keyboard* keyboard, xkb_keycode_t keycode, bool shift){
-    if(shift) send_key(keyboard, KEY_LEFTSHIFT + KEYCODE_OFFSET, true);
-    send_key(keyboard, keycode, true);
-    send_key(keyboard, keycode, false);
-    if(shift) send_key(keyboard, KEY_LEFTSHIFT + KEYCODE_OFFSET, false);
+    struct held_key left_shift = { .keycode = KEY_LEFTSHIFT + KEYCODE_OFFSET }, key = { .keycode = keycode };
+    if(shift) send_key(keyboard, &left_shift, true);
+    send_key(keyboard, &key, true);
+    send_key(keyboard, &key, false);
+    if(shift) send_key(keyboard, &left_shift, false);
 }
 
 /* 0 at the end, and for invalid UTF-8 */
@@ -385,9 +507,8 @@ static xkb_keysym_t to_keysym(uint32_t character){
 }
 
 /* As many of them as fit into a single keymap, returns the rest */
-static const char* prepare_characters(struct remote_keyboard* keyboard, const char* text, bool* changed){
+static const char* prepare_characters(struct remote_keyboard* keyboard, const char* text){
     keyboard->n_spare = 0;
-    *changed = false;
     for(const char* at=text; *at;){
         const char* start = at;
         uint32_t character = next_character(&at);
@@ -397,26 +518,23 @@ static const char* prepare_characters(struct remote_keyboard* keyboard, const ch
         if(i < keyboard->n_spare) continue;
         if(i == N_SPARE) return start;
         keyboard->spare[keyboard->n_spare++] = character;
-        *changed = true;
     }
     return text + strlen(text);
 }
 
-static bool type_text(struct wm_view* view, const char* text, char** message){
-    for(const char* at=text; *at;){
-        uint32_t character = next_character(&at);
-        if(!character || ((character < 0x20 || character == 0x7f) && character != '\n' && character != '\t')){
-            return fail(message, "The text has to be UTF-8 without control characters but line breaks and tabs");
-        }
-    }
-
+static bool type_text(struct wm_server* server, const char* text, char** message){
     struct remote_keyboard keyboard = { 0 };
-    if(!open_keyboard(&keyboard, view, message)) return false;
-    bool success = true;
+    if(!open_keyboard(&keyboard, server, message)) return false;
+    bool success = true, known = true;
+    for(const char* at=text; success && *at;){
+        uint32_t character = next_character(&at);
+        bool control = character < 0x20 || character == 0x7f;
+        if(control && character != '\n' && character != '\t') success = fail(message, "The text has to be UTF-8 without control characters but line breaks and tabs");
+        else if(!control) known = known && character < 256 && keyboard.latin[character].keycode;
+    }
     while(*text && success){
-        bool changed;
-        const char* end = prepare_characters(&keyboard, text, &changed);
-        if(changed && !set_keymap(&keyboard)) success = fail(message, "Could not create a keymap");
+        const char* end = known ? text + strlen(text) : prepare_characters(&keyboard, text);
+        if(!known) success = set_american(&keyboard, message);
         while(success && text < end){
             uint32_t character = next_character(&text);
             xkb_keycode_t keycode = 0;
@@ -445,10 +563,8 @@ static xkb_keysym_t parse_keysym(const char* name){
     return xkb_keysym_from_name(name, XKB_KEYSYM_CASE_INSENSITIVE);
 }
 
-/* e.g. ctrl+shift+t */
-static bool press_combination(struct remote_keyboard* keyboard, const char* combination, char** message){
-    xkb_keycode_t held[8];
-    size_t n_held = 0;
+static bool find_combination(const struct remote_keyboard* keyboard, const char* combination, struct held_key held[static MAX_HELD], size_t* n, char** message){
+    *n = 0;
     bool success = true;
     char* copy = strdup(combination), *rest = copy, *name;
     if(!copy) return fail(message, "Out of memory");
@@ -459,27 +575,60 @@ static bool press_combination(struct remote_keyboard* keyboard, const char* comb
             rest = NULL;
         }
         bool shift;
+        xkb_keycode_t keycode;
         xkb_keysym_t keysym = *name ? parse_keysym(name) : XKB_KEY_NoSymbol;
-        if(keysym == XKB_KEY_NoSymbol || !find_key(keyboard, keysym, &held[n_held], &shift)) success = fail(message, "Unknown key '%s' in '%s'", name, combination);
-        else if(n_held + (shift ? 2 : 1) >= sizeof(held) / sizeof(held[0])) success = fail(message, "Too many keys in '%s'", combination);
-        else if(shift){
-            held[n_held + 1] = held[n_held];
-            held[n_held] = KEY_LEFTSHIFT + KEYCODE_OFFSET;
-            n_held += 2;
-        }else n_held++;
+        if(keysym == XKB_KEY_NoSymbol || !find_key(keyboard, keysym, &keycode, &shift)) success = fail(message, "Unknown key '%s' in '%s'", name, combination);
+        else if(*n + (shift ? 2 : 1) > MAX_HELD) success = fail(message, "Too many keys in '%s'", combination);
+        else{
+            if(shift) held[(*n)++] = (struct held_key){ .keycode = KEY_LEFTSHIFT + KEYCODE_OFFSET };
+            held[(*n)++] = (struct held_key){ .keycode = keycode };
+        }
     }
     free(copy);
-    if(!success) return false;
-    for(size_t i=0; i<n_held; i++) send_key(keyboard, held[i], true);
-    while(n_held > 0) send_key(keyboard, held[--n_held], false);
+    return success;
+}
+
+/* e.g. ctrl+shift+t */
+static bool hold_combination(struct remote_keyboard* keyboard, const char* combination, struct held_key held[static MAX_HELD], size_t* n, char** message){
+    if(!find_combination(keyboard, combination, held, n, message)){
+        free(*message);
+        *message = NULL;
+        if(!set_american(keyboard, message) || !find_combination(keyboard, combination, held, n, message)) return false;
+    }
+    for(size_t i=0; i<*n; i++) send_key(keyboard, &held[i], true);
     return true;
 }
 
-static bool press_keys(struct wm_view* view, size_t argc, const char** argv, char** message){
-    struct remote_keyboard keyboard = { 0 };
-    if(!open_keyboard(&keyboard, view, message)) return false;
+static void release_keys(struct remote_keyboard* keyboard, struct held_key* held, size_t n){
+    while(n > 0) send_key(keyboard, &held[--n], false);
+}
+
+static bool press_keys(struct wm_server* server, bool as_person, size_t argc, const char** argv, char** message){
+    struct remote_keyboard keyboard = { .as_person = as_person };
+    if(!open_keyboard(&keyboard, server, message)) return false;
     bool success = true;
-    for(size_t i=0; success && i<argc; i++) success = press_combination(&keyboard, argv[i], message);
+    for(size_t i=0; success && i<argc; i++){
+        struct held_key held[MAX_HELD];
+        size_t n;
+        /* Possibly by the previous one */
+        success = is_locked(server) ? fail(message, "The session is locked") : hold_combination(&keyboard, argv[i], held, &n, message);
+        if(success) release_keys(&keyboard, held, n);
+    }
+    close_keyboard(&keyboard);
+    return success;
+}
+
+/* click <x> <y> <button> <count> <keys held meanwhile> */
+static bool click_with_keys(struct wm_view* view, const char** argv, char** message){
+    struct remote_keyboard keyboard = { 0 };
+    struct held_key held[MAX_HELD];
+    size_t n;
+    if(!open_keyboard(&keyboard, view->super.wm_server, message)) return false;
+    bool success = hold_combination(&keyboard, argv[5], held, &n, message);
+    if(success){
+        success = use_pointer(view, 5, argv, message);
+        release_keys(&keyboard, held, n);
+    }
     close_keyboard(&keyboard);
     return success;
 }
@@ -501,19 +650,105 @@ static bool focus(struct wm_view* view){
     return wm_view_is_focused(view);
 }
 
+static bool use_keyboard(struct wm_server* server, bool as_person, size_t argc, const char** argv, char** message){
+    if(argc < 2 || (!strcmp(argv[0], "type") && argc > 2)) return fail(message, "Expected type <text>|key <key>[+<key> ..] ..");
+    return !strcmp(argv[0], "type") ? type_text(server, argv[1], message) : press_keys(server, as_person, argc - 1, argv + 1, message);
+}
+
 bool wm_remote_run(struct wm_view* view, size_t argc, const char** argv, char** message){
     struct wm_server* server = view->super.wm_server;
-    if(server->wm_session_lock->active || wm_server_is_locked(server)) return fail(message, "The session is locked");
+    if(is_locked(server)) return fail(message, "The session is locked");
+    if(!strcmp(argv[0], "size")){
+        int width, height;
+        wm_view_get_size(view, &width, &height);
+        return tell_size(width, height, message);
+    }
     wm_view_wake(view);
+    if(!strcmp(argv[0], "rest")) return tell_rest(view, message);
     if(!strcmp(argv[0], "capture")) return capture_view(view, argc - 1, argv + 1, message);
 
     wm_seat_notify_activity(server->wm_seat);
     bool keyboard = !strcmp(argv[0], "type") || !strcmp(argv[0], "key");
-    if(keyboard && argc < 2) return fail(message, "Expected %s", !strcmp(argv[0], "type") ? "type <text>" : "key <key>[+<key> ..] ..");
     /* Bars are clicked without */
-    bool focuses = keyboard || (strcmp(argv[0], "hover") && strcmp(argv[0], "scroll") && !wm_view_layer_refuses_keyboard(view));
+    bool focuses = keyboard || (strcmp(argv[0], "hover") && strcmp(argv[0], "scroll") && strcmp(argv[0], "release") && !wm_view_layer_refuses_keyboard(view));
     if(focuses && !focus(view)) return fail(message, "The window does not take the focus");
-    if(!keyboard) return use_pointer(view, argc, argv, message);
-    if(!strcmp(argv[0], "key")) return press_keys(view, argc - 1, argv + 1, message);
-    return argc == 2 ? type_text(view, argv[1], message) : fail(message, "Expected the text as a single argument");
+    if(keyboard) return use_keyboard(server, false, argc, argv, message);
+    return argc == 6 && !strcmp(argv[0], "click") ? click_with_keys(view, argv, message) : use_pointer(view, argc, argv, message);
+}
+
+bool wm_remote_run_keyboard(struct wm_server* server, size_t argc, const char** argv, char** message){
+    if(is_locked(server)) return fail(message, "The session is locked");
+    if(argc < 1 || (strcmp(argv[0], "type") && strcmp(argv[0], "key"))) return fail(message, "Expected keyboard type <text>|key <key>[+<key> ..] ..");
+    if(!strcmp(argv[0], "type") && !server->wm_seat->wlr_seat->keyboard_state.focused_surface) return fail(message, "Nothing has the keyboard. Click on something first, or tell the window");
+    wm_seat_notify_activity(server->wm_seat);
+    return use_keyboard(server, true, argc, argv, message);
+}
+
+bool wm_remote_run_at_output(struct wm_output* output, size_t argc, const char** argv, char** message){
+    struct wm_server* server = output->wm_server;
+    struct wlr_seat* seat = server->wm_seat->wlr_seat;
+    double x, y;
+    int width, height;
+    wlr_output_transformed_resolution(output->wlr_output, &width, &height);
+    if(!strcmp(argv[0], "size")) return tell_size(width, height, message);
+    if(!strcmp(argv[0], "rest")) return describe_rest(server->constant_damage_mode ? wm_now_msec() : server->changed_msec, message);
+    if(is_locked(server)) return fail(message, "The session is locked");
+    if(argc < 3 || argc > 6 || !parse(argv[1], &x) || !parse(argv[2], &y)) return fail(message, "Expected %s <x> <y> ..", argv[0]);
+    if(x < 0. || y < 0. || x >= width || y >= height) return fail(message, "%s is only %dx%d", output->wlr_output->name, width, height);
+
+    struct wlr_box box;
+    wlr_output_layout_get_box(server->wm_layout->wlr_output_layout, output->wlr_output, &box);
+    x = box.x + x * box.width / width;
+    y = box.y + y * box.height / height;
+
+    double view_x, view_y;
+    struct wlr_surface* surface;
+    struct wm_view* view = NULL;
+    /* As long as a button is pressed it is about the window where that was, unless something is dragged */
+    if(seat->pointer_state.button_count > 0 && !seat->drag) view = wm_server_view_for_surface(server, seat->pointer_state.focused_surface);
+    if(view){
+        double display_x, display_y, display_width, display_height;
+        int view_width, view_height;
+        wm_content_get_box(&view->super, &display_x, &display_y, &display_width, &display_height);
+        wm_view_get_size(view, &view_width, &view_height);
+        view_x = (x - display_x) * view_width / display_width;
+        view_y = (y - display_y) * view_height / display_height;
+    }else view = wm_server_view_at(server, x, y, &view_x, &view_y, &surface, NULL, NULL, NULL, NULL);
+
+    if(!view){
+        if(seat->pointer_state.button_count == 0) return fail(message, "There is no window");
+        struct timespec now;
+        wlr_seat_pointer_notify_clear_focus(seat);
+        if(!strcmp(argv[0], "release")) wlr_seat_pointer_notify_button(seat, now_msec(&now), BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+        return true;
+    }
+
+    int offset_x, offset_y;
+    wm_view_get_offset(view, &offset_x, &offset_y);
+    char at_x[32], at_y[32];
+    snprintf(at_x, sizeof(at_x), "%.2f", view_x - offset_x);
+    snprintf(at_y, sizeof(at_y), "%.2f", view_y - offset_y);
+    const char* words[6] = { argv[0], at_x, at_y };
+    for(size_t i=3; i<argc; i++) words[i] = argv[i];
+    uint64_t id = view->id;
+    return wm_remote_run(view, argc, words, message) && asprintf(message, "%" PRIu64, id) >= 0;
+}
+
+bool wm_remote_read_clipboard(struct wm_server* server, size_t argc, const char** argv, char** message){
+    static const char* const types[] = { "text/plain;charset=utf-8", "UTF8_STRING", "text/plain" };
+    struct wlr_data_source* source = server->wm_seat->wlr_seat->selection_source;
+    if(argc != 1) return fail(message, "Expected clipboard <file>");
+    if(is_locked(server)) return fail(message, "The session is locked");
+    for(size_t i=0; source && i<sizeof(types) / sizeof(types[0]); i++){
+        char** offered;
+        wl_array_for_each(offered, &source->mime_types){
+            if(strcmp(*offered, types[i])) continue;
+            int fd = open(argv[0], O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+            if(fd < 0) return fail(message, "Could not open %s: %s", argv[0], strerror(errno));
+            fcntl(fd, F_SETFL, 0);
+            wlr_data_source_send(source, types[i], fd);
+            return true;
+        }
+    }
+    return fail(message, source ? "What has been copied is not text" : "Nothing has been copied");
 }

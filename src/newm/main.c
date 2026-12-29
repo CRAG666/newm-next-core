@@ -118,7 +118,7 @@ static void handle_describe_view(struct wm_view* wm_view, struct json_object* de
     const struct newm_view* view = wm_view->data;
     if(!view || newm_view_is_layer(view)) return;
     struct newm_value* values = newm_view_describe(view);
-    static const char* const keys[] = { "marks", "hidden", "scratchpad", "pinned" };
+    static const char* const keys[] = { "marks", "hidden", "scratchpad", "pinned", "block", "block_name", "i", "j", "w", "h" };
     for(size_t i=0; i<sizeof(keys) / sizeof(keys[0]); i++) json_object_object_add(description, keys[i], newm_to_json(newm_get(values, keys[i])));
     newm_unref(values);
 }

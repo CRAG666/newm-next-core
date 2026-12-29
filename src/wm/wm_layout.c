@@ -298,6 +298,7 @@ struct wm_output* wm_layout_find_output(struct wm_layout* layout, int key, struc
 
 
 void wm_layout_damage_whole(struct wm_layout* layout){
+    layout->wm_server->changed_msec = wm_now_msec();
     struct wm_output* output;
     wl_list_for_each(output, &layout->wm_outputs, link){
         DEBUG_PERFORMANCE(damage, output->key);
@@ -324,7 +325,9 @@ void wm_layout_schedule_frame(struct wm_layout* layout){
 
 void wm_layout_damage_from(struct wm_layout* layout, struct wm_content* content, struct wlr_surface* origin){
     if(wm_content_is_view(content)){
-        wm_view_track_surfaces(wm_cast(wm_view, content));
+        struct wm_view* view = wm_cast(wm_view, content);
+        wm_view_track_surfaces(view);
+        if(!origin || pixman_region32_not_empty(&origin->buffer_damage)) view->changed_msec = layout->wm_server->changed_msec = wm_now_msec();
     }
 
     struct wm_output* output;

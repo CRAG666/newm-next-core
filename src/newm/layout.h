@@ -55,6 +55,7 @@ struct newm_block {
     char* color;
     char* name; // Possibly NULL
     size_t mark; // Used by newm_units_find
+    size_t number; // Counted from the oldest one
 };
 
 /* What is moved as a whole: Either a block, or a window (several if they are stacked) not belonging to any */
@@ -441,7 +442,7 @@ double newm_blocks_far(const struct newm_ws_state* ws); // From 0 (nearby, it is
 bool newm_blocks_any(struct newm_layout* layout);
 bool newm_blocks_is_far(struct newm_layout* layout);
 void newm_view_set_block(struct newm_view* view, struct newm_block* block);
-void newm_block_unref(struct newm_block* block);
+void newm_block_unref(struct newm_layout* layout, struct newm_block* block);
 void newm_blocks_join(struct newm_view* view); // New windows belong to the block they have been opened in
 bool newm_blocks_place(struct newm_view* view, const struct newm_state* state, int ws, int w, int h, int* i, int* j);
 /* Others of the same block, or without one, get out of the way of a resized window, and follow it when it got smaller */

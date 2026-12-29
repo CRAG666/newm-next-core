@@ -33,12 +33,15 @@ Then ask for something like "open Chrome, look for flights to Oaxaca and show me
 | `screenshot`                      | Of a screen or a window, or a part of it in full resolution                      |
 | `open`                            | Start a program, returns its window as soon as there is one                      |
 | `wait`                            | Until the title of a window contains a text                                      |
-| `click`, `hover`, `scroll`, `drag`| Coordinates are the pixels of the screenshot of the window                       |
-| `type`, `key`                     | Any Unicode text, combinations like `ctrl+shift+t` for the window                |
+| `click`, `hover`, `scroll`, `drag`| Coordinates are the pixels of the screenshot: of the screen, or of the window if there is one given. Clicks with keys held, e.g. `ctrl` |
+| `type`, `key`                     | Any Unicode text, combinations like `ctrl+shift+t`. Without a window they go to what has the focus, and key bindings like `super+space` work |
+| `clipboard`                       | The text which has been copied                                                   |
 | `arrange`                         | Move and resize any number of windows at once                                    |
 | `window`                          | Focus, close, fullscreen. Tells if a window stays open because it asks something |
 | `state`                           | Screens, workspaces, bars and launchers, key bindings, inputs, whether it is locked |
-| `action`                          | Every one of the [actions](./actions.md), for any window. Key bindings: `press_binding` with `super+space` or `L-space` |
+| `action`                          | Every one of the [actions](./actions.md), for any window |
+
+Most of them work in two ways: Without a window like a person, i.e. on the picture of the screen and with the keyboard as it is, or with the id of one, wherever that is.
 
 ## Shell
 
@@ -51,6 +54,9 @@ newmctl window app:google-chrome type "example.org
 pass show example | head -n1 | tr -d '\n' | newmctl window active type -   # not in the list of processes
 newmctl wait "Example Domain" 10
 newmctl window app:google-chrome click 300 200
+newmctl window active click 300 200 left 1 ctrl   # with a key held
+newmctl output eDP-1 click 960 540                # what is to be seen there
+newmctl keyboard key super+space                  # as at the real one
 ```
 
 A window is an id, `active`, `app:<app_id>` or `title:<part of the title>`.
@@ -58,9 +64,11 @@ A window is an id, `active`, `app:<app_id>` or `title:<part of the title>`.
 ## Good to know
 
 - Windows get the input directly. They may be covered or anywhere on the wall, and your pointer stays where it is. Clicking and typing focus the window though, so that you see what happens; there is a single keyboard focus, which you share with the agent.
-- Neither your keyboard layout nor your key bindings matter for `type` and `key`. The latter are run by the action `press_binding`, e.g. `press_binding "L-y r"`, with the keys as `state` lists them.
+- `type` and `key` find every character, whatever your keyboard layout is. A window gets the keys directly. Without a window key bindings work as at the keyboard, e.g. `super+space`; those of several steps are several keys, e.g. `super+y` and `r` for `L-y r`.
+- A picture is taken as soon as nothing has changed for a moment, or after 1.5 seconds if there is always something moving, e.g. a video.
 - Bars, launchers and notifications are used like windows, with the id `state` has for them.
 - Nothing works while the session is locked, except for a picture of the lock screen. An agent using the desktop counts as activity, so it does not get locked meanwhile.
+- What you have copied can be read by the agent as well, also a password.
 - **An agent with access to this can do everything you can**, including running commands and using whatever you are logged in to. Web pages and messages may contain text trying to give it orders. Let the agent ask before it acts, or give it a session or browser profile of its own.
 - Only programs of your user can connect. The socket is `$NEWMCTL_SOCKET`, or the only one in `$XDG_RUNTIME_DIR` if that is gone. A sandbox needs access to that socket.
 

@@ -29,12 +29,6 @@
 
 struct wm_content_vtable wm_view_vtable;
 
-static double now_msec(void){
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec * 1000. + now.tv_nsec / 1000000.;
-}
-
 static void clear_snapshot(struct wm_view* view){
     wlr_texture_destroy(view->snapshot.texture);
     view->snapshot.texture = NULL;
@@ -45,7 +39,7 @@ static double get_snapshot_opacity(struct wm_view* view){
     if(!view->snapshot.texture) return 0.;
 
     double duration = view->super.wm_server->wm_config->resize_blend_time * 1000.;
-    double at = duration > 0. ? (now_msec() - view->snapshot.started_msec) / duration : 1.;
+    double at = duration > 0. ? (wm_now_msec() - view->snapshot.started_msec) / duration : 1.;
     if(at >= 1.) return 0.;
     return 1. - at * at * (3. - 2. * at);
 }
@@ -133,7 +127,7 @@ void wm_view_before_commit(struct wm_view* view, struct wlr_surface* surface, in
 
     clear_snapshot(view);
     view->snapshot.texture = take_snapshot(view, surface, offset_x, offset_y, width, height);
-    view->snapshot.started_msec = now_msec();
+    view->snapshot.started_msec = wm_now_msec();
 }
 
 void wm_view_base_init(struct wm_view* view, struct wm_server* server){
@@ -382,7 +376,7 @@ static void set_suspended(struct wm_view* view, bool suspended){
 }
 
 void wm_view_wake(struct wm_view* view){
-    view->awake_until_msec = now_msec() + AWAKE_MSEC;
+    view->awake_until_msec = wm_now_msec() + AWAKE_MSEC;
     set_suspended(view, false);
     wm_server_note_drawn(view->super.wm_server);
 }
@@ -407,7 +401,7 @@ bool wm_view_suspend_hidden(struct wm_server* server){
         if(!wm_content_is_view(content)) continue;
         struct wm_view* view = wm_cast(wm_view, content);
         if(!view->mapped || view->suspended || wm_foreign_toplevel_is_captured(view) || view->in_sight) continue;
-        if(now_msec() < view->awake_until_msec) pending = true;
+        if(wm_now_msec() < view->awake_until_msec) pending = true;
         else set_suspended(view, true);
     }
     return pending;

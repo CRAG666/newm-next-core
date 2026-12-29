@@ -16,7 +16,9 @@ void die(const char* format, ...) __attribute__((noreturn, format(printf, 1, 2))
 
 const char* get_runtime_dir(void);
 void find_sockets(glob_t* sockets);
-void set_timeout(int fd, int seconds);
+#define TIMEOUT_SECONDS 5.
+
+void set_timeout(int fd, double seconds); // 0 for none
 
 int try_connect(const char* path); // -1 on failure
 int connect_to(const char* path, const char** error); // By default to the only instance, -1 on failure

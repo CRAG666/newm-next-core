@@ -4,6 +4,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import socket
 import struct
@@ -211,26 +212,74 @@ class NewmTest(Test):
         self.assertEqual(json.loads(self.tool("state", what="outputs")[1])[0]["name"], "HEADLESS-1")
 
     def test_mcp_keys(self) -> None:
-        self.configure(CONFIG | {"key_bindings": ["L-", "L-space", "L-S-h", "L-a n", "L-A", "L-Return"]})
+        self.configure(CONFIG | {"key_bindings": ["L-", "L-space", "L-S-h", "L-a n", "L-A", "L-Return", "Print"]})
         self.ctl("update-config")
-        self.open_window("a", "ff0000")
+        self.assertIn("Nothing has the keyboard", self.tool("type", text="a")[1])
+        child = subprocess.Popen([CLIENT, "input", "a"], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        self.children.append(child)
+        self.wait_for(lambda: self.focused() == "a")
         window = self.query("windows")[0]["id"]
-        for keys, binding in ((["super+space"], "L-space"), (["Super", "Space"], "L-space"), (["Meta+Space", "a"], "L-space"), (["super+shift+H"], "L-S-h"),
-                              (["super+a", "n"], "L-a n"), (["shift+super+a"], "L-A"), (["win+enter"], "L-Return"), (["Tab", "super"], "L-")):
-            with self.subTest(keys):
-                success, answer = self.tool("key", window=window, keys=keys)
-                self.assertFalse(success)
-                self.assertIn(f'"arguments": ["{binding}"]', answer)
-        for keys in (["ctrl", "l"], ["ctrl", "shift", "t"], ["super", "x"]):
-            self.assertIn("single string", self.tool("key", window=window, keys=keys)[1])
-        for keys in (["ctrl+l"], ["Tab", "Tab", "enter"], ["super+x"], ["alt", "f"], ["ctrl++"], ["-"], ["shift", "shift"]):
-            self.assertEqual(self.tool("key", window=window, keys=keys), (True, "Done"), keys)
-        for keys in (["L-space"], ["super+space"], ["Super", "Space"], ["L-Space"], ["L-a n"], ["super+a n"], ["L-A"]):
-            self.assertEqual(self.tool("action", name="press_binding", arguments=keys), (True, "Done"), keys)
-        self.assertIn("binds", self.tool("action", name="press_binding", arguments=["super+q"])[1])
+        bindings = ((["super+space"], "L-space"), (["super+shift+h"], "L-S-h"), (["super+a", "n"], "L-a n"), (["super+shift+a"], "L-A"),
+                    (["super+enter"], "L-Return"), (["super"], "L-"), (["b", "Print", "c"], "Print"))
+        for keys, _ in bindings:
+            self.assertEqual(self.tool("key", keys=keys), (True, "Done"), keys)
+        self.assertEqual(self.tool("action", name="press_binding", arguments=["L-a n"]), (True, "Done"))
+        for target in ({}, {"window": window}):
+            for keys in (["ctrl+l"], ["Tab", "Tab", "enter"], ["super+x"], ["ctrl++"], ["-"]):
+                self.assertEqual(self.tool("key", **target, keys=keys), (True, "Done"), keys)
+        self.assertIn("Unknown key", self.tool("key", keys=["Super Space"])[1])
+        self.assertEqual(self.tool("key", window=window, keys=["super+space"]), (True, "Done"))
+        self.assertEqual(self.tool("type", text="d"), (True, "Done"))
         self.log.seek(0)
         self.assertEqual([line for line in self.log.read().splitlines() if line.startswith("PRINT")],
-                         [f'PRINT [ "{keys}" ]' for keys in (*["L-space"] * 4, *["L-a n"] * 2, "L-A")])
+                         [f'PRINT [ "{keys}" ]' for keys in (*(binding for _, binding in bindings), "L-a n")])
+        self.ctl("window", str(window), "close")
+        keys = [line for line in child.stdout.read().splitlines() if line.startswith("key") and "Super" not in line]
+        others = ["key Control_L", "key ctrl+l", "key Tab", "key Tab", "key Return", "key x", "key Control_L", "key ctrl+Shift_L", "key ctrl+plus", "key minus"]
+        self.assertEqual(keys, ["key Shift_L"] * 2 + ["key b", "key c", *others, *others, "key space", "key d"])
+
+    def test_keys_of_another_layout(self) -> None:
+        self.configure(CONFIG | {"key_bindings": ["L-ntilde", "L-z"]})
+        self.ctl("update-config")
+        self.ctl("input", "xkb-layout", "es")
+        self.eval("keyboard")
+        child = subprocess.Popen([CLIENT, "input", "a"], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        self.children.append(child)
+        self.wait_for(lambda: self.focused() == "a")
+        for _ in range(2):
+            self.ctl("keyboard", "key", "super+\u00f1", "super+z", "a", "shift+ntilde", "~")
+            self.ctl("keyboard", "type", "\u00f1;\u20ac")
+        self.ctl("window", "active", "close")
+        self.log.seek(0)
+        self.assertEqual([line for line in self.log.read().splitlines() if line.startswith("PRINT")], ['PRINT [ "L-ntilde" ]', 'PRINT [ "L-z" ]'] * 2)
+        keys = [line[4:] for line in child.stdout.read().splitlines() if line.startswith("key") and "Super" not in line]
+        self.assertEqual(keys, ["a", "Shift_L", "Ntilde", "Shift_L", "asciitilde", "ntilde", "semicolon", "U20AC"] * 2)
+
+    def test_mcp_screen(self) -> None:
+        self.open_two()
+        for title in ("a", "b", "a"):
+            x, y, width, height = self.rects()[title]
+            scale = 1568 / 1920
+            place = {"x": (x + width / 2) * scale, "y": (y + height / 2) * scale}
+            self.assertEqual(self.tool("click", **place), (True, "Done"))
+            self.wait_for(lambda: self.focused() == title)
+        self.assertTrue(self.tool("scroll", **place, down=1, output="HEADLESS-1")[0])
+        self.assertTrue(self.tool("drag", **place, to_x=place["x"] + 100, to_y=place["y"])[0])
+        self.assertEqual(self.tool("click", **place, screenshot=True), (True, ""))
+        self.assertIn("Unknown output", self.tool("click", **place, output="nose")[1])
+        self.assertFalse(self.tool("click", **place, output="HEADLESS-1", window=1)[0])
+
+    @unittest.skipUnless(shutil.which("wl-copy"), "needs wl-copy")
+    def test_mcp_clipboard(self) -> None:
+        self.assertIn("Nothing has been copied", self.tool("clipboard")[1])
+        for text in ("a \u00e9\n b", "x" * 200_000):
+            copy = subprocess.Popen(["wl-copy", "--foreground"], env=self.env, stdin=subprocess.PIPE, text=True)
+            self.children.append(copy)
+            copy.stdin.write(text)
+            copy.stdin.close()
+            self.wait_for(lambda: self.tool("clipboard") == (True, text))
 
     def test_mcp_layers(self) -> None:
         launcher = self.spawn("launcher")

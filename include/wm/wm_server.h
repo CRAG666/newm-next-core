@@ -87,6 +87,7 @@ struct wm_server{
     double lock_perc;
 
     int constant_damage_mode;
+    double changed_msec; // What any of the views shows, or where it is
     bool updating; // The last update has changed something, there are more to come
     struct wl_event_source* callback_timer;
 
@@ -111,6 +112,9 @@ void wm_server_destroy(struct wm_server* server);
 
 void wm_server_surface_at(struct wm_server* server, double at_x, double at_y, 
         struct wlr_surface** result, double* result_sx, double* result_sy, double* result_scale_x, double* result_scale_y);
+/* The view it belongs to, and the place there. Not for the lock screen. All but result may be NULL */
+struct wm_view* wm_server_view_at(struct wm_server* server, double at_x, double at_y, double* view_x, double* view_y, struct wlr_surface** result,
+        double* result_sx, double* result_sy, double* result_scale_x, double* result_scale_y);
 struct wm_view* wm_server_view_for_surface(struct wm_server* server, struct wlr_surface* surface);
 
 void wm_server_open_virtual_output(struct wm_server* server, const char* name);

@@ -561,6 +561,7 @@ static bool parse_output_request(struct wlr_output* output, struct output_reques
 
 static struct wm_output* find_output(struct wm_layout* layout, const char* name){
     struct wm_output* output;
+    if(!strcmp(name, "active")) return get_focused_output(layout->wm_server);
     wl_list_for_each(output, &layout->wm_outputs, link) if(strcmp(name, "*") && wm_config_names_output(name, output->wlr_output->name, output->description)) return output;
     wl_list_for_each(output, &layout->wm_outputs_disabled, link) if(strcmp(name, "*") && wm_config_names_output(name, output->wlr_output->name, output->description)) return output;
     return NULL;
@@ -572,6 +573,7 @@ static bool command_output(struct wm_server* server, size_t argc, const char** a
     struct wm_output* output = find_output(server->wm_layout, argv[0]);
     if(!output) return fail(message, "Unknown output '%s'", argv[0]);
     if(!strcmp(argv[1], "capture")) return wm_remote_capture_output(output, argc - 2, argv + 2, message);
+    if(wm_remote_has_action(argv[1])) return wm_remote_run_at_output(output, argc - 1, argv + 1, message);
     struct wlr_output* wlr_output = output->wlr_output;
 
     struct output_request request = { .power = -1, .adaptive_sync = -1 };
@@ -723,6 +725,8 @@ static const struct {
     { "window", command_window },
     { "cursor", command_cursor },
     { "input", command_input },
+    { "keyboard", wm_remote_run_keyboard },
+    { "clipboard", wm_remote_read_clipboard },
 };
 
 bool wm_ipc_run(struct wm_server* server, size_t argc, const char** argv, char** message){

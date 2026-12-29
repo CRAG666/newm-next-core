@@ -1,10 +1,10 @@
 #define _GNU_SOURCE
 
-#include <cairo.h>
-#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <png.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,16 +17,16 @@
 #include "connection.h"
 
 #define PICTURE_SIDE 1568 // Larger ones are scaled down by models on their own, coordinates would not match any more
-#define SETTLE_INTERVAL 120 // ms
+#define SETTLE_INTERVAL 120 // ms without any change, also for programs to react
 #define SETTLE_LIMIT 1500 // ms, for what never stops moving
-#define POLL_INTERVAL 100 // ms
 #define WAIT_SECONDS 15
 #define MAX_WAIT_SECONDS 120
 #define REACTION_SECONDS 1. // Until a window has the focus, or is gone
 #define DRAG_STEPS 12
 #define DRAG_INTERVAL 15 // ms
 #define MAX_WORDS 32
-#define MAX_PRESSES 16
+#define MAX_COPIED (1 << 20)
+#define COPY_TIMEOUT 2000 // ms
 
 static void sleep_msec(int msec){
     nanosleep(&(struct timespec){ .tv_sec = msec / 1000, .tv_nsec = msec % 1000 * 1000000L }, NULL);
@@ -76,7 +76,8 @@ int agent_switch(const char* word){
  */
 static bool ask(struct connection* connection, const char* kind, struct json_object* request, struct json_object** answer, char** error){
     send_request(connection, kind, request);
-    struct json_object* reply = receive(connection);
+    struct json_object* reply;
+    while((reply = receive(connection)) && !strcmp(text(reply, "type"), "event")) json_object_put(reply);
     bool success = reply && json_object_get_boolean(get(reply, "success"));
     if(!success) *error = strdup(reply ? text(reply, "error") : "newm does not answer");
     if(answer) *answer = success ? json_object_get(get(reply, "data")) : NULL;
@@ -100,87 +101,118 @@ static struct json_object* query(struct connection* connection, const char* name
 /*
  * Pictures
  */
-static cairo_surface_t* read_picture(const char* path, const char* size, char** error){
+struct picture {
+    FILE* file; // Pixels, NULL if there is none
     int width, height;
-    if(sscanf(size, "%dx%d", &width, &height) != 2) width = height = 0;
-    cairo_surface_t* picture = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-    FILE* file = fopen(path, "re");
-    size_t n = (size_t)cairo_image_surface_get_stride(picture) * height;
-    bool success = file && n > 0 && fread(cairo_image_surface_get_data(picture), 1, n, file) == n;
-    if(file) fclose(file);
-    if(success){
-        cairo_surface_mark_dirty(picture);
-        return picture;
+};
+
+/* For the end of animations, and for windows out of sight to draw again */
+static bool wait_for_rest(struct connection* connection, const char* kind, const char* name, bool has_acted, char** error){
+    if(has_acted) sleep_msec(SETTLE_INTERVAL);
+    double end = now_seconds() + SETTLE_LIMIT / 1000.;
+    struct json_object* rest;
+    while(command(connection, 3, (const char*[]){ kind, name, "rest" }, &rest, error)){
+        int missing = SETTLE_INTERVAL - json_object_get_int(rest);
+        json_object_put(rest);
+        if(missing <= 0 || now_seconds() > end) return true;
+        sleep_msec(missing);
     }
-    cairo_surface_destroy(picture);
-    *error = strdup("Could not read the picture");
-    return NULL;
+    return false;
 }
 
-static bool same_picture(cairo_surface_t* a, cairo_surface_t* b){
-    int stride = cairo_image_surface_get_stride(a), height = cairo_image_surface_get_height(a);
-    return stride == cairo_image_surface_get_stride(b) && height == cairo_image_surface_get_height(b) &&
-        !memcmp(cairo_image_surface_get_data(a), cairo_image_surface_get_data(b), (size_t)stride * height);
-}
-
-/* kind: window or output. Waits for the end of animations, and for windows out of sight to draw again */
-static cairo_surface_t* take_picture(struct connection* connection, const char* kind, const char* name, int longest, char** error){
-    char *path, side[16];
+/* kind: window or output. region: x, y, width and height in full size, possibly NULL */
+static struct picture take_picture(struct connection* connection, const char* kind, const char* name, bool has_acted, int longest, const double* region, char** error){
+    struct picture picture = { 0 };
+    if(!wait_for_rest(connection, kind, name, has_acted, error)) return picture;
+    char* path, numbers[5][32];
     if(asprintf(&path, "%s/newm-picture-XXXXXX", get_runtime_dir()) < 0) die("Out of memory");
     int fd = mkostemp(path, O_CLOEXEC);
-    if(fd < 0){
-        *error = strdup("Could not create a file in $XDG_RUNTIME_DIR");
-        free(path);
-        return NULL;
-    }
-    close(fd);
-    snprintf(side, sizeof(side), "%d", longest);
+    const char* words[9] = { kind, name, "capture", path };
+    size_t n_words = region ? 9 : 5;
+    snprintf(numbers[0], sizeof(numbers[0]), "%d", longest);
+    for(int i=0; region && i<4; i++) snprintf(numbers[i + 1], sizeof(numbers[i + 1]), "%.2f", region[i]);
+    for(size_t i=4; i<n_words; i++) words[i] = numbers[i - 4];
 
-    cairo_surface_t* picture = NULL;
-    bool settled = false;
-    for(double end=now_seconds() + SETTLE_LIMIT / 1000.; !settled;){
-        const char* words[] = { kind, name, "capture", path, side };
-        struct json_object* size;
-        cairo_surface_t* next = NULL;
-        if(command(connection, longest ? 5 : 4, words, &size, error)) next = read_picture(path, json_object_get_string(size), error);
-        json_object_put(size);
-        settled = !next || (picture && same_picture(picture, next)) || now_seconds() > end;
-        cairo_surface_destroy(picture);
-        picture = next;
-        if(!settled) sleep_msec(SETTLE_INTERVAL);
-    }
-    unlink(path);
+    struct json_object* size = NULL;
+    if(fd < 0) *error = strdup("Could not create a file in $XDG_RUNTIME_DIR");
+    else if(command(connection, n_words, words, &size, error)){
+        if(sscanf(json_object_get_string(size), "%dx%d", &picture.width, &picture.height) != 2 || !(picture.file = fdopen(fd, "r"))) die("Could not read the picture");
+    }else close(fd);
+    json_object_put(size);
+    if(fd >= 0) unlink(path);
     free(path);
     return picture;
 }
 
-/* Name of the one with the pointer */
-static char* find_output(struct connection* connection, char** error){
-    struct json_object* outputs = query(connection, "outputs", error);
-    if(!outputs) return NULL;
-    char* name = NULL;
-    for(size_t i=0; i<json_object_array_length(outputs); i++){
-        struct json_object* output = json_object_array_get_idx(outputs, i);
-        if(!json_object_get_boolean(get(output, "active"))) continue;
-        bool focused = json_object_get_boolean(get(output, "focused"));
-        if(name && !focused) continue;
-        free(name);
-        name = strdup(text(output, "name"));
+static void fail_png(png_structp png, png_const_charp message){
+    die("Could not write the picture: %s", message);
+}
+
+/* Closes the picture. Without alpha it is on black, as nobody knows what a model takes for the background */
+static void write_png(struct picture* picture, bool alpha, png_rw_ptr write, void* target){
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, fail_png, NULL);
+    png_infop info = png ? png_create_info_struct(png) : NULL;
+    size_t stride = 4 * (size_t)picture->width;
+    unsigned char* row = malloc(stride);
+    if(!info || !row) die("Out of memory");
+    png_set_write_fn(png, target, write, NULL);
+    /* As small as with the default ones, several times as fast */
+    png_set_compression_level(png, 2);
+    png_set_filter(png, PNG_FILTER_TYPE_BASE, PNG_FILTER_UP);
+    png_set_IHDR(png, info, picture->width, picture->height, 8, alpha ? PNG_COLOR_TYPE_RGB_ALPHA : PNG_COLOR_TYPE_RGB,
+        PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_write_info(png, info);
+    png_set_bgr(png);
+    if(!alpha) png_set_filler(png, 0, PNG_FILLER_AFTER);
+    for(int y=0; y<picture->height; y++){
+        if(fread(row, stride, 1, picture->file) != 1) die("Could not read the picture");
+        for(unsigned char* pixel=row; alpha && pixel<row + stride; pixel+=4){
+            if(pixel[3] == 0 || pixel[3] == 255) continue;
+            for(int i=0; i<3; i++) pixel[i] = pixel[i] >= pixel[3] ? 255 : (pixel[i] * 255 + pixel[3] / 2) / pixel[3];
+        }
+        png_write_row(png, row);
     }
-    json_object_put(outputs);
-    if(!name) *error = strdup("There is no output");
-    return name;
+    png_write_end(png, info);
+    png_destroy_write_struct(&png, &info);
+    free(row);
+    fclose(picture->file);
+    picture->file = NULL;
 }
 
-static cairo_surface_t* take_screen(struct connection* connection, int longest, char** error){
-    char* output = find_output(connection, error);
-    cairo_surface_t* picture = output ? take_picture(connection, "output", output, longest, error) : NULL;
-    free(output);
-    return picture;
+static void write_to_file(png_structp png, png_bytep bytes, size_t n){
+    if(fwrite(bytes, 1, n, png_get_io_ptr(png)) != n) png_error(png, strerror(errno));
 }
 
-static cairo_status_t write_file(void* file, const unsigned char* bytes, unsigned n){
-    return fwrite(bytes, 1, n, file) == n ? CAIRO_STATUS_SUCCESS : CAIRO_STATUS_WRITE_ERROR;
+struct base64 {
+    unsigned char pending[3 * 1024];
+    size_t n;
+};
+
+static void flush_base64(struct base64* base64){
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const unsigned char* bytes = base64->pending;
+    char encoded[sizeof(base64->pending) / 3 * 4], *at = encoded;
+    for(size_t i=0; i<base64->n; i+=3){
+        uint32_t group = bytes[i] << 16 | (i + 1 < base64->n ? bytes[i + 1] << 8 : 0) | (i + 2 < base64->n ? bytes[i + 2] : 0);
+        *at++ = digits[group >> 18];
+        *at++ = digits[group >> 12 & 63];
+        *at++ = i + 1 < base64->n ? digits[group >> 6 & 63] : '=';
+        *at++ = i + 2 < base64->n ? digits[group & 63] : '=';
+    }
+    fwrite(encoded, 1, at - encoded, stdout);
+    base64->n = 0;
+}
+
+static void write_as_base64(png_structp png, png_bytep bytes, size_t n){
+    struct base64* base64 = png_get_io_ptr(png);
+    while(n > 0){
+        size_t part = sizeof(base64->pending) - base64->n < n ? sizeof(base64->pending) - base64->n : n;
+        memcpy(base64->pending + base64->n, bytes, part);
+        base64->n += part;
+        bytes += part;
+        n -= part;
+        if(base64->n == sizeof(base64->pending)) flush_base64(base64);
+    }
 }
 
 /*
@@ -199,49 +231,71 @@ static bool contains(struct json_object* window, const char* key, const char* pa
     return value && strcasestr(value, part);
 }
 
-/* One which has not been among known (if given), and contains part (if given). NULL without error if there is none in time */
-static struct json_object* wait_for_window(struct connection* connection, struct json_object* known, const char* part, double seconds, char** error){
-    double end = now_seconds() + seconds;
-    while(true){
-        struct json_object* windows = query(connection, "windows", error);
-        if(!windows) return NULL;
-        for(size_t i=0; i<json_object_array_length(windows); i++){
-            struct json_object* window = json_object_array_get_idx(windows, i);
-            if(known && find_window(known, json_object_get_int64(get(window, "id")))) continue;
-            if(part && !contains(window, "title", part) && !contains(window, "app_id", part)) continue;
-            json_object_get(window);
-            json_object_put(windows);
-            return window;
-        }
-        json_object_put(windows);
-        if(now_seconds() > end) return NULL;
-        sleep_msec(POLL_INTERVAL);
-    }
+static bool subscribe(struct connection* connection, char** error){
+    struct json_object* events = json_object_new_array();
+    json_object_array_add(events, json_object_new_string("window"));
+    return ask(connection, "subscribe", events, NULL, error);
 }
 
-static struct json_object* open_program(struct connection* connection, const char* program, double seconds, char** error){
-    struct json_object* known = query(connection, "windows", error);
-    struct json_object* window = NULL;
-    if(known && COMMAND(connection, error, "spawn", program)) window = wait_for_window(connection, known, NULL, seconds, error);
-    json_object_put(known);
+/* The next window with one of these changes. NULL if there is none in time */
+static struct json_object* next_change(struct connection* connection, const char* changes, double end){
+    struct json_object *window = NULL, *event;
+    for(double left; !window && (left = end - now_seconds()) > 1e-3;){
+        set_timeout(connection->fd, left);
+        if(!(event = receive(connection))) break;
+        if(strstr(changes, text(event, "change"))) window = json_object_get(get(event, "data"));
+        json_object_put(event);
+    }
+    set_timeout(connection->fd, TIMEOUT_SECONDS);
     return window;
 }
 
+/* Takes over window. An event does not know where it is in the end */
+static struct json_object* look_again(struct connection* connection, struct json_object* window, char** error){
+    struct json_object* windows = window ? query(connection, "windows", error) : NULL;
+    struct json_object* found = windows ? json_object_get(find_window(windows, json_object_get_int64(get(window, "id")))) : NULL;
+    json_object_put(windows);
+    if(!found) return window;
+    json_object_put(window);
+    return found;
+}
+
+/* NULL without error if there is none in time */
+static struct json_object* wait_for_window(struct connection* connection, const char* part, double seconds, char** error){
+    double end = now_seconds() + seconds;
+    struct json_object* windows = subscribe(connection, error) ? query(connection, "windows", error) : NULL;
+    if(!windows) return NULL;
+    struct json_object* found = NULL;
+    for(size_t i=0; !found && i<json_object_array_length(windows); i++){
+        struct json_object* window = json_object_array_get_idx(windows, i);
+        if(contains(window, "title", part) || contains(window, "app_id", part)) found = json_object_get(window);
+    }
+    json_object_put(windows);
+    if(found) return found;
+    while((found = next_change(connection, "new title", end)) && !contains(found, "title", part) && !contains(found, "app_id", part)) json_object_put(found);
+    return look_again(connection, found, error);
+}
+
+static struct json_object* open_program(struct connection* connection, const char* program, double seconds, char** error){
+    if(!subscribe(connection, error) || !COMMAND(connection, error, "spawn", program)) return NULL;
+    return look_again(connection, next_change(connection, "new", now_seconds() + seconds), error);
+}
+
 /* Slowly, as programs decide by distance and time whether it is a drag */
-static bool drag(struct connection* connection, const char* window, const double from[2], const double to[2], char** error){
+static bool drag(struct connection* connection, const char* kind, const char* name, const double from[2], const double to[2], char** error){
     char x[32], y[32];
     for(int i=0; i<=DRAG_STEPS; i++){
         snprintf(x, sizeof(x), "%.2f", from[0] + (to[0] - from[0]) * i / DRAG_STEPS);
         snprintf(y, sizeof(y), "%.2f", from[1] + (to[1] - from[1]) * i / DRAG_STEPS);
-        if(!COMMAND(connection, error, "window", window, i ? "hover" : "press", x, y)){
+        if(!COMMAND(connection, error, kind, name, i ? "hover" : "press", x, y)){
             char* ignored = NULL;
-            if(i) COMMAND(connection, &ignored, "window", window, "release", x, y);
+            if(i) COMMAND(connection, &ignored, kind, name, "release", x, y);
             free(ignored);
             return false;
         }
         sleep_msec(DRAG_INTERVAL);
     }
-    return COMMAND(connection, error, "window", window, "release", x, y);
+    return COMMAND(connection, error, kind, name, "release", x, y);
 }
 
 /*
@@ -266,15 +320,13 @@ static char* join(size_t n, char** words){
 
 static void screenshot(struct connection* connection, const char* path, const char* target){
     char* error = NULL;
-    cairo_surface_t* picture = !target ? take_screen(connection, 0, &error) :
-        !strncmp(target, "output:", 7) ? take_picture(connection, "output", target + 7, 0, &error) :
-        take_picture(connection, "window", target, 0, &error);
-    if(!picture) die("%s", error);
+    bool of_window = target && strncmp(target, "output:", 7);
+    struct picture picture = take_picture(connection, of_window ? "window" : "output", !target ? "active" : of_window ? target : target + 7, true, 0, NULL, &error);
+    if(!picture.file) die("%s", error);
     FILE* file = !strcmp(path, "-") ? stdout : fopen(path, "we");
     if(!file) die("Could not open %s: %m", path);
-    cairo_status_t status = cairo_surface_write_to_png_stream(picture, write_file, file);
-    if(fclose(file) || status) die("Could not write %s", path);
-    cairo_surface_destroy(picture);
+    write_png(&picture, of_window, write_to_file, file);
+    if(fclose(file)) die("Could not write %s: %m", path);
 }
 
 int agent_run(struct connection* connection, size_t argc, char** argv){
@@ -286,14 +338,14 @@ int agent_run(struct connection* connection, size_t argc, char** argv){
         return EXIT_SUCCESS;
     }else if(!strcmp(argv[0], "window") && argc == 7 && !strcmp(argv[2], "drag")){
         double from[] = { parse_number(argv[3]), parse_number(argv[4]) }, to[] = { parse_number(argv[5]), parse_number(argv[6]) };
-        if(!drag(connection, argv[1], from, to, &error)) die("%s", error);
+        if(!drag(connection, "window", argv[1], from, to, &error)) die("%s", error);
         return EXIT_SUCCESS;
     }else if(!strcmp(argv[0], "open") && argc > 1){
         char* program = join(argc - 1, argv + 1);
         window = open_program(connection, program, WAIT_SECONDS, &error);
         free(program);
     }else if(!strcmp(argv[0], "wait") && (argc == 2 || argc == 3)){
-        window = wait_for_window(connection, NULL, argv[1], argc > 2 ? parse_number(argv[2]) : WAIT_SECONDS, &error);
+        window = wait_for_window(connection, argv[1], argc > 2 ? parse_number(argv[2]) : WAIT_SECONDS, &error);
     }else return -1;
 
     if(!window) die("%s", error ? error : "There is no such window yet");
@@ -314,20 +366,23 @@ enum { PARSE_ERROR = -32700, INVALID_REQUEST = -32600, UNKNOWN_METHOD = -32601, 
 static const char instructions[] =
     "newm is the Wayland compositor of this desktop: Windows are tiles on an endless wall, the screen shows a part of it. "
     "It is off by default: Turn it on with 'power' once the task needs the desktop, and off again as soon as you are done with it. "
-    "Start with 'windows' to see what is open, or 'open' to start a program. 'screenshot' of a window works even if it is not visible, "
-    "and its pixels are the coordinates for click, drag, scroll and hover. Prefer the keyboard where it is quicker, e.g. ctrl+l and typing "
+    "It can be used in two ways. Like a person: 'screenshot' shows the screen, 'click', 'scroll' and 'drag' are at the pixels of that picture, 'type' and "
+    "'key' go to what has the focus, and shortcuts of the desktop work, e.g. super+space. Or with the id of a window from 'windows': This works even if it is "
+    "not visible, and the pixels are those of the screenshot of that window. 'open' starts a program. Prefer the keyboard where it is quicker, e.g. ctrl+l and typing "
     "an address in a browser. Move and resize several windows at once with 'arrange'. "
-    "Shortcuts of the desktop, e.g. super+space, are run by 'action' with press_binding, 'key' is for those of programs. "
-    "Pass screenshot: true to see the result of an action right away. The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
+    "Pass screenshot: true to see the result right away. 'clipboard' reads what has been copied. The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
 
 struct call {
     struct connection* connection;
     struct json_object* arguments;
     struct json_object* content;
     char* error;
-    char window[24]; // As given
+    struct picture picture; // Belongs where PICTURE is
+    const char* kind; // What it is about: window or output
+    char target[64]; // Its id, or the name of the output
     double scale; // Of its pictures
 };
+#define PICTURE "\"data\":\"" // There are no plain quotes in texts
 
 static struct json_object* parse_constant(const char* json){
     struct json_object* value = json_tokener_parse(json);
@@ -346,40 +401,14 @@ static void add_json(struct call* call, struct json_object* value){
     add_text(call, json_object_to_json_string_ext(value, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE));
 }
 
-static char* encode_base64(const unsigned char* bytes, size_t n){
-    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    char* encoded = malloc((n + 2) / 3 * 4 + 1), *at = encoded;
-    if(!encoded) die("Out of memory");
-    for(size_t i=0; i<n; i+=3){
-        uint32_t group = bytes[i] << 16 | (i + 1 < n ? bytes[i + 1] << 8 : 0) | (i + 2 < n ? bytes[i + 2] : 0);
-        *at++ = digits[group >> 18];
-        *at++ = digits[group >> 12 & 63];
-        *at++ = i + 1 < n ? digits[group >> 6 & 63] : '=';
-        *at++ = i + 2 < n ? digits[group & 63] : '=';
-    }
-    *at = 0;
-    return encoded;
-}
-
-/* Takes over picture */
-static bool add_picture(struct call* call, cairo_surface_t* picture){
-    if(!picture) return false;
-    char* png;
-    size_t size;
-    FILE* stream = open_memstream(&png, &size);
-    if(!stream) die("Out of memory");
-    cairo_status_t status = cairo_surface_write_to_png_stream(picture, write_file, stream);
-    if(fclose(stream) || status) die("Out of memory");
-    cairo_surface_destroy(picture);
-
-    char* encoded = encode_base64((unsigned char*)png, size);
+static bool add_picture(struct call* call, struct picture picture){
+    if(!picture.file) return false;
+    call->picture = picture;
     struct json_object* item = json_object_new_object();
     json_object_object_add(item, "type", json_object_new_string("image"));
-    json_object_object_add(item, "data", json_object_new_string(encoded));
+    json_object_object_add(item, "data", json_object_new_string(""));
     json_object_object_add(item, "mimeType", json_object_new_string("image/png"));
     json_object_array_add(call->content, item);
-    free(encoded);
-    free(png);
     return true;
 }
 
@@ -397,65 +426,73 @@ static void place(struct call* call, const char* key, char target[static 32]){
     snprintf(target, 32, "%.2f", number_of(call, key, 0.) / call->scale);
 }
 
-/* Among windows or layers */
-static struct json_object* query_target(struct call* call, const char* kind){
-    struct json_object* all = query(call->connection, kind, &call->error);
-    struct json_object* target = all ? json_object_get(find_window(all, json_object_get_int64(get(call->arguments, "window")))) : NULL;
-    json_object_put(all);
-    return target;
-}
-
-static bool find_target(struct call* call){
-    struct json_object* window = query_target(call, "windows");
-    if(!window && !call->error) window = query_target(call, "layers");
-    if(call->error) return false;
-    if(window){
-        double side = fmax(json_object_get_int(get(get(window, "size"), "width")), json_object_get_int(get(get(window, "size"), "height")));
-        call->scale = side > PICTURE_SIDE ? PICTURE_SIDE / side : 1.;
-        snprintf(call->window, sizeof(call->window), "%s", text(window, "id"));
-    }else{
-        call->error = strdup("There is no window with this id, see 'windows'");
+/* Without a window it is about the screen as it is */
+static bool aim(struct call* call){
+    struct json_object* window = get(call->arguments, "window");
+    const char* output = string_of(call, "output");
+    if(window && output){
+        call->error = strdup("Expected either window or output");
+        return false;
     }
-    json_object_put(window);
-    return !call->error;
+    call->kind = window ? "window" : "output";
+    snprintf(call->target, sizeof(call->target), "%s", window ? json_object_get_string(window) : output ? output : "active");
+    return true;
 }
 
-/* Until it is focused, or else until it is gone */
-static bool wait_for_target(struct call* call, bool focused){
-    for(double end=now_seconds() + REACTION_SECONDS; now_seconds() < end; sleep_msec(POLL_INTERVAL / 4)){
-        struct json_object* window = query_target(call, "windows");
-        bool done = focused ? json_object_get_boolean(get(window, "focused")) : !window;
+static bool aim_at_picture(struct call* call){
+    struct json_object* size = NULL;
+    int width = 0, height = 0;
+    if(!aim(call) || !command(call->connection, 3, (const char*[]){ call->kind, call->target, "size" }, &size, &call->error)) return false;
+    sscanf(json_object_get_string(size), "%dx%d", &width, &height);
+    json_object_put(size);
+    call->scale = fmin(1., PICTURE_SIDE / fmax(1., fmax(width, height)));
+    return true;
+}
+
+/* change: focus or close, which has been requested already */
+static bool wait_for_target(struct call* call, const char* change){
+    double end = now_seconds() + REACTION_SECONDS;
+    int64_t id = json_object_get_int64(get(call->arguments, "window"));
+    struct json_object* windows = query(call->connection, "windows", &call->error), *window;
+    if(!windows) return false;
+    window = find_window(windows, id);
+    bool done = strcmp(change, "close") ? json_object_get_boolean(get(window, "focused")) : !window;
+    json_object_put(windows);
+    while(!done && (window = next_change(call->connection, change, end))){
+        done = json_object_get_int64(get(window, "id")) == id;
         json_object_put(window);
-        if(call->error) return false;
-        if(done) return true;
     }
-    return false;
+    return done;
 }
 
 static bool focus_target(struct call* call){
-    if(!COMMAND(call->connection, &call->error, "window", call->window, "focus")) return false;
-    if(wait_for_target(call, true)) return true;
+    if(!subscribe(call->connection, &call->error) || !COMMAND(call->connection, &call->error, "window", call->target, "focus")) return false;
+    if(wait_for_target(call, "focus")) return true;
     if(!call->error) call->error = strdup("The window does not take the focus");
     return false;
 }
 
-static bool add_window_picture(struct call* call){
-    return add_picture(call, take_picture(call->connection, "window", call->window, PICTURE_SIDE, &call->error));
+static bool add_picture_of(struct call* call, const char* kind, const char* name, bool has_acted){
+    return add_picture(call, take_picture(call->connection, kind, name, has_acted, PICTURE_SIDE, NULL, &call->error));
+}
+
+static bool wants_picture(struct call* call){
+    return json_object_get_boolean(get(call->arguments, "screenshot"));
 }
 
 /* What most of the tools end with */
 static bool finish(struct call* call, bool success){
     if(!success) return false;
-    if(json_object_get_boolean(get(call->arguments, "screenshot"))) return add_window_picture(call);
+    if(wants_picture(call)) return add_picture_of(call, call->kind, call->target, true);
     add_text(call, "Done");
     return true;
 }
 
 static struct json_object* summarize_window(struct json_object* window){
     struct json_object* summary = json_object_new_object();
-    static const char* const keys[] = { "id", "title", "app_id", "pid", "size", "rect", "focused", "fullscreen", "floating", "workspace" };
+    static const char* const keys[] = { "id", "title", "app_id", "pid", "size", "rect", "focused", "fullscreen", "floating", "workspace", "i", "j", "w", "h" };
     for(size_t i=0; i<sizeof(keys) / sizeof(keys[0]); i++) json_object_object_add(summary, keys[i], json_object_get(get(window, keys[i])));
-    static const char* const optional[] = { "marks", "hidden", "scratchpad", "pinned" };
+    static const char* const optional[] = { "marks", "hidden", "scratchpad", "pinned", "block", "block_name" };
     for(size_t i=0; i<sizeof(optional) / sizeof(optional[0]); i++){
         struct json_object* value = get(window, optional[i]);
         bool is_set = json_object_is_type(value, json_type_array) ? json_object_array_length(value) > 0 : json_object_get_boolean(value);
@@ -470,71 +507,27 @@ static bool run_windows(struct call* call){
     struct json_object* windows = query(call->connection, "windows", &call->error);
     if(!windows) return false;
 
-    /* Blocks are known by the frontend only */
-    char* ignored = NULL;
-    struct json_object* views = NULL;
-    command(call->connection, 1, (const char*[]){ "views" }, &views, &ignored);
-    free(ignored);
-    struct json_object* parsed = views ? json_tokener_parse(json_object_get_string(views)) : NULL;
-    json_object_put(views);
-
     struct json_object* summaries = json_object_new_array();
     for(size_t i=0; i<json_object_array_length(windows); i++){
-        struct json_object* window = json_object_array_get_idx(windows, i);
-        struct json_object* summary = summarize_window(window);
-        struct json_object* view = json_object_is_type(parsed, json_type_array) ? find_window(parsed, json_object_get_int64(get(window, "id"))) : NULL;
-        static const char* const keys[] = { "block", "block_name", "i", "j", "w", "h" };
-        for(size_t k=0; view && k<sizeof(keys) / sizeof(keys[0]); k++) json_object_object_add(summary, keys[k], json_object_get(get(view, keys[k])));
-        json_object_array_add(summaries, summary);
+        json_object_array_add(summaries, summarize_window(json_object_array_get_idx(windows, i)));
     }
     add_json(call, summaries);
     json_object_put(summaries);
-    json_object_put(parsed);
     json_object_put(windows);
-    return true;
-}
-
-static bool crop(cairo_surface_t** picture, struct json_object* region, double scale){
-    double values[4];
-    for(int i=0; i<4; i++) values[i] = json_object_get_double(json_object_array_get_idx(region, i)) / scale;
-    double x = fmax(0., floor(values[0])), y = fmax(0., floor(values[1]));
-    double width = fmin(cairo_image_surface_get_width(*picture) - x, ceil(values[2])), height = fmin(cairo_image_surface_get_height(*picture) - y, ceil(values[3]));
-    if(!(width >= 1. && height >= 1.)) return false;
-    double zoom = fmin(1., PICTURE_SIDE / fmax(width, height));
-    cairo_surface_t* part = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ceil(width * zoom), ceil(height * zoom));
-    cairo_t* cairo = cairo_create(part);
-    cairo_scale(cairo, zoom, zoom);
-    cairo_set_source_surface(cairo, *picture, -x, -y);
-    cairo_paint(cairo);
-    cairo_destroy(cairo);
-    cairo_surface_destroy(*picture);
-    *picture = part;
     return true;
 }
 
 static bool run_screenshot(struct call* call){
     struct json_object* region = get(call->arguments, "region");
-    bool of_window = get(call->arguments, "window");
-    const char* output = string_of(call, "output");
-    if(output && of_window){
-        call->error = strdup("Expected either window or output");
+    if(!region) return aim(call) && add_picture_of(call, call->kind, call->target, false);
+    if(json_object_array_length(region) != 4){
+        call->error = strdup("region is [x, y, width, height]");
         return false;
     }
-    if(!region) return of_window ? find_target(call) && add_window_picture(call) :
-        add_picture(call, output ? take_picture(call->connection, "output", output, PICTURE_SIDE, &call->error) : take_screen(call->connection, PICTURE_SIDE, &call->error));
-
-    if(!of_window || json_object_array_length(region) != 4){
-        call->error = strdup("region is [x, y, width, height], and needs a window");
-        return false;
-    }
-    if(!find_target(call)) return false;
-    cairo_surface_t* picture = take_picture(call->connection, "window", call->window, 0, &call->error);
-    if(picture && !crop(&picture, region, call->scale)){
-        cairo_surface_destroy(picture);
-        call->error = strdup("The region is not part of the window");
-        return false;
-    }
-    return add_picture(call, picture);
+    if(!aim_at_picture(call)) return false;
+    double part[4];
+    for(int i=0; i<4; i++) part[i] = json_object_get_double(json_object_array_get_idx(region, i)) / call->scale;
+    return add_picture(call, take_picture(call->connection, call->kind, call->target, false, PICTURE_SIDE, part, &call->error));
 }
 
 static bool in_overview(struct connection* connection){
@@ -552,7 +545,7 @@ static bool in_overview(struct connection* connection){
 static bool run_overview(struct call* call){
     bool already = in_overview(call->connection);
     if(!already && !COMMAND(call->connection, &call->error, "toggle_overview")) return false;
-    bool success = add_picture(call, take_screen(call->connection, PICTURE_SIDE, &call->error)) && run_windows(call);
+    bool success = add_picture_of(call, "output", "active", !already) && run_windows(call);
     char* ignored = NULL;
     if(!already) COMMAND(call->connection, &ignored, "toggle_overview");
     free(ignored);
@@ -563,9 +556,10 @@ static bool add_window(struct call* call, struct json_object* window){
     struct json_object* summary = summarize_window(window);
     add_json(call, summary);
     json_object_put(summary);
-    snprintf(call->window, sizeof(call->window), "%s", text(window, "id"));
+    char id[32];
+    snprintf(id, sizeof(id), "%s", text(window, "id"));
     json_object_put(window);
-    return !json_object_get_boolean(get(call->arguments, "screenshot")) || add_window_picture(call);
+    return !wants_picture(call) || add_picture_of(call, "window", id, true);
 }
 
 static double seconds_of(struct call* call){
@@ -585,49 +579,46 @@ static bool run_wait(struct call* call){
         add_text(call, "Done");
         return true;
     }
-    struct json_object* window = wait_for_window(call->connection, NULL, string_of(call, "text"), seconds_of(call), &call->error);
+    struct json_object* window = wait_for_window(call->connection, string_of(call, "text"), seconds_of(call), &call->error);
     if(window) return add_window(call, window);
     if(!call->error) call->error = strdup("There is still no such window");
     return false;
 }
 
 static bool run_click(struct call* call){
-    if(!find_target(call)) return false;
+    if(!aim_at_picture(call)) return false;
     char x[32], y[32], count[16];
-    const char* button = string_of(call, "button");
+    const char* button = string_of(call, "button"), *keys = string_of(call, "keys");
     place(call, "x", x);
     place(call, "y", y);
     snprintf(count, sizeof(count), "%d", (int)number_of(call, "count", 1.));
-    return finish(call, COMMAND(call->connection, &call->error, "window", call->window, "click", x, y, button ? button : "left", count));
+    const char* words[] = { call->kind, call->target, "click", x, y, button ? button : "left", count, keys };
+    return finish(call, command(call->connection, keys ? 8 : 7, words, NULL, &call->error));
 }
 
 static bool run_hover(struct call* call){
-    if(!find_target(call)) return false;
+    if(!aim_at_picture(call)) return false;
     char x[32], y[32];
     place(call, "x", x);
     place(call, "y", y);
-    return finish(call, COMMAND(call->connection, &call->error, "window", call->window, "hover", x, y));
+    return finish(call, COMMAND(call->connection, &call->error, call->kind, call->target, "hover", x, y));
 }
 
 static bool run_scroll(struct call* call){
-    if(!find_target(call)) return false;
+    if(!aim_at_picture(call)) return false;
     char x[32], y[32], down[32], right[32];
     place(call, "x", x);
     place(call, "y", y);
     snprintf(down, sizeof(down), "%.2f", number_of(call, "down", 0.));
     snprintf(right, sizeof(right), "%.2f", number_of(call, "right", 0.));
-    return finish(call, COMMAND(call->connection, &call->error, "window", call->window, "scroll", x, y, down, right));
+    return finish(call, COMMAND(call->connection, &call->error, call->kind, call->target, "scroll", x, y, down, right));
 }
 
 static bool run_drag(struct call* call){
-    if(!find_target(call)) return false;
+    if(!aim_at_picture(call)) return false;
     double from[] = { number_of(call, "x", 0.) / call->scale, number_of(call, "y", 0.) / call->scale };
     double to[] = { number_of(call, "to_x", 0.) / call->scale, number_of(call, "to_y", 0.) / call->scale };
-    return finish(call, drag(call->connection, call->window, from, to, &call->error));
-}
-
-static bool run_type(struct call* call){
-    return find_target(call) && finish(call, COMMAND(call->connection, &call->error, "window", call->window, "type", string_of(call, "text")));
+    return finish(call, drag(call->connection, call->kind, call->target, from, to, &call->error));
 }
 
 static bool collect_words(struct call* call, struct json_object* array, const char** words, size_t* n_words){
@@ -642,122 +633,64 @@ static bool collect_words(struct call* call, struct json_object* array, const ch
     return true;
 }
 
-/*
- * Key bindings of newm, which are written like "L-S-h" or "L-a n". Models write "super+shift+h", or "super" and "h"
- */
-struct press {
-    unsigned modifiers;
-    char key[32]; // Empty for modifiers on their own
-};
-
-static const struct { const char* name; char letter; } modifiers[] = {
-    { "super", 'L' }, { "meta", 'L' }, { "cmd", 'L' }, { "win", 'L' }, { "logo", 'L' }, { "ctrl", 'C' }, { "control", 'C' }, { "alt", 'A' }, { "shift", 'S' }
-};
-
-static unsigned to_mask(char letter){
-    return 1u << (letter - 'A');
+/* For the window, or as at the keyboard */
+static bool use_keyboard(struct call* call, const char* action, size_t n, const char* const* arguments){
+    const char* words[MAX_WORDS + 3] = { "window", call->target, action };
+    if(!aim(call)) return false;
+    bool of_window = !strcmp(call->kind, "window");
+    if(!of_window){
+        words[0] = "keyboard";
+        words[1] = action;
+    }
+    size_t n_words = of_window ? 3 : 2;
+    memcpy(words + n_words, arguments, n * sizeof(arguments[0]));
+    return finish(call, command(call->connection, n_words + n, words, NULL, &call->error));
 }
 
-static unsigned find_modifier(const char* name, size_t length, bool is_letter){
-    for(size_t i=0; i<sizeof(modifiers) / sizeof(modifiers[0]); i++){
-        if(is_letter ? length == 1 && *name == modifiers[i].letter : length == strlen(modifiers[i].name) && !strncasecmp(name, modifiers[i].name, length)){
-            return to_mask(modifiers[i].letter);
-        }
-    }
-    return 0;
-}
-
-static struct press parse_press(const char* text){
-    struct press press = { 0 };
-    bool is_binding = text[0] && text[1] == '-';
-    const char* end;
-    unsigned modifier;
-    while((end = strchr(text, is_binding ? '-' : '+')) && (modifier = find_modifier(text, end - text, is_binding))){
-        press.modifiers |= modifier;
-        text = end + 1;
-    }
-    if(!is_binding && (modifier = find_modifier(text, strlen(text), false))){
-        press.modifiers |= modifier;
-        text = "";
-    }
-    if(is_binding && isupper((unsigned char)text[0]) && !text[1]) press.modifiers |= to_mask('S');
-    snprintf(press.key, sizeof(press.key), "%s", !strcasecmp(text, "enter") ? "Return" : !strcasecmp(text, "esc") ? "Escape" : text);
-    return press;
-}
-
-/* join: "super", "h" is a single one */
-static size_t parse_presses(const char* text, bool join, struct press* presses, size_t n){
-    char* copy = strdup(text), *rest = copy, *word;
-    if(!copy) die("Out of memory");
-    while(n < MAX_PRESSES && (word = strsep(&rest, " "))){
-        if(!*word) continue;
-        struct press press = parse_press(word);
-        if(join && n > 0 && !presses[n - 1].key[0]) press.modifiers |= presses[--n].modifiers;
-        presses[n++] = press;
-    }
-    free(copy);
-    return n;
-}
-
-/* The longest one these begin with, NULL if there is none. Owned by the caller */
-static char* find_binding(struct call* call, const struct press* presses, size_t n){
-    struct json_object* bindings = query(call->connection, "binds", &call->error);
-    const char* found = NULL;
-    size_t longest = 0;
-    for(size_t i=0; i<json_object_array_length(bindings); i++){
-        const char* keys = text(json_object_array_get_idx(bindings, i), "keys");
-        struct press steps[MAX_PRESSES];
-        size_t n_steps = parse_presses(keys, false, steps, 0), same = 0;
-        while(same < n_steps && same < n && steps[same].modifiers == presses[same].modifiers && !strcasecmp(steps[same].key, presses[same].key)) same++;
-        if(same < n_steps || same <= longest) continue;
-        longest = same;
-        found = keys;
-    }
-    char* binding = found ? strdup(found) : NULL;
-    json_object_put(bindings);
-    return binding;
-}
-
-static bool check_keys(struct call* call, const char** keys, size_t n_keys){
-    struct press presses[MAX_PRESSES];
-    size_t n = 0;
-    for(size_t i=0; i<n_keys; i++) n = parse_presses(keys[i], true, presses, n);
-    for(size_t i=0; i<n && !call->error; i++){
-        if(!(presses[i].modifiers & to_mask('L'))) continue;
-        char* binding = find_binding(call, presses + i, n - i);
-        if(binding && asprintf(&call->error, "This is a key binding of newm, windows do not get it. Nothing has been pressed. Use the tool 'action' instead, with "
-                "{\"name\": \"press_binding\", \"arguments\": [\"%s\"]}", binding) < 0) die("Out of memory");
-        free(binding);
-    }
-    for(size_t i=0; i + 1<n_keys && !call->error; i++){
-        /* Alt on its own opens menus */
-        unsigned modifier = find_modifier(keys[i], strlen(keys[i]), false);
-        if(!modifier || modifier == to_mask('A') || find_modifier(keys[i + 1], strlen(keys[i + 1]), false)) continue;
-        if(asprintf(&call->error, "Nothing has been pressed. Keys to be pressed together are a single string: \"%s+%s\"", keys[i], keys[i + 1]) < 0) die("Out of memory");
-    }
-    return !call->error;
+static bool run_type(struct call* call){
+    return use_keyboard(call, "type", 1, (const char*[]){ string_of(call, "text") });
 }
 
 static bool run_key(struct call* call){
-    if(!find_target(call)) return false;
-    const char* words[MAX_WORDS] = { "window", call->window, "key" };
-    size_t n_words = 3;
-    return collect_words(call, get(call->arguments, "keys"), words, &n_words) && check_keys(call, words + 3, n_words - 3) &&
-        finish(call, command(call->connection, n_words, words, NULL, &call->error));
+    const char* keys[MAX_WORDS];
+    size_t n = 0;
+    return collect_words(call, get(call->arguments, "keys"), keys, &n) && use_keyboard(call, "key", n, keys);
+}
+
+static bool run_clipboard(struct call* call){
+    char* path;
+    if(asprintf(&path, "%s/newm-clipboard-%d", get_runtime_dir(), (int)getpid()) < 0) die("Out of memory");
+    unlink(path);
+    int fd = mkfifo(path, 0600) ? -1 : open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if(fd < 0) call->error = strdup("Could not create a pipe in $XDG_RUNTIME_DIR");
+    bool success = fd >= 0 && COMMAND(call->connection, &call->error, "clipboard", path);
+    unlink(path);
+    free(path);
+
+    char* copied = success ? malloc(MAX_COPIED + 1) : NULL;
+    size_t size = 0;
+    ssize_t n = 0;
+    while(copied && size < MAX_COPIED && poll(&(struct pollfd){ .fd = fd, .events = POLLIN }, 1, COPY_TIMEOUT) > 0 && (n = read(fd, copied + size, MAX_COPIED - size)) > 0) size += n;
+    if(fd >= 0) close(fd);
+    if(!copied) return false;
+    copied[size] = '\0';
+    add_text(call, copied);
+    free(copied);
+    return true;
 }
 
 static bool run_window(struct call* call){
-    if(!find_target(call)) return false;
+    if(!aim(call)) return false;
     const char* action = string_of(call, "action");
     if(strcmp(action, "close")){
         return finish(call, focus_target(call) && (!strcmp(action, "focus") ||
-                COMMAND(call->connection, &call->error, "window", call->window, "fullscreen", !strcmp(action, "fullscreen") ? "on" : "off")));
+                COMMAND(call->connection, &call->error, "window", call->target, "fullscreen", !strcmp(action, "fullscreen") ? "on" : "off")));
     }
-    if(!COMMAND(call->connection, &call->error, "window", call->window, "close")) return false;
-    bool closed = wait_for_target(call, false);
+    if(!subscribe(call->connection, &call->error) || !COMMAND(call->connection, &call->error, "window", call->target, "close")) return false;
+    bool closed = wait_for_target(call, "close");
     if(call->error) return false;
     add_text(call, closed ? "Done" : "The window is still open, it might be asking something");
-    return closed || add_window_picture(call);
+    return closed || add_picture_of(call, call->kind, call->target, true);
 }
 
 static bool run_arrange(struct call* call){
@@ -780,29 +713,16 @@ static bool run_state(struct call* call){
     return true;
 }
 
-/* However the keys are written */
-static bool press_binding(struct call* call, const char** keys, size_t n_keys){
-    struct press presses[MAX_PRESSES];
-    size_t n = 0;
-    for(size_t i=0; i<n_keys; i++) n = parse_presses(keys[i], true, presses, n);
-    char* binding = find_binding(call, presses, n);
-    if(!binding && !call->error) call->error = strdup("There is no such key binding, see the tool 'state' with {\"what\": \"binds\"}");
-    bool success = binding && COMMAND(call->connection, &call->error, "press_binding", binding);
-    free(binding);
-    return success;
-}
-
 static bool run_action(struct call* call){
     const char* words[MAX_WORDS] = { string_of(call, "name") };
     size_t n_words = 1;
     struct json_object* answer = NULL;
     if(!collect_words(call, get(call->arguments, "arguments"), words, &n_words)) return false;
-    if(get(call->arguments, "window") && !(find_target(call) && focus_target(call))) return false;
-    bool is_binding = !strcmp(words[0], "press_binding") || !strcmp(words[0], "press-binding");
-    if(!(is_binding ? press_binding(call, words + 1, n_words - 1) : command(call->connection, n_words, words, &answer, &call->error))) return false;
+    if(get(call->arguments, "window") && !(aim(call) && focus_target(call))) return false;
+    if(!command(call->connection, n_words, words, &answer, &call->error)) return false;
     add_text(call, answer ? json_object_get_string(answer) : "Done");
     json_object_put(answer);
-    return !json_object_get_boolean(get(call->arguments, "screenshot")) || add_picture(call, take_screen(call->connection, PICTURE_SIDE, &call->error));
+    return !wants_picture(call) || add_picture_of(call, "output", "active", true);
 }
 
 static bool switched_on_here = false; // By the agent, and not turned off by it
@@ -815,10 +735,11 @@ static bool run_power(struct call* call){
     return true;
 }
 
-#define WINDOW "\"window\": {\"type\": \"integer\", \"description\": \"id of the window\"}"
-#define POINT "\"x\": {\"type\": \"number\", \"description\": \"Pixels of the screenshot of the window, from the left\"}, " \
+#define WINDOW "\"window\": {\"type\": \"integer\", \"description\": \"id of a window or layer\"}"
+#define POINT "\"x\": {\"type\": \"number\", \"description\": \"Pixels of the screenshot, from the left\"}, " \
     "\"y\": {\"type\": \"number\", \"description\": \"From the top\"}"
-#define SCREENSHOT "\"screenshot\": {\"type\": \"boolean\", \"description\": \"Return a picture of the window afterwards\"}"
+#define WHERE WINDOW ", \"output\": {\"type\": \"string\"}, " POINT
+#define SCREENSHOT "\"screenshot\": {\"type\": \"boolean\", \"description\": \"Return a picture afterwards: of the window, or of the screen without window\"}"
 #define SCHEMA(properties, required) "{\"type\": \"object\", \"additionalProperties\": false, \"properties\": {" properties "}, \"required\": [" required "]}"
 #define SECONDS "\"seconds\": {\"type\": \"number\", \"description\": \"At most, 15 by default\"}"
 
@@ -836,8 +757,8 @@ static const struct tool {
         "(w and h in pixels if floating). marks are names given to it, hidden ones are in the scratchpad until they are focused, "
         "a pinned one stays at the left or right edge of the screen.", SCHEMA("", ""), true, run_windows },
     { "overview", "Picture of the desktop with all windows zoomed out, and the list of them.", SCHEMA("", ""), true, run_overview },
-    { "screenshot", "Picture of a window, even if it is covered or not on the screen. Without window it is the one of the screen, whose "
-        "coordinates cannot be used for clicking, output is another one than that with the pointer. "
+    { "screenshot", "Picture of a window, even if it is covered or not on the screen. Without window it is the one of the screen, as a person "
+        "sees it: Its coordinates are for click etc. without window. output is another screen than the one with the pointer. "
         "region returns a part in full resolution, to read small text.",
         SCHEMA(WINDOW ", \"output\": {\"type\": \"string\"}, "
             "\"region\": {\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"description\": \"[x, y, width, height] in pixels of the "
@@ -846,21 +767,25 @@ static const struct tool {
         SCHEMA("\"command\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, "\"command\""), false, run_open },
     { "wait", "Wait until the title or app_id of a window contains the text, e.g. for a page to be loaded. Without text just wait.",
         SCHEMA("\"text\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, ""), true, run_wait },
-    { "click", "Click into a window. This focuses it, the pointer of the user is not moved.",
-        SCHEMA(WINDOW ", " POINT ", \"button\": {\"type\": \"string\", \"enum\": [\"left\", \"right\", \"middle\"]}, \"count\": {\"type\": \"integer\", "
-            "\"description\": \"2 for a double click, at most 3\"}, " SCREENSHOT, "\"window\", \"x\", \"y\""), false, run_click },
-    { "hover", "Move the pointer there without clicking.", SCHEMA(WINDOW ", " POINT ", " SCREENSHOT, "\"window\", \"x\", \"y\""), false, run_hover },
-    { "scroll", "Turn the wheel over a place.", SCHEMA(WINDOW ", " POINT ", \"down\": {\"type\": \"number\", \"description\": \"Steps, negative is up. "
-            "Three are about a third of a page\"}, \"right\": {\"type\": \"number\"}, " SCREENSHOT, "\"window\", \"x\", \"y\""), false, run_scroll },
-    { "drag", "Press the left button at x, y and release it at to_x, to_y.",
-        SCHEMA(WINDOW ", " POINT ", \"to_x\": {\"type\": \"number\"}, \"to_y\": {\"type\": \"number\"}, " SCREENSHOT,
-            "\"window\", \"x\", \"y\", \"to_x\", \"to_y\""), false, run_drag },
-    { "type", "Type text into what has the keyboard focus in the window, any Unicode. A line break is the enter key.",
-        SCHEMA(WINDOW ", \"text\": {\"type\": \"string\"}, " SCREENSHOT, "\"window\", \"text\""), false, run_type },
+    { "click", "Click on what is at x, y of the last screenshot: Of the screen without window, or else of that window. This focuses it, "
+        "the pointer of the user is not moved.",
+        SCHEMA(WHERE ", \"button\": {\"type\": \"string\", \"enum\": [\"left\", \"right\", \"middle\"]}, \"count\": {\"type\": \"integer\", "
+            "\"description\": \"2 for a double click, at most 3\"}, \"keys\": {\"type\": \"string\", \"description\": \"Held meanwhile, e.g. ctrl or ctrl+shift\"}, "
+            SCREENSHOT, "\"x\", \"y\""), false, run_click },
+    { "hover", "Move the pointer there without clicking.", SCHEMA(WHERE ", " SCREENSHOT, "\"x\", \"y\""), false, run_hover },
+    { "scroll", "Turn the wheel over a place.", SCHEMA(WHERE ", \"down\": {\"type\": \"number\", \"description\": \"Steps, negative is up. "
+            "Three are about a third of a page\"}, \"right\": {\"type\": \"number\"}, " SCREENSHOT, "\"x\", \"y\""), false, run_scroll },
+    { "drag", "Press the left button at x, y and release it at to_x, to_y. Without window also from one window to another.",
+        SCHEMA(WHERE ", \"to_x\": {\"type\": \"number\"}, \"to_y\": {\"type\": \"number\"}, " SCREENSHOT,
+            "\"x\", \"y\", \"to_x\", \"to_y\""), false, run_drag },
+    { "type", "Type text as at the keyboard, any Unicode. A line break is the enter key. It goes to what has the focus, or to the window if there is one given.",
+        SCHEMA(WINDOW ", \"text\": {\"type\": \"string\"}, " SCREENSHOT, "\"text\""), false, run_type },
     { "key", "Press keys or combinations one after the other, e.g. [\"ctrl+l\"], [\"Tab\", \"Tab\", \"enter\"], [\"ctrl+shift+t\"], [\"F5\"]. "
-        "Keys pressed together are one string: [\"ctrl+l\"], not [\"ctrl\", \"l\"]. Only the window gets them: For shortcuts of the desktop, e.g. super+space, "
-        "use the tool action with press_binding.",
-        SCHEMA(WINDOW ", \"keys\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, " SCREENSHOT, "\"window\", \"keys\""), false, run_key },
+        "Without window it is like the real keyboard: Shortcuts of the desktop work, e.g. [\"super+space\"], see the tool state with binds, "
+        "and everything else goes to what has the focus. With window only that one gets them.",
+        SCHEMA(WINDOW ", \"keys\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, " SCREENSHOT, "\"keys\""), false, run_key },
+    { "clipboard", "Read the text which has been copied, e.g. after key [\"ctrl+a\", \"ctrl+c\"]: More exact than reading it from a picture.",
+        SCHEMA("", ""), true, run_clipboard },
     { "arrange", "Move and resize any number of windows at once. Those not mentioned stay where they are, windows on the same tile are stacked. "
         "Returns all windows, as empty rows and columns are removed.",
         SCHEMA("\"windows\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"integer\"}, "
@@ -869,15 +794,13 @@ static const struct tool {
             "\"tiled\": {\"type\": \"boolean\"}, \"workspace\": {\"type\": \"integer\"}}, \"required\": [\"id\"]}, "
             "\"description\": \"What is left out does not change\"}", "\"windows\""), false, run_arrange },
     { "state", "What else there is: outputs (screens), workspaces, layers (bars, launchers, notifications; their id can be used as window for "
-        "screenshot, click, type etc.), binds (key bindings of the user, run one with the action press_binding <keys>), inputs, locked.",
+        "screenshot, click, type etc.), binds (shortcuts of the desktop, press them with key without window. L is super, C ctrl, A alt, S shift: L-S-h is super+shift+h), inputs, locked.",
         SCHEMA("\"what\": {\"type\": \"string\", \"enum\": [\"outputs\", \"workspaces\", \"layers\", \"binds\", \"inputs\", \"locked\"]}", "\"what\""),
         true, run_state },
     { "window", "Focus (i.e. show it), close, or make it fullscreen.",
         SCHEMA(WINDOW ", \"action\": {\"type\": \"string\", \"enum\": [\"focus\", \"close\", \"fullscreen\", \"leave_fullscreen\"]}, " SCREENSHOT,
             "\"window\", \"action\""), false, run_window },
-    { "action", "Run a shortcut of the desktop: name press_binding, arguments [\"super+space\"]. The tool state lists them as binds, L is super. "
-        "Launchers and bars it opens are not among the windows but the layers of state, their id can be used as window. "
-        "Or anything else newm can do with the window (by default the focused one) or the view, e.g. move_focused_view 1 0 (columns, rows), resize_focused_view 1 0, "
+    { "action", "Anything else newm can do with the window (by default the focused one) or the view, e.g. move_focused_view 1 0 (columns, rows), resize_focused_view 1 0, "
         "toggle_focused_view_floating, pin_focused_view left (or right, once more to undo it), move_to_scratchpad (hide it), mark <name>, "
         "unmark <name>, focus_mark <name>, move 1 0 (focus the next window), basic_scale 1 (zoom out), toggle_overview, group_focused_view, "
         "name-block <name>, update_config (load the configuration again). screenshot is one of the whole screen.",
@@ -924,7 +847,7 @@ static struct json_object* new_result(void){
     return result;
 }
 
-static struct json_object* call_tool(const char* path, const struct tool* tool, struct json_object* arguments){
+static struct json_object* call_tool(const char* path, const struct tool* tool, struct json_object* arguments, struct picture* picture){
     struct json_object* none = json_object_new_object();
     struct json_object* schema = parse_constant(tool->schema);
     struct call call = { .arguments = arguments ? arguments : none, .content = json_object_new_array(), .scale = 1. };
@@ -945,6 +868,7 @@ static struct json_object* call_tool(const char* path, const struct tool* tool, 
             call.error = strdup(error);
         }
     }
+    *picture = call.picture;
     if(!success) add_text(&call, call.error ? call.error : "Failed");
     free(call.error);
     json_object_put(schema);
@@ -1006,7 +930,7 @@ static struct json_object* new_error(int code, const char* message, struct json_
 }
 
 /* Returns the result, or else sets error */
-static struct json_object* handle(const char* path, const char* method, struct json_object* params, struct json_object** error){
+static struct json_object* handle(const char* path, const char* method, struct json_object* params, struct json_object** error, struct picture* picture){
     struct json_object* info, *result;
     const char* version = json_object_get_string(get(get(params, "_meta"), "io.modelcontextprotocol/protocolVersion"));
     if(version && strcmp(version, MODERN_VERSION)){
@@ -1041,7 +965,7 @@ static struct json_object* handle(const char* path, const char* method, struct j
         struct json_object* arguments = get(params, "arguments");
         for(size_t i=0; i<N_TOOLS; i++){
             if(strcmp(tools[i].name, name)) continue;
-            if(!arguments || json_object_is_type(arguments, json_type_object)) return call_tool(path, &tools[i], arguments);
+            if(!arguments || json_object_is_type(arguments, json_type_object)) return call_tool(path, &tools[i], arguments, picture);
             *error = new_error(INVALID_PARAMS, "arguments have to be an object", NULL);
             return NULL;
         }
@@ -1052,12 +976,27 @@ static struct json_object* handle(const char* path, const char* method, struct j
     return NULL;
 }
 
+/* The picture goes straight to the agent, it would be in memory three times as a part of the JSON */
+static void send_reply(const char* reply, struct picture* picture){
+    const char* rest = picture->file ? strstr(reply, PICTURE) : NULL;
+    if(rest){
+        rest += strlen(PICTURE);
+        fwrite(reply, 1, rest - reply, stdout);
+        struct base64 base64 = { .n = 0 };
+        write_png(picture, false, write_as_base64, &base64);
+        flush_base64(&base64);
+        reply = rest;
+    }
+    puts(reply);
+}
+
 int agent_serve_mcp(const char* path){
     char* line = NULL;
     size_t capacity = 0;
     while(getline(&line, &capacity, stdin) > 0){
         struct json_object* message = json_tokener_parse(line);
         struct json_object *id = NULL, *error = NULL, *result = NULL;
+        struct picture picture = { 0 };
         const char* method = json_object_is_type(message, json_type_object) ? json_object_get_string(get(message, "method")) : NULL;
         bool has_id = json_object_is_type(message, json_type_object) && json_object_object_get_ex(message, "id", &id);
         if(method && !has_id){
@@ -1065,13 +1004,13 @@ int agent_serve_mcp(const char* path){
             continue;
         }
 
-        if(method) result = handle(path, method, get(message, "params"), &error);
+        if(method) result = handle(path, method, get(message, "params"), &error, &picture);
         else error = message ? new_error(INVALID_REQUEST, "Invalid request", NULL) : new_error(PARSE_ERROR, "Invalid JSON", NULL);
         struct json_object* reply = json_object_new_object();
         json_object_object_add(reply, "jsonrpc", json_object_new_string("2.0"));
         json_object_object_add(reply, "id", json_object_get(id));
         json_object_object_add(reply, error ? "error" : "result", error ? error : result);
-        puts(json_object_to_json_string_ext(reply, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE));
+        send_reply(json_object_to_json_string_ext(reply, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE), &picture);
         if(fflush(stdout)) die("Could not reply: %m");
         json_object_put(reply);
         json_object_put(message);
