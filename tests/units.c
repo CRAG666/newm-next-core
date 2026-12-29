@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* What is to be calculated only, without a display */
 #include <math.h>
 #include <stdio.h>
@@ -6,6 +7,7 @@
 #include <wlr/types/wlr_keyboard.h>
 
 #include "newm/newm.h"
+#include "../ctl/toon.h"
 #include "../src/newm/keys.h"
 #include "../src/newm/state.h"
 #include "wm/wm_late.h"
@@ -197,8 +199,27 @@ static void test_keys(void){
     newm_unref(list);
 }
 
+static void test_toon(void){
+    static const char* const cases[][2] = {
+        { "[{\"id\":1,\"at\":{\"x\":1.50,\"y\":-0.0},\"name\":\"a b\"},{\"name\":\"c,d\",\"at\":{\"y\":1e6,\"x\":0.1},\"id\":null}]", "[2]{id,at{x,y},name}:\n  1,1.5,0,a b\n  null,0.1,1000000,\"c,d\"" },
+        { "[{\"a\":[1,2],\"b\":{}},{\"a\":[]},{},[],[[1]],\"-\"]", "[6]:\n  - a[2]: 1,2\n    b:\n  - a: []\n  -\n  - [0]:\n  - [1]:\n    - [1]: 1\n  - \"-\"" },
+        { "{\"x-y\":\"\",\"n\":\"05\",\"t\":\"true\",\"l\":\"a\\n\\\"\\u0001\",\"o\":{\"p\":[{\"q\":1}]}}", "\"x-y\": \"\"\nn: \"05\"\nt: \"true\"\nl: \"a\\n\\\"\\u0001\"\no:\n  p[1]{q}:\n    1" },
+        { "{\"a\":{\"v\":1},\"b\":{\"v\":2}}", "[2:]{v}:\n  a: 1\n  b: 2" },
+        { "[]", "[]" },
+        { "{}", "" },
+    };
+    for(size_t i=0; i<sizeof(cases) / sizeof(cases[0]); i++){
+        struct json_object* value = json_tokener_parse(cases[i][0]);
+        char* toon = to_toon(value);
+        CHECK(!strcmp(toon, cases[i][1]), "%s is\n%s\ninstead of\n%s", cases[i][0], toon, cases[i][1]);
+        free(toon);
+        json_object_put(value);
+    }
+}
+
 int main(void){
     test_scale();
+    test_toon();
     test_late();
     test_pin();
     test_keys();

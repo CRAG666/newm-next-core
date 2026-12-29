@@ -40,6 +40,8 @@ It is for what can only be done by looking and clicking: programs without comman
 | `state`                           | Screens, workspaces, bars and launchers, key bindings, inputs, whether it is locked |
 | `action`                          | Every one of the [actions](./actions.md), for any window |
 
+Lists and descriptions are told in [TOON](https://github.com/toon-format/spec), where a list of windows is a table: This is less for the agent to read than JSON. Only the envelope of the protocol, and what the agent sends, is JSON. The commands [below](#shell) print JSON as ever.
+
 Most of them work in two ways: Without a window like a person, i.e. on the picture of the screen and with the keyboard as it is, or with the id of one, wherever that is.
 
 ## Shell

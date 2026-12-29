@@ -1,5 +1,7 @@
+import csv
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -95,6 +97,14 @@ class Test(unittest.TestCase):
         res = subprocess.run([CLIENT, *args], env=self.env, capture_output=True, text=True, timeout=TIMEOUT)
         self.assertEqual(res.returncode, 0, res.stderr)
         return res.stdout.strip()
+
+    def table(self, toon: str) -> list[dict[str, str]]:
+        """The rows of a list, without what is within the values"""
+        header, *rows = toon.splitlines()
+        columns = re.sub(r"(\w+)\{([^{}]*)\}", lambda m: ",".join(f"{m[1]}.{key}" for key in m[2].split(",")), header[header.index("{") + 1:-2]).split(",")
+        values = list(csv.reader((row.strip() for row in rows), escapechar="\\"))
+        self.assertEqual({len(row) for row in values}, {len(columns)})
+        return [dict(zip(columns, row)) for row in values]
 
     def mcp(self, *requests: tuple[str, dict]) -> list[dict]:
         lines = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(requests))

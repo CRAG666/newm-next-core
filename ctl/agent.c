@@ -15,6 +15,7 @@
 
 #include "agent.h"
 #include "connection.h"
+#include "toon.h"
 
 #define PICTURE_SIDE 1568 // Larger ones are scaled down by models on their own, coordinates would not match any more
 #define SETTLE_INTERVAL 120 // ms without any change, also for programs to react
@@ -433,6 +434,7 @@ enum { PARSE_ERROR = -32700, INVALID_REQUEST = -32600, UNKNOWN_METHOD = -32601, 
     "Or with the id of a window: This works even if it is not visible, and the pixels are those of the screenshot of that window. " \
     "Prefer the keyboard where it is quicker. Pass screenshot: true to see the result of an action right away. If the program is still busy, look again by 'wait' with a second " \
     "or two and screenshot: true, instead of waiting for long without looking. Look at the result before you tell that something is done. " \
+    "Lists are in TOON: The header has the number of rows and the names of the columns. " \
     "The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened."
 
 struct call {
@@ -469,8 +471,10 @@ static void add_outcome(struct call* call, const char* outcome){
     free(focus);
 }
 
-static void add_json(struct call* call, struct json_object* value){
-    add_text(call, json_object_to_json_string_ext(value, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE));
+static void add_data(struct call* call, struct json_object* value){
+    char* toon = to_toon(value);
+    add_text(call, toon);
+    free(toon);
 }
 
 static bool add_picture(struct call* call, struct picture picture){
@@ -570,30 +574,47 @@ static bool finish(struct call* call, bool success){
     return success && finish_with(call, "Done");
 }
 
-static struct json_object* summarize_window(struct json_object* window){
+static bool is_set(struct json_object* value){
+    return json_object_is_type(value, json_type_array) ? json_object_array_length(value) > 0 : json_object_get_boolean(value);
+}
+
+/* As text, a list would not fit into a table */
+static struct json_object* join_marks(struct json_object* marks){
+    struct json_object* joined = json_object_new_string("");
+    for(size_t i=0; marks && i<json_object_array_length(marks); i++){
+        char* text;
+        if(asprintf(&text, "%s%s%s", json_object_get_string(joined), i ? " " : "", json_object_get_string(json_object_array_get_idx(marks, i))) < 0) die("Out of memory");
+        json_object_set_string(joined, text);
+        free(text);
+    }
+    return joined;
+}
+
+static const char* const rare_keys[] = { "marks", "hidden", "scratchpad", "pinned", "block", "block_name" };
+#define N_RARE_KEYS (sizeof(rare_keys) / sizeof(rare_keys[0]))
+
+static struct json_object* summarize_window(struct json_object* window, const bool is_told[N_RARE_KEYS]){
     struct json_object* summary = json_object_new_object();
     static const char* const keys[] = { "id", "title", "app_id", "pid", "size", "rect", "focused", "fullscreen", "floating", "workspace", "i", "j", "w", "h" };
     for(size_t i=0; i<sizeof(keys) / sizeof(keys[0]); i++) if(get(window, keys[i])) json_object_object_add(summary, keys[i], json_object_get(get(window, keys[i])));
-    static const char* const optional[] = { "marks", "hidden", "scratchpad", "pinned", "block", "block_name" };
-    for(size_t i=0; i<sizeof(optional) / sizeof(optional[0]); i++){
-        struct json_object* value = get(window, optional[i]);
-        bool is_set = json_object_is_type(value, json_type_array) ? json_object_array_length(value) > 0 : json_object_get_boolean(value);
-        if(is_set) json_object_object_add(summary, optional[i], json_object_get(value));
+    for(size_t i=0; i<N_RARE_KEYS; i++){
+        struct json_object* value = get(window, rare_keys[i]);
+        if(is_told[i]) json_object_object_add(summary, rare_keys[i], strcmp(rare_keys[i], "marks") ? json_object_get(value) : join_marks(value));
     }
-    struct json_object* outputs = get(window, "outputs");
-    json_object_object_add(summary, "visible", json_object_new_boolean(outputs && json_object_array_length(outputs) > 0));
+    json_object_object_add(summary, "visible", json_object_new_boolean(is_set(get(window, "outputs"))));
     return summary;
 }
 
-/* Takes over windows, or layers */
+/* Takes over windows, or layers. What is rarely set is only told if it is for one of them, but then for all: As a table */
 static bool add_windows(struct call* call, struct json_object* windows){
     if(!windows) return false;
 
+    size_t n = json_object_array_length(windows);
+    bool is_told[N_RARE_KEYS] = { 0 };
+    for(size_t i=0; i<n; i++) for(size_t k=0; k<N_RARE_KEYS; k++) is_told[k] |= is_set(get(json_object_array_get_idx(windows, i), rare_keys[k]));
     struct json_object* summaries = json_object_new_array();
-    for(size_t i=0; i<json_object_array_length(windows); i++){
-        json_object_array_add(summaries, summarize_window(json_object_array_get_idx(windows, i)));
-    }
-    add_json(call, summaries);
+    for(size_t i=0; i<n; i++) json_object_array_add(summaries, summarize_window(json_object_array_get_idx(windows, i), is_told));
+    add_data(call, summaries);
     json_object_put(summaries);
     json_object_put(windows);
     return true;
@@ -640,12 +661,11 @@ static bool run_overview(struct call* call){
 }
 
 static bool add_window(struct call* call, struct json_object* window){
-    struct json_object* summary = summarize_window(window);
-    add_json(call, summary);
-    json_object_put(summary);
     char id[32];
     snprintf(id, sizeof(id), "%s", text(window, "id"));
-    json_object_put(window);
+    struct json_object* windows = json_object_new_array();
+    json_object_array_add(windows, window);
+    add_windows(call, windows);
     return !wants_picture(call) || add_picture_of(call, "window", id, true);
 }
 
@@ -829,7 +849,7 @@ static bool run_state(struct call* call){
     if(!strcmp(what, "layers")) return add_windows(call, query(call->connection, what, &call->error));
     struct json_object* state = query(call->connection, what, &call->error);
     if(!state) return false;
-    add_json(call, state);
+    add_data(call, state);
     json_object_put(state);
     return true;
 }

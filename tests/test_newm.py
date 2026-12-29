@@ -201,7 +201,11 @@ class NewmTest(Test):
         ids = {w["title"]: w["id"] for w in self.query("windows")}
         success, windows = self.tool("arrange", windows=[{"id": ids["a"], "i": 0, "j": 1, "w": 2}, {"id": ids["b"], "i": 0, "j": 0}])
         self.assertTrue(success, windows)
-        self.assertEqual({w["title"]: [w[key] for key in "ijwh"] for w in json.loads(windows)}, {"a": [0, 1, 2, 1], "b": [0, 0, 1, 1]})
+        self.assertEqual({w["title"]: [float(w[key]) for key in "ijwh"] for w in self.table(windows)}, {"a": [0, 1, 2, 1], "b": [0, 0, 1, 1]})
+        self.assertNotIn("marks", windows)
+        self.ctl("mark", "x")
+        self.ctl("mark", "y")
+        self.assertEqual(sorted(w["marks"] for w in self.table(self.tool("windows")[1])), ["", "x y"])
         self.assertFalse(self.tool("arrange", windows=[{"id": 99, "i": 0}])[0])
         self.assertFalse(self.tool("arrange", windows=[{"i": 0}])[0])
 
@@ -211,7 +215,7 @@ class NewmTest(Test):
         self.assertFalse(self.tool("action", name="press_binding", arguments=["L-nothing"])[0])
         self.assertEqual(self.tool("window", window=ids["b"], action="close"), (True, "Done"))
         self.assertEqual(list(self.rects()), ["a"])
-        self.assertEqual(json.loads(self.tool("state", what="outputs")[1])[0]["name"], "HEADLESS-1")
+        self.assertEqual(self.tool("state", what="outputs")[1].splitlines()[:2], ["[1]:", "  - name: HEADLESS-1"])
 
     def test_mcp_keys(self) -> None:
         self.configure(CONFIG | {"key_bindings": ["L-", "L-space", "L-S-h", "L-a n", "L-A", "L-Return", "Print"]})
@@ -226,7 +230,7 @@ class NewmTest(Test):
                     (["super+enter"], "L-Return"), (["super"], "L-"), (["b", "Print", "c"], "Print"))
         for keys, _ in bindings:
             self.assertTrue(self.tool("key", keys=keys)[0], keys)
-        listed = [binding["keys"] for binding in json.loads(self.tool("state", what="binds")[1]) if binding["action"] == "function an argument"]
+        listed = [binding["keys"] for binding in self.table(self.tool("state", what="binds")[1]) if binding["action"] == "function an argument"]
         self.assertEqual(listed, ["L-", "L-space", "L-S-h", "L-a n", "L-A", "L-Return", "Print"])
         for keys in listed:
             self.assertTrue(self.tool("key", keys=[keys])[0], keys)
@@ -295,7 +299,7 @@ class NewmTest(Test):
     def test_mcp_layers(self) -> None:
         launcher = self.spawn("launcher")
         self.wait_for(lambda: self.query("layers"))
-        layer = json.loads(self.tool("state", what="layers")[1])[0]["id"]
+        layer = int(self.table(self.tool("state", what="layers")[1])[0]["id"])
         self.assertTrue(self.tool("click", window=layer, x=0, y=0)[0])
         self.assertIn("Nothing has the keyboard", self.tool("type", window=layer, text="a")[1])
         window = self.open_window("a", "ff0000")
@@ -331,24 +335,24 @@ class NewmTest(Test):
 
     def test_mcp_wait(self) -> None:
         a, b = self.open_window("a", "ff0000"), self.open_window("b", "00ff00")
-        self.assertEqual(json.loads(self.tool("wait", window=a, text="a", screenshot=True)[1])["id"], a)
+        self.assertEqual(self.table(self.tool("wait", window=a, text="a", screenshot=True)[1])[0]["id"], str(a))
         self.assertFalse(self.tool("wait", window=b, text="a", seconds=.2)[0])
         self.assertTrue(self.tool("wait", window=b, seconds=0, screenshot=True)[0])
 
     def test_mcp_places_after_animation(self) -> None:
         self.configure(CONFIG | {"anim_time": .5})
         self.ctl("update-config")
-        a, b = (json.loads(self.tool("open", command=f"{CLIENT} window {title} ff0000")[1]) for title in "ab")
-        self.assertEqual([(w["rect"]["width"], w["rect"]["height"]) for w in (a, b)], [(948, 628)] * 2)
-        windows = self.tool("arrange", windows=[{"id": a["id"], "i": 0, "j": 0, "w": 2}, {"id": b["id"], "i": 0, "j": 1}])[1]
-        places = {w["title"]: tuple(w["rect"].values()) for w in json.loads(windows)}
+        a, b = (self.table(self.tool("open", command=f"{CLIENT} window {title} ff0000")[1])[0] for title in "ab")
+        self.assertEqual([(w["rect.width"], w["rect.height"]) for w in (a, b)], [("948", "628")] * 2)
+        windows = self.tool("arrange", windows=[{"id": int(a["id"]), "i": 0, "j": 0, "w": 2}, {"id": int(b["id"]), "i": 0, "j": 1}])[1]
+        places = {w["title"]: tuple(int(w[f"rect.{key}"]) for key in ("x", "y", "width", "height")) for w in self.table(windows)}
         time.sleep(.6)
         self.assertEqual(places, self.rects())
 
     def test_mcp_open(self) -> None:
         success, window = self.tool("open", command=f"{CLIENT} window a ff0000", screenshot=True)
         self.assertTrue(success, window)
-        self.assertEqual(json.loads(window)["title"], "a")
+        self.assertEqual(self.table(window)[0]["title"], "a")
         start = time.monotonic()
         for command, said in (("no-such-program", "There is no such command"), ("exit 3", "failed with status 3")):
             self.assertIn(said, self.tool("open", command=command)[1])
