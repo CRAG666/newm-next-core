@@ -367,7 +367,7 @@ static const char instructions[] =
     "newm is the Wayland compositor of this desktop: Windows are tiles on an endless wall, the screen shows a part of it. "
     "It is off by default: Turn it on with 'power' once the task needs the desktop, and off again as soon as you are done with it. "
     "It can be used in two ways. Like a person: 'screenshot' shows the screen, 'click', 'scroll' and 'drag' are at the pixels of that picture, 'type' and "
-    "'key' go to what has the focus, and shortcuts of the desktop work, e.g. super+space. Or with the id of a window from 'windows': This works even if it is "
+    "'key' go to what has the focus, and shortcuts of the desktop work, see 'state' with binds, e.g. for a launcher. Or with the id of a window from 'windows': This works even if it is "
     "not visible, and the pixels are those of the screenshot of that window. 'open' starts a program. Prefer the keyboard where it is quicker, e.g. ctrl+l and typing "
     "an address in a browser. Move and resize several windows at once with 'arrange'. "
     "Pass screenshot: true to see the result right away. 'clipboard' reads what has been copied. The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened.";
@@ -644,7 +644,12 @@ static bool use_keyboard(struct call* call, const char* action, size_t n, const 
     }
     size_t n_words = of_window ? 3 : 2;
     memcpy(words + n_words, arguments, n * sizeof(arguments[0]));
-    return finish(call, command(call->connection, n_words + n, words, NULL, &call->error));
+    struct json_object* answer = NULL;
+    bool success = command(call->connection, n_words + n, words, &answer, &call->error);
+    bool explains = success && answer && !wants_picture(call);
+    if(explains) add_text(call, json_object_get_string(answer));
+    json_object_put(answer);
+    return explains || finish(call, success);
 }
 
 static bool run_type(struct call* call){
@@ -781,8 +786,8 @@ static const struct tool {
     { "type", "Type text as at the keyboard, any Unicode. A line break is the enter key. It goes to what has the focus, or to the window if there is one given.",
         SCHEMA(WINDOW ", \"text\": {\"type\": \"string\"}, " SCREENSHOT, "\"text\""), false, run_type },
     { "key", "Press keys or combinations one after the other, e.g. [\"ctrl+l\"], [\"Tab\", \"Tab\", \"enter\"], [\"ctrl+shift+t\"], [\"F5\"]. "
-        "Without window it is like the real keyboard: Shortcuts of the desktop work, e.g. [\"super+space\"], see the tool state with binds, "
-        "and everything else goes to what has the focus. With window only that one gets them.",
+        "Without window it is like the real keyboard: Shortcuts of the desktop work, as the tool state with binds lists them, e.g. [\"L-space\"] "
+        "(the same as [\"super+space\"]), and everything else goes to what has the focus. With window only that one gets them.",
         SCHEMA(WINDOW ", \"keys\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, " SCREENSHOT, "\"keys\""), false, run_key },
     { "clipboard", "Read the text which has been copied, e.g. after key [\"ctrl+a\", \"ctrl+c\"]: More exact than reading it from a picture.",
         SCHEMA("", ""), true, run_clipboard },
@@ -794,7 +799,7 @@ static const struct tool {
             "\"tiled\": {\"type\": \"boolean\"}, \"workspace\": {\"type\": \"integer\"}}, \"required\": [\"id\"]}, "
             "\"description\": \"What is left out does not change\"}", "\"windows\""), false, run_arrange },
     { "state", "What else there is: outputs (screens), workspaces, layers (bars, launchers, notifications; their id can be used as window for "
-        "screenshot, click, type etc.), binds (shortcuts of the desktop, press them with key without window. L is super, C ctrl, A alt, S shift: L-S-h is super+shift+h), inputs, locked.",
+        "screenshot, click, type etc.), binds (shortcuts of the desktop, and what they do. Press them with key without window, written the same way. L is super, C ctrl, A alt, S shift), inputs, locked.",
         SCHEMA("\"what\": {\"type\": \"string\", \"enum\": [\"outputs\", \"workspaces\", \"layers\", \"binds\", \"inputs\", \"locked\"]}", "\"what\""),
         true, run_state },
     { "window", "Focus (i.e. show it), close, or make it fullscreen.",

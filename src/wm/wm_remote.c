@@ -563,11 +563,38 @@ static xkb_keysym_t parse_keysym(const char* name){
     return xkb_keysym_from_name(name, XKB_KEYSYM_CASE_INSENSITIVE);
 }
 
+static bool is_modifier(xkb_keysym_t keysym){
+    return keysym >= XKB_KEY_Shift_L && keysym <= XKB_KEY_Hyper_R;
+}
+
+/* Modifiers in front are those of key bindings, i.e. L-S-h */
+static const char* skip_modifier(const char* combination, const char** modifier){
+    static const struct { char letter; const char* name; } modifiers[] = { { 'L', "super" }, { 'C', "ctrl" }, { 'A', "alt" }, { 'S', "shift" } };
+    for(size_t i=0; i<sizeof(modifiers) / sizeof(modifiers[0]); i++){
+        if(combination[0] != modifiers[i].letter || combination[1] != '-') continue;
+        *modifier = modifiers[i].name;
+        return combination + 2;
+    }
+    return NULL;
+}
+
 static bool find_combination(const struct remote_keyboard* keyboard, const char* combination, struct held_key held[static MAX_HELD], size_t* n, char** message){
     *n = 0;
     bool success = true;
-    char* copy = strdup(combination), *rest = copy, *name;
+    const char* keys = combination, *next, *modifier;
+    char* copy = strdup(combination), *rest, *name;
     if(!copy) return fail(message, "Out of memory");
+    while(success && keys){
+        if((next = skip_modifier(keys, &modifier))){
+            bool shift;
+            struct held_key* key = &held[*n];
+            if(++*n >= MAX_HELD) success = fail(message, "Too many keys in '%s'", combination);
+            else if(!find_key(keyboard, parse_keysym(modifier), &key->keycode, &shift)) success = fail(message, "There is no key %s", modifier);
+            key->captured = false;
+            keys = *next ? next : NULL;
+        }else break;
+    }
+    rest = keys ? copy + (keys - combination) : NULL;
     while(success && (name = strsep(&rest, "+"))){
         /* The key + itself, alone or as in ctrl++ */
         if(!*name && rest && !*rest){
@@ -588,7 +615,7 @@ static bool find_combination(const struct remote_keyboard* keyboard, const char*
     return success;
 }
 
-/* e.g. ctrl+shift+t */
+/* e.g. ctrl+shift+t, or C-S-t as in key bindings */
 static bool hold_combination(struct remote_keyboard* keyboard, const char* combination, struct held_key held[static MAX_HELD], size_t* n, char** message){
     if(!find_combination(keyboard, combination, held, n, message)){
         free(*message);
@@ -603,18 +630,40 @@ static void release_keys(struct remote_keyboard* keyboard, struct held_key* held
     while(n > 0) send_key(keyboard, &held[--n], false);
 }
 
+/* So that it is noticed if something else than expected gets the keys */
+static bool tell_focus(struct wm_server* server, char** message){
+    struct wlr_surface* surface = server->wm_seat->wlr_seat->keyboard_state.focused_surface;
+    struct wm_view* view = surface ? wm_server_view_for_surface(server, surface) : NULL;
+    if(!view) return asprintf(message, "Nothing has the keyboard") >= 0;
+    const char *title, *app_id, *role;
+    wm_view_get_info(view, &title, &app_id, &role);
+    return asprintf(message, "The keyboard is at %s: %s", app_id ? app_id : "a window", title ? title : "") >= 0;
+}
+
 static bool press_keys(struct wm_server* server, bool as_person, size_t argc, const char** argv, char** message){
     struct remote_keyboard keyboard = { .as_person = as_person };
+    for(size_t i=0; i + 1<argc; i++){
+        if(is_modifier(parse_keysym(argv[i]))) return fail(message, "Nothing has been pressed. Keys to be pressed together are a single one: %s+%s", argv[i], argv[i + 1]);
+    }
     if(!open_keyboard(&keyboard, server, message)) return false;
-    bool success = true;
+    bool success = true, captured = false;
     for(size_t i=0; success && i<argc; i++){
-        struct held_key held[MAX_HELD];
-        size_t n;
-        /* Possibly by the previous one */
-        success = is_locked(server) ? fail(message, "The session is locked") : hold_combination(&keyboard, argv[i], held, &n, message);
-        if(success) release_keys(&keyboard, held, n);
+        /* Key bindings of several steps: "L-y r" */
+        char* copy = strdup(argv[i]), *rest = copy, *combination;
+        while(success && (combination = strsep(&rest, " "))){
+            struct held_key held[MAX_HELD];
+            size_t n;
+            if(!*combination) continue;
+            /* Possibly by the previous one */
+            success = is_locked(server) ? fail(message, "The session is locked") : hold_combination(&keyboard, combination, held, &n, message);
+            if(!success) break;
+            captured = held[n - 1].captured;
+            release_keys(&keyboard, held, n);
+        }
+        free(copy);
     }
     close_keyboard(&keyboard);
+    if(success && as_person) return captured ? asprintf(message, "This is a key binding of newm") >= 0 : tell_focus(server, message);
     return success;
 }
 
@@ -681,7 +730,7 @@ bool wm_remote_run_keyboard(struct wm_server* server, size_t argc, const char** 
     if(argc < 1 || (strcmp(argv[0], "type") && strcmp(argv[0], "key"))) return fail(message, "Expected keyboard type <text>|key <key>[+<key> ..] ..");
     if(!strcmp(argv[0], "type") && !server->wm_seat->wlr_seat->keyboard_state.focused_surface) return fail(message, "Nothing has the keyboard. Click on something first, or tell the window");
     wm_seat_notify_activity(server->wm_seat);
-    return use_keyboard(server, true, argc, argv, message);
+    return use_keyboard(server, true, argc, argv, message) && (*message || tell_focus(server, message));
 }
 
 bool wm_remote_run_at_output(struct wm_output* output, size_t argc, const char** argv, char** message){

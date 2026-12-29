@@ -53,7 +53,7 @@ static const char usage[] =
     "  output <name>|active click|hover|scroll|press|release <x> <y> ..\n"
     "      As for a window, but at a pixel of the screen: For whatever is to be seen there\n"
     "  keyboard type <text> | key <key>[+<key> ..] ..\n"
-    "      As at the real one: For whatever has the focus, and with key bindings, e.g. super+space\n"
+    "      As at the real one: For whatever has the focus, and with key bindings, e.g. L-space or super+space\n"
     "  window <window> focus | close | kill | fullscreen [on|off|toggle]\n"
     "      <window> is an id, active, app:<app_id> or title:<part of the title>\n"
     "  window <window> click <x> <y> [left|right|middle] [<count>] [ctrl+shift] | hover|press|release <x> <y> [<button>] |\n"

@@ -43,13 +43,15 @@ static void parse_press(struct newm_press* press, const char* text){
     }
 }
 
-static void add_binding(struct newm_keys* keys, const char* text, struct newm_value* action){
+/* arguments: Those after the first two, NULL if there are none */
+static void add_binding(struct newm_keys* keys, const char* text, struct newm_value* action, const struct newm_value* arguments){
     if(!text || newm_type(action) != NEWM_FUNCTION){
         wlr_log(WLR_ERROR, "Config: Key binding '%s' needs a function", text ? text : "");
         return;
     }
     struct newm_binding* binding = &keys->bindings[keys->n++];
-    *binding = (struct newm_binding){ .keys = strdup(text), .action = newm_ref(action) };
+    *binding = (struct newm_binding){ .keys = strdup(text), .action = newm_ref(action), .arguments = newm_list() };
+    for(size_t i=2; i<newm_length(arguments); i++) newm_list_add(binding->arguments, newm_ref(newm_at(arguments, i)));
 
     char* copy = strdup(text), *rest = copy, *word;
     while((word = strsep(&rest, " "))){
@@ -71,8 +73,8 @@ void newm_keys_set(struct newm_keys* keys, const struct newm_value* bindings){
     if(!keys->bindings) abort();
     for(size_t i=0; i<bindings->list.n; i++){
         struct newm_value* item = bindings->list.items[i];
-        if(type == NEWM_TABLE) add_binding(keys, bindings->list.keys[i], item);
-        else add_binding(keys, newm_to_string(newm_at(item, 0), NULL), newm_at(item, 1));
+        if(type == NEWM_TABLE) add_binding(keys, bindings->list.keys[i], item, NULL);
+        else add_binding(keys, newm_to_string(newm_at(item, 0), NULL), newm_at(item, 1), item);
     }
 }
 
@@ -80,10 +82,19 @@ void newm_keys_finish(struct newm_keys* keys){
     for(size_t i=0; i<keys->n; i++){
         free(keys->bindings[i].keys);
         free(keys->bindings[i].presses);
+        newm_unref(keys->bindings[i].arguments);
         newm_unref(keys->bindings[i].action);
     }
     free(keys->bindings);
     *keys = (struct newm_keys){ 0 };
+}
+
+/* Possibly replaces the bindings */
+static void run(const struct newm_binding* binding){
+    struct newm_value* action = newm_ref(binding->action), *arguments = newm_ref(binding->arguments);
+    newm_unref(newm_call(action, arguments->list.n, arguments->list.items));
+    newm_unref(action);
+    newm_unref(arguments);
 }
 
 static void reset(struct newm_binding* binding){
@@ -154,14 +165,14 @@ static enum outcome process_binding(struct newm_binding* binding, const struct e
 
 static bool process(struct newm_keys* keys, const struct event* event, bool locked){
     bool captured = false;
-    struct newm_value* action = NULL;
+    const struct newm_binding* complete = NULL;
     /* Those which have been started go first: With the modifier still held, "L-a n" is not "L-n" */
     for(int started=1; started>=0; started--){
         bool continued = captured && event->pressed;
         for(size_t i=0; i<keys->n; i++){
             struct newm_binding* binding = &keys->bindings[i];
             if(!binding->n || (binding->at > 0) != started) continue;
-            if(action || continued){
+            if(complete || continued){
                 reset(binding);
                 continue;
             }
@@ -173,15 +184,13 @@ static bool process(struct newm_keys* keys, const struct event* event, bool lock
             captured = true;
             if(outcome == MATCH && ++binding->at == binding->n){
                 binding->at = 0;
-                action = newm_ref(binding->action);
+                complete = binding;
             }
         }
     }
-    if(action) for(size_t i=0; i<keys->n; i++) if(keys->bindings[i].at > 0) reset(&keys->bindings[i]);
-
-    /* Possibly replaces the bindings */
-    newm_unref(newm_call(action, 0, NULL));
-    newm_unref(action);
+    if(!complete) return captured;
+    for(size_t i=0; i<keys->n; i++) if(keys->bindings[i].at > 0) reset(&keys->bindings[i]);
+    run(complete);
     return captured;
 }
 
@@ -196,22 +205,36 @@ void newm_keys_modifiers(struct newm_keys* keys, uint32_t modifiers, uint32_t la
 bool newm_keys_run(struct newm_keys* keys, const char* text){
     for(size_t i=0; i<keys->n; i++){
         if(strcmp(keys->bindings[i].keys, text)) continue;
-        /* Possibly replaces the bindings */
-        struct newm_value* action = newm_ref(keys->bindings[i].action);
-        newm_unref(newm_call(action, 0, NULL));
-        newm_unref(action);
+        run(&keys->bindings[i]);
         return true;
     }
     return false;
 }
 
+/* e.g. "move -1 0" */
+static struct json_object* describe_action(const struct newm_binding* binding){
+    const char* name = binding->action->function.name;
+    struct json_object* words = json_object_new_string(name ? name : "function");
+    for(size_t i=0; i<newm_length(binding->arguments); i++){
+        const struct newm_value* argument = newm_at(binding->arguments, i);
+        enum newm_type type = newm_type(argument);
+        struct json_object* word = type == NEWM_FUNCTION ? argument->function.name ? json_object_new_string(argument->function.name) : NULL : newm_to_json(argument);
+        bool is_string = json_object_is_type(word, json_type_string);
+        char* joined;
+        if(asprintf(&joined, "%s %s", json_object_get_string(words), word ? is_string ? json_object_get_string(word) : json_object_to_json_string_ext(word, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE) : "function") < 0) abort();
+        json_object_set_string(words, joined);
+        json_object_put(word);
+        free(joined);
+    }
+    return words;
+}
+
 struct json_object* newm_keys_describe(const struct newm_keys* keys){
     struct json_object* list = json_object_new_array();
     for(size_t i=0; i<keys->n; i++){
-        const char* name = keys->bindings[i].action->function.name;
         struct json_object* binding = json_object_new_object();
         json_object_object_add(binding, "keys", json_object_new_string(keys->bindings[i].keys));
-        json_object_object_add(binding, "action", json_object_new_string(name ? name : "function"));
+        json_object_object_add(binding, "action", describe_action(&keys->bindings[i]));
         json_object_array_add(list, binding);
     }
     return list;

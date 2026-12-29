@@ -61,6 +61,7 @@ static struct newm_value* load(const char* path, char** error){
             struct newm_value* binding = newm_list();
             newm_list_add(binding, newm_ref(newm_at(keys, i)));
             newm_list_add(binding, new_print(newm_to_string(newm_at(keys, i), "")));
+            newm_list_add(binding, newm_string("an argument"));
             newm_list_add(bindings, binding);
         }
         newm_table_set(config, "key_bindings", bindings);

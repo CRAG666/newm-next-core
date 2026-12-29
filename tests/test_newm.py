@@ -223,21 +223,29 @@ class NewmTest(Test):
         bindings = ((["super+space"], "L-space"), (["super+shift+h"], "L-S-h"), (["super+a", "n"], "L-a n"), (["super+shift+a"], "L-A"),
                     (["super+enter"], "L-Return"), (["super"], "L-"), (["b", "Print", "c"], "Print"))
         for keys, _ in bindings:
-            self.assertEqual(self.tool("key", keys=keys), (True, "Done"), keys)
+            self.assertTrue(self.tool("key", keys=keys)[0], keys)
+        listed = [binding["keys"] for binding in json.loads(self.tool("state", what="binds")[1]) if binding["action"] == "function an argument"]
+        self.assertEqual(listed, ["L-", "L-space", "L-S-h", "L-a n", "L-A", "L-Return", "Print"])
+        for keys in listed:
+            self.assertTrue(self.tool("key", keys=[keys])[0], keys)
+        self.assertEqual(self.tool("key", keys=["L-space"]), (True, "This is a key binding of newm"))
         self.assertEqual(self.tool("action", name="press_binding", arguments=["L-a n"]), (True, "Done"))
-        for target in ({}, {"window": window}):
-            for keys in (["ctrl+l"], ["Tab", "Tab", "enter"], ["super+x"], ["ctrl++"], ["-"]):
-                self.assertEqual(self.tool("key", **target, keys=keys), (True, "Done"), keys)
-        self.assertIn("Unknown key", self.tool("key", keys=["Super Space"])[1])
+        for target, answer in (({}, "The keyboard is at "), ({"window": window}, "Done")):
+            for keys in (["C-l"], ["Tab", "Tab", "enter"], ["super+x"], ["ctrl++"], ["-"]):
+                success, said = self.tool("key", **target, keys=keys)
+                self.assertTrue(success and said.startswith(answer), said)
+            for keys in (["Super", "space"], ["ctrl", "shift", "t"]):
+                self.assertIn(f"{keys[0]}+{keys[1]}", self.tool("key", **target, keys=keys)[1])
+        self.assertIn("Unknown key", self.tool("key", keys=["nose"])[1])
         self.assertEqual(self.tool("key", window=window, keys=["super+space"]), (True, "Done"))
-        self.assertEqual(self.tool("type", text="d"), (True, "Done"))
+        self.assertRegex(self.tool("type", text="d")[1], "^The keyboard is at .*: a$")
         self.log.seek(0)
         self.assertEqual([line for line in self.log.read().splitlines() if line.startswith("PRINT")],
-                         [f'PRINT [ "{keys}" ]' for keys in (*(binding for _, binding in bindings), "L-a n")])
+                         [f'PRINT [ "{keys}", "an argument" ]' for keys in (*(binding for _, binding in bindings), *listed, "L-space", "L-a n")])
         self.ctl("window", str(window), "close")
         keys = [line for line in child.stdout.read().splitlines() if line.startswith("key") and "Super" not in line]
         others = ["key Control_L", "key ctrl+l", "key Tab", "key Tab", "key Return", "key x", "key Control_L", "key ctrl+Shift_L", "key ctrl+plus", "key minus"]
-        self.assertEqual(keys, ["key Shift_L"] * 2 + ["key b", "key c", *others, *others, "key space", "key d"])
+        self.assertEqual(keys, ["key Shift_L"] * 2 + ["key b", "key c", "key Shift_L", "key Shift_L", *others, *others, "key space", "key d"])
 
     def test_keys_of_another_layout(self) -> None:
         self.configure(CONFIG | {"key_bindings": ["L-ntilde", "L-z"]})
@@ -253,7 +261,7 @@ class NewmTest(Test):
             self.ctl("keyboard", "type", "\u00f1;\u20ac")
         self.ctl("window", "active", "close")
         self.log.seek(0)
-        self.assertEqual([line for line in self.log.read().splitlines() if line.startswith("PRINT")], ['PRINT [ "L-ntilde" ]', 'PRINT [ "L-z" ]'] * 2)
+        self.assertEqual([line for line in self.log.read().splitlines() if line.startswith("PRINT")], ['PRINT [ "L-ntilde", "an argument" ]', 'PRINT [ "L-z", "an argument" ]'] * 2)
         keys = [line[4:] for line in child.stdout.read().splitlines() if line.startswith("key") and "Super" not in line]
         self.assertEqual(keys, ["a", "Shift_L", "Ntilde", "Shift_L", "asciitilde", "ntilde", "semicolon", "U20AC"] * 2)
 

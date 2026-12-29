@@ -20,6 +20,7 @@ struct newm_binding {
     struct newm_press* presses;
     size_t n, at;
     struct newm_value* action;
+    struct newm_value* arguments; // List
 };
 
 struct newm_keys {

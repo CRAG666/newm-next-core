@@ -64,7 +64,7 @@ A window is an id, `active`, `app:<app_id>` or `title:<part of the title>`.
 ## Good to know
 
 - Windows get the input directly. They may be covered or anywhere on the wall, and your pointer stays where it is. Clicking and typing focus the window though, so that you see what happens; there is a single keyboard focus, which you share with the agent.
-- `type` and `key` find every character, whatever your keyboard layout is. A window gets the keys directly. Without a window key bindings work as at the keyboard, e.g. `super+space`; those of several steps are several keys, e.g. `super+y` and `r` for `L-y r`.
+- `type` and `key` find every character, whatever your keyboard layout is. A window gets the keys directly. Without a window key bindings work as at the keyboard, written as in your configuration, e.g. `L-space` or `L-y r`; `super+space` is the same.
 - A picture is taken as soon as nothing has changed for a moment, or after 1.5 seconds if there is always something moving, e.g. a video.
 - Bars, launchers and notifications are used like windows, with the id `state` has for them.
 - Nothing works while the session is locked, except for a picture of the lock screen. An agent using the desktop counts as activity, so it does not get locked meanwhile.
