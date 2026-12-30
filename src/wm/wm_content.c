@@ -13,9 +13,6 @@
 #include "wm/wm_view.h"
 #include "wm/wm_util.h"
 
-/* The end of an animation is only a bit further, but possibly in another pixel, or finally opaque */
-#define NO_CHANGE 1e-6
-
 struct wm_content_vtable wm_content_base_vtable;
 
 /* wm_contents is always sorted: O(1) as long as the order stays the same */
@@ -105,11 +102,12 @@ struct wm_output* wm_content_get_output(struct wm_content* content){
     return NULL;
 }
 
+/*
+ * Only what is exactly the same is no change: The end of an animation is possibly just a rounding error further, but in another
+ * pixel, or finally opaque
+ */
 void wm_content_set_workspace(struct wm_content* content, double x, double y, double width, double height){
-    if(fabs(content->workspace_x - x) +
-            fabs(content->workspace_y - y) +
-            fabs(content->workspace_width - width) +
-            fabs(content->workspace_height - height) < NO_CHANGE) return;
+    if(content->workspace_x == x && content->workspace_y == y && content->workspace_width == width && content->workspace_height == height) return;
 
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
     content->workspace_x = x;
@@ -146,10 +144,7 @@ bool wm_content_is_on_output(struct wm_content* content, struct wm_output* outpu
 }
 
 void wm_content_set_box(struct wm_content* content, double x, double y, double width, double height) {
-    if(fabs(content->display_x - x) +
-            fabs(content->display_y - y) + 
-            fabs(content->display_width - width) +
-            fabs(content->display_height - height) < NO_CHANGE) return;
+    if(content->display_x == x && content->display_y == y && content->display_width == width && content->display_height == height) return;
 
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
     content->display_x = x;
@@ -169,7 +164,7 @@ void wm_content_get_box(struct wm_content* content, double* display_x, double* d
 }
 
 void wm_content_set_z_index(struct wm_content* content, double z_index){
-    if(fabs(z_index - content->z_index) < NO_CHANGE) return;
+    if(content->z_index == z_index) return;
 
     /* What it has been below of so far, too */
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
@@ -184,7 +179,7 @@ double wm_content_get_z_index(struct wm_content* content){
 }
 
 void wm_content_set_opacity(struct wm_content* content, double opacity){
-    if(fabs(content->opacity - opacity) < NO_CHANGE) return;
+    if(content->opacity == opacity) return;
 
     content->opacity = opacity;
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);
@@ -195,10 +190,7 @@ double wm_content_get_opacity(struct wm_content* content){
 }
 
 void wm_content_set_mask(struct wm_content* content, double mask_x, double mask_y, double mask_w, double mask_h){
-    if(fabs(content->mask_x - mask_x) +
-            fabs(content->mask_y - mask_y) + 
-            fabs(content->mask_w - mask_w) +
-            fabs(content->mask_h - mask_h) < NO_CHANGE) return;
+    if(content->mask_x == mask_x && content->mask_y == mask_y && content->mask_w == mask_w && content->mask_h == mask_h) return;
 
     content->mask_x = mask_x;
     content->mask_y = mask_y;
@@ -218,7 +210,7 @@ void wm_content_get_mask(struct wm_content* content, double* mask_x, double* mas
 }
 
 void wm_content_set_corner_radius(struct wm_content* content, double corner_radius){
-    if(fabs(content->corner_radius - corner_radius) < NO_CHANGE) return;
+    if(content->corner_radius == corner_radius) return;
 
     content->corner_radius = corner_radius;
     wm_layout_damage_from(content->wm_server->wm_layout, content, NULL);

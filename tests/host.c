@@ -50,6 +50,11 @@ static bool command(size_t argc, const char** argv, char** message){
         wl_event_loop_add_idle(get_wm()->server->wl_event_loop, tell_agents, allows_agents ? "on" : argc > 1 ? "refused" : "off");
         return true;
     }
+    if(!strcmp(argv[0], "place") && argc == 2 && !wl_list_empty(&get_wm()->server->wm_contents)){
+        struct wm_content* content = wl_container_of(get_wm()->server->wm_contents.next, content, link);
+        wm_content_set_box(content, strtod(argv[1], NULL), 0, WIDTH, HEIGHT);
+        return true;
+    }
     *message = strdup("Unknown command");
     return false;
 }

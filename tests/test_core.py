@@ -123,6 +123,17 @@ class CoreTest(Test):
         self.assertEqual(self.client("capture", "green"), "300x200 00ff00")
         self.assertTrue(self.client("capture-output").endswith(" ff0000"))
 
+    def test_exact_place(self) -> None:
+        self.open_window("red", "ff0000")
+        raw = Path(self.runtime.name) / "raw"
+        width = self.query("outputs")[0]["current_mode"]["width"]
+        # The last step of an animation, just a rounding error, is one pixel further
+        for x, first in (("99.4999998", 99), ("99.5", 100)):
+            self.ctl("place", x)
+            self.client("capture-output", str(raw))
+            row = raw.read_bytes()[100 * width * 4:101 * width * 4]
+            self.assertEqual(row.index(b"\x00\x00\xff\xff") // 4, first)
+
     def open_input(self) -> tuple[int, subprocess.Popen[str]]:
         child = subprocess.Popen([CLIENT, "input", "input"], env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(child.stdout.close)
