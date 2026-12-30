@@ -30,19 +30,27 @@ void newm_view_set_block(struct newm_view* view, struct newm_block* block){
     view->block = block;
 }
 
+static size_t n_colors(void){
+    return conf.blocks_colors ? newm_length(conf.blocks_colors) : N_DEFAULT_COLORS;
+}
+
+static const char* color_of(const struct newm_block* block){
+    if(block->color) return block->color;
+    size_t index = block->color_index % max(1, n_colors());
+    return conf.blocks_colors ? newm_to_string(newm_at(conf.blocks_colors, index), "#ffffffff") : default_colors[index];
+}
+
 static struct newm_block* create_block(struct newm_layout* layout){
-    size_t n = conf.blocks_colors ? newm_length(conf.blocks_colors) : N_DEFAULT_COLORS;
-    const char* color = NULL;
-    for(size_t i=0; i<=n && !color; i++){
-        /* All of them are in use */
-        size_t index = i < n ? i : n ? layout->n_blocks_created % n : 0;
-        color = conf.blocks_colors ? newm_to_string(newm_at(conf.blocks_colors, index), "#ffffffff") : default_colors[index];
-        const struct newm_block* block;
-        wl_list_for_each(block, &layout->blocks, link) if(i < n && color && !strcmp(block->color, color)) color = NULL;
-    }
     struct newm_block* block = calloc(1, sizeof(struct newm_block));
     if(!block) abort();
-    block->color = strdup(color);
+    bool used = true;
+    for(size_t i=0; i<n_colors() && used; i++){
+        block->color_index = i;
+        used = false;
+        const struct newm_block* other;
+        wl_list_for_each(other, &layout->blocks, link) used |= !strcmp(color_of(other), color_of(block));
+    }
+    if(used) block->color_index = layout->n_blocks_created;
     const struct newm_block* latest = wl_list_empty(&layout->blocks) ? NULL : wl_container_of(layout->blocks.next, latest, link);
     block->number = latest ? latest->number + 1 : 1;
     wl_list_insert(&layout->blocks, &block->link);
@@ -713,7 +721,7 @@ static struct newm_widget* create_widget(struct newm_layout* layout, int ws, str
 
 static void create_widgets(struct newm_layout* layout, const struct newm_workspace* ws, struct newm_block* block){
     double scale = newm_layout_scale(layout, ws);
-    struct newm_color c = newm_color(NULL, block->color);
+    struct newm_color c = newm_color(NULL, color_of(block));
     if(conf.blocks_width > 0.){
         newm_widget_primitive(create_widget(layout, ws->handle, block, reduce_frame), "rounded_corners_border", 0, NULL, 11,
                 (float[]){ c.r, c.g, c.b, c.a, c.r, c.g, c.b, c.a, 0., conf.blocks_radius * scale, conf.blocks_width * scale });

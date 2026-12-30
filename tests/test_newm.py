@@ -648,6 +648,25 @@ class NewmTest(Test):
         self.ctl("dissolve_focused_block")
         self.wait_for(lambda: self.rects()["b"][2:] == self.rects()["a"][2:])
 
+    def test_blocks_follow_their_colors(self) -> None:
+        def is_shown(color: int) -> bool:
+            self.client("capture-output", path := os.path.join(self.runtime.name, "output.raw"))
+            return color in {pixel & 0xffffff for pixel in memoryview(Path(path).read_bytes()).cast("I")}
+
+        def set_color(color: str) -> None:
+            self.ctl("set", json.dumps({"blocks": {"colors": [color], "width": 20}}))
+
+        set_color("#123456")
+        self.open_window("a", "ff0000")
+        self.ctl("basic_scale", "2")
+        self.ctl("group_focused_view")
+        self.wait_for(lambda: is_shown(0x123456))
+        set_color("#654321")
+        self.wait_for(lambda: is_shown(0x654321))
+        self.ctl("color-block", "#abcdef")
+        set_color("#123456")
+        self.wait_for(lambda: is_shown(0xabcdef))
+
     def test_next_block(self) -> None:
         def go(start: str, delta: int, end: str) -> None:
             self.ctl("window", f"title:{start}", "focus")

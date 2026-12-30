@@ -52,7 +52,8 @@ struct newm_workspace {
 struct newm_block {
     size_t refs;
     struct wl_list link; // newm_layout::blocks
-    char* color;
+    size_t color_index; // In the configuration, which may change
+    char* color; // Instead of it, possibly NULL
     char* name; // Possibly NULL
     size_t mark; // Used by newm_units_find
     size_t number; // Counted from the oldest one
