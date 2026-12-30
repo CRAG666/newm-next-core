@@ -143,7 +143,7 @@ struct newm_ws_state* newm_state_add_workspace(struct newm_state* state, int ws)
     memset(added, 0, sizeof(*added));
     added->handle = ws;
     added->i = added->j = -.5;
-    added->size = 2.;
+    added->size = NEWM_WS_SIZE;
     return added;
 }
 

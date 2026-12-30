@@ -40,6 +40,7 @@ struct newm_lines {
     size_t n;
 };
 
+#define NEWM_WS_SIZE 2. // Windows next to each other, unless zoomed
 struct newm_ws_state {
     int handle;
     double width, height; // Of the workspace, pixels

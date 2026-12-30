@@ -60,8 +60,9 @@ static double background_depth(void){
     return min(3., max(0., conf.background_depth));
 }
 
-static double depth_zoom(double depth){
-    return 1. + .2 * depth;
+/* The further away the windows are, the smaller it is */
+static double depth_zoom(double depth, double size){
+    return (1. + .2 * depth) * (1. - .035 * depth * (1. - 1. / max(1., size)));
 }
 
 /*
@@ -330,7 +331,9 @@ static bool reduce_depth_background(struct newm_widget* widget, const struct new
     const struct newm_ws_state* ws = newm_state_workspace(state, widget->ws);
     if(!ws) return false;
     double depth = background_depth(), cover = max(output->width / widget->background.width, output->height / widget->background.height);
-    double zoom = depth_zoom(depth) * (1. - .035 * depth * (1. - 1. / max(1., ws->size)));
+    double zoom = depth_zoom(depth, ws->size), usual = depth_zoom(depth, NEWM_WS_SIZE) * output->scale;
+    /* Prepared for the usual size, up to rounding: Each pixel is one of the monitor then */
+    if(fabs(cover * usual - 1.) * max(widget->background.width, widget->background.height) < 2.) cover = 1. / usual;
     double w = widget->background.width * cover * zoom, h = widget->background.height * cover * zoom;
 
     /* The wall is endless, the wallpaper is not */
@@ -358,9 +361,9 @@ static void show_background(struct newm_layout* layout, const struct newm_output
     path = newm_type(own_path) == NEWM_BOOL && !own_path->boolean ? NULL : newm_to_string(own_path, path);
     anim = anim && newm_to_bool(newm_get(background, "anim"), true);
 
-    double depth = background_depth(), pixels = output->scale * depth_zoom(depth);
+    double depth = background_depth(), pixels = output->scale * depth_zoom(depth, NEWM_WS_SIZE);
     struct size wanted = { 0 };
-    if(depth > 0. || !anim) wanted = (struct size){ ceil(output->width * pixels), ceil(output->height * pixels), depth <= 0. };
+    if(depth > 0. || !anim) wanted = (struct size){ rint(output->width * pixels), rint(output->height * pixels), depth <= 0. };
 
     const struct wallpaper* wallpaper = find_wallpaper(layout, path, &wanted);
     struct newm_widget* current = find_background(layout, output->key);
