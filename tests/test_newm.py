@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 import zlib
+from pathlib import Path
 
 from harness import CLIENT, TIMEOUT, Test
 
@@ -1306,6 +1307,22 @@ class NewmTest(Test):
         (output, status), = self.printed("exec")
         self.assertEqual((len(output.split()), status), (50000, 3))
         self.eval("exec", "sleep 5", "print")
+
+    def test_huge_pages(self) -> None:
+        """Without them itself, whereas the programs it starts are not to be affected"""
+        status = lambda path: re.search(r"THP_enabled:\s*(\d)", Path(path).read_text())[1]
+        self.assertEqual(status(f"/proc/{self.host.pid}/status"), "0")
+        self.eval("exec", "grep THP_enabled /proc/self/status", "print")
+        self.wait_for(lambda: self.printed("exec"))
+        self.assertEqual(self.printed("exec")[0][0].split(), ["THP_enabled:", "1"])
+        panel, told = (Path(self.runtime.name) / name for name in ("panel", "told"))
+        panel.write_text(f"#!/bin/sh\ngrep THP_enabled /proc/self/status > {told}.new && mv {told}.new {told}\nexec sleep 60\n")
+        panel.chmod(0o700)
+        self.configure(CONFIG | {"panels": CONFIG["panels"] | {"launcher": {"cmd": str(panel)}}})
+        self.ctl("update-config")
+        self.wait_for(told.exists)
+        self.assertEqual(status(told), "1")
+        self.assertEqual(status(f"/proc/{self.host.pid}/status"), "0")
 
     def test_set(self) -> None:
         self.open_two()

@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include <wlr/util/log.h>
 
+#include "wm/wm_memory.h"
+
 #include "layout.h"
 
 #define MIN_RUNTIME 5. // Seconds, below it is considered to be crashing
@@ -86,7 +88,9 @@ static int spawn(pid_t* pid, const char* command, const char* directory){
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     int error = directory ? posix_spawn_file_actions_addchdir_np(&actions, directory) : 0;
+    wm_memory_allow_huge_pages(true);
     if(!error) error = argc ? posix_spawnp(pid, argv[0], &actions, NULL, argv, environ) : ENOENT;
+    wm_memory_allow_huge_pages(false);
     posix_spawn_file_actions_destroy(&actions);
     free(argv);
     free(words);

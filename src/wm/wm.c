@@ -31,8 +31,8 @@ void wm_init(struct wm_config *config) {
     if (wm.server)
         return;
 
-    wm_memory_init();
     wlr_log_init(config->debug ? WLR_DEBUG : WLR_INFO, NULL);
+    wm_memory_init();
     wm.server = calloc(1, sizeof(struct wm_server));
     wm_server_init(wm.server, config);
 }

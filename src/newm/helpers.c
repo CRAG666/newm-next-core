@@ -9,6 +9,8 @@
 #include <unistd.h>
 #include <wlr/util/log.h>
 
+#include "wm/wm_memory.h"
+
 #include "layout.h"
 #include "minmax.h"
 
@@ -111,10 +113,17 @@ static void display(struct newm_value* target, double value){
 /*
  * Backlight
  */
+static FILE* run(const char* command){
+    wm_memory_allow_huge_pages(true);
+    FILE* output = popen(command, "re");
+    wm_memory_allow_huge_pages(false);
+    return output;
+}
+
 static int brightnessctl(const struct backlight* backlight, char what){
     char* command;
     if(asprintf(&command, "brightnessctl %s %c", backlight->args, what) < 0) abort();
-    FILE* output = popen(command, "re");
+    FILE* output = run(command);
     free(command);
     int value = -1;
     if(!output) return value;
@@ -214,7 +223,7 @@ static void change_volume(int sink, int change, struct newm_value* display){
     struct volume* volume = calloc(1, sizeof(struct volume));
     if(!volume) abort();
     volume->display = newm_ref(display);
-    volume->output = popen(command, "re");
+    volume->output = run(command);
     if(!volume->output){
         newm_unref(volume->display);
         free(volume);
