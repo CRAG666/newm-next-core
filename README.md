@@ -44,6 +44,30 @@ It prints text on a terminal and JSON otherwise. The protocol of the socket is d
 
 `newm-panel lock` and `newm-panel launcher` are the lock screen and the launcher for a terminal, used if there is no desktop shell.
 
+## Resource use
+
+Measured on a ThinkPad P53 (i7-9750H, Quadro T2000 with NVIDIA's driver 620) with newm-next-lua: 1920x1080 at 60 Hz without a real screen, three windows with 88 % opacity, blur, shadows, rounded corners and a border with a gradient.
+
+|                                                | CPU, of one core | GPU busy | Frames per second |
+|------------------------------------------------|------------------|----------|-------------------|
+| Nothing changes                                | 0.0 %            | 0.0 %    | 0                 |
+| Small changes like typing, 30 per second       | 2-3 %            | 0.1 %    | 30                |
+| Border which turns all the time (`loop`)       | 3 %              | 0.5 %    | 32                |
+| Moving between windows without a break         | 6-7 %            | 2 %      | 55                |
+| In and out of the overview without a break     | 12 %             | 17-28 %  | 49                |
+| A program redraws its whole window every frame | 17-18 %          | 3 %      | 59                |
+
+| Memory                                    |           |
+|-------------------------------------------|-----------|
+| Allocated by newm and its libraries       | 14 MB     |
+| Not shared with other programs            | 24-26 MB  |
+| RSS, mostly libraries and NVIDIA's driver | 96-144 MB |
+| GPU memory                                | 56-65 MiB |
+
+- The load is so low that the processor stays slow: newm ran at about 0.8 GHz of 4.5 GHz with the border, moving and in the overview. The 3 % of the border are 0.6 % of a core at full speed. The GPU was at 300-360 MHz of 2100 MHz, only with the border at 1575 MHz.
+- With a real screen it is a bit more: 0.2 % of a core at rest, 5.5 % with the turning border, 17 MB allocated, 68-74 MiB of GPU memory.
+- The CPU time is the one of the newm process, the programs are not included. The GPU time is measured with timer queries around each frame.
+
 ## Documentation
 
 - [Configuration](./doc/config.md), [actions](./doc/actions.md) and [scripting](./doc/scripting.md)
