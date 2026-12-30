@@ -43,6 +43,8 @@ static void icon_handle_destroy(struct wl_listener* listener, void* data){
 
 static void icon_handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_drag* drag = wl_container_of(listener, drag, icon_surface_commit);
+    drag->offset_x += drag->wlr_drag_icon->surface->current.dx;
+    drag->offset_y += drag->wlr_drag_icon->surface->current.dy;
     wm_drag_update_position(drag);
 }
 
@@ -92,15 +94,11 @@ void wm_drag_init(struct wm_drag* drag, struct wm_seat* seat, struct wlr_drag* w
 
 void wm_drag_update_position(struct wm_drag* drag){
     wm_layout_damage_from(drag->wm_seat->wm_server->wm_layout, &drag->super, NULL);
-    /* Surface width / height are not set correctly - hacky way via output scale */
     if(!drag->wlr_drag_icon || !drag->wlr_drag_icon->surface) return;
 
-    double width = drag->wlr_drag_icon->surface->current.buffer_width;
-    double height = drag->wlr_drag_icon->surface->current.buffer_height;
-    wm_content_set_box(&drag->super,
-                       drag->wm_seat->wm_cursor->wlr_cursor->x - .5*width,
-                       drag->wm_seat->wm_cursor->wlr_cursor->y - .5*height,
-                       width, height);
+    const struct wlr_cursor* cursor = drag->wm_seat->wm_cursor->wlr_cursor;
+    const struct wlr_surface_state* icon = &drag->wlr_drag_icon->surface->current;
+    wm_content_set_box(&drag->super, cursor->x + drag->offset_x, cursor->y + drag->offset_y, icon->width, icon->height);
     wm_layout_damage_from(drag->wm_seat->wm_server->wm_layout, &drag->super, NULL);
 }
 
@@ -116,19 +114,11 @@ static void wm_drag_render(struct wm_content* super, struct wm_output* output, p
     struct wm_drag* drag = wm_cast(wm_drag, super);
     if(!drag->wlr_drag_icon) return;
 
-    struct wlr_box unscaled = {
+    struct wlr_box box = {
         .x = round((drag->super.display_x - output->layout_x) * output->wlr_output->scale),
         .y = round((drag->super.display_y - output->layout_y) * output->wlr_output->scale),
         .width = round(drag->super.display_width * output->wlr_output->scale),
         .height = round(drag->super.display_height * output->wlr_output->scale)};
-
-    /* drag icons do not seem to properly handle scaling - therefore simply crop by output_scale */
-    struct wlr_box box = {
-        .x = unscaled.x + .5 * unscaled.width * (1. - 1. / output->wlr_output->scale),
-        .y = unscaled.y + .5 * unscaled.height * (1. - 1. / output->wlr_output->scale),
-        .width = unscaled.width / output->wlr_output->scale,
-        .height = unscaled.height / output->wlr_output->scale
-    };
 
     struct wlr_texture *texture = wlr_surface_get_texture(drag->wlr_drag_icon->surface);
     if (!texture) {

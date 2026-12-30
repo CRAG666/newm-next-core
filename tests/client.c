@@ -4,6 +4,7 @@
  *                                   ((73 x) & 255) << 16 | ((151 y) & 255) << 8 | ((x ^ y ^ (x >> 8) * 29 ^ (y >> 8) * 53) & 255)
  * client frames <title>             A gray one which prints a line for every frame it may draw, and if it is suspended or resumed
  * client input <title>              A black one, printing the input it gets
+ * client drag <title>                A black one. Pressing a button drags a white icon of 40x20, with twice the pixels, 10 to the left and 5 above the pointer
  * client capture <title>            Prints the color in the middle of the window, captured by ext-image-copy-capture
  * client capture-output [<file>]    The same at 10, 10 of the first output. All of it is written to the file, xrgb8888
  * client wallpaper <rrggbb>          Covers the background layer until SIGTERM
@@ -44,6 +45,7 @@ static struct wl_display* display;
 static struct wl_compositor* compositor;
 static struct wl_shm* shm;
 static struct wl_seat* seat;
+static struct wl_data_device_manager* data_manager;
 static struct wl_output* output;
 static struct xdg_wm_base* wm_base;
 static struct ext_foreign_toplevel_list_v1* toplevel_list;
@@ -100,6 +102,7 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
         { &wl_compositor_interface, (void**)&compositor },
         { &wl_shm_interface, (void**)&shm },
         { &wl_seat_interface, (void**)&seat },
+        { &wl_data_device_manager_interface, (void**)&data_manager },
         { &wl_output_interface, (void**)&output },
         { &xdg_wm_base_interface, (void**)&wm_base },
         { &ext_foreign_toplevel_list_v1_interface, (void**)&toplevel_list },
@@ -281,6 +284,22 @@ static void run_input(void){
     xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     wl_pointer_add_listener(wl_seat_get_pointer(seat), &pointer_listener, NULL);
     wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &keyboard_listener, NULL);
+    run_window();
+}
+
+static void drag_button(void* data, struct wl_pointer* pointer, uint32_t serial, uint32_t time, uint32_t button, uint32_t state){
+    if(!state) return;
+    struct wl_surface* icon = wl_compositor_create_surface(compositor);
+    wl_data_device_start_drag(wl_data_device_manager_get_data_device(data_manager, seat), wl_data_device_manager_create_data_source(data_manager), surface, icon, serial);
+    wl_surface_set_buffer_scale(icon, 2);
+    wl_surface_offset(icon, -10, -5);
+    show_on(icon, 0xffffff, 80, 40);
+}
+static const struct wl_pointer_listener drag_listener = { .enter = noop, .leave = noop, .motion = noop, .button = drag_button, .axis = noop,
+    .frame = noop, .axis_source = noop, .axis_stop = noop, .axis_discrete = noop };
+
+static void run_drag(void){
+    wl_pointer_add_listener(wl_seat_get_pointer(seat), &drag_listener, NULL);
     run_window();
 }
 
@@ -553,6 +572,9 @@ int main(int argc, char** argv){
     }else if(!strcmp(argv[1], "input") && argc == 3){
         title = argv[2];
         run_input();
+    }else if(!strcmp(argv[1], "drag") && argc == 3){
+        title = argv[2];
+        run_drag();
     }else if(!strcmp(argv[1], "capture") && argc == 3){
         title = argv[2];
         ext_foreign_toplevel_list_v1_add_listener(toplevel_list, &list_listener, NULL);

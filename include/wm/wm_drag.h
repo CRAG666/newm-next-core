@@ -15,6 +15,7 @@ struct wm_drag {
     struct wl_listener destroy;
 
     struct wlr_drag_icon* wlr_drag_icon;
+    int offset_x, offset_y; // From the cursor
     struct wl_listener icon_surface_commit;
     struct wl_listener icon_map;
     struct wl_listener icon_unmap;

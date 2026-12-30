@@ -1123,6 +1123,34 @@ class NewmTest(Test):
                 size = round(round(width / 2 - 12) * scale), round(round(height / 2 - 12) * scale)
                 self.wait_for(lambda: self.pattern_sizes(turns) == [size, size])
 
+    def test_drag_icon(self) -> None:
+        self.configure(CONFIG | {"view": {"corner_radius": 0, "shadow": {"enabled": False}}, "focus": {"enabled": False}, "background": {"path": False}})
+        self.ctl("update-config")
+        self.spawn("drag", "a")
+        self.wait_for(lambda: "a" in self.rects())
+        for scale in (1, 1.5, 2):
+            with self.subTest(scale=scale):
+                self.ctl("output", "HEADLESS-1", "scale", str(scale))
+                time.sleep(.5)
+                x, y = (int(length / scale) // 2 for length in (1920, 1280))
+                self.ctl("window", "app:newm-test", "press", "100", "100")
+                self.ctl("cursor", str(x), str(y))
+                wanted = tuple(round(length * scale) for length in (x - 10, y - 5, 40, 20))
+                self.wait_for(lambda: self.lit_box() == wanted)
+                self.ctl("window", "app:newm-test", "release", "100", "100")
+                self.wait_for(lambda: self.lit_box() is None)
+
+    def lit_box(self) -> tuple[int, int, int, int] | None:
+        """Around everything which is not black"""
+        width, height, data = self.picture()
+        lines = [data[y * width * 4:(y + 1) * width * 4] for y in range(height)]
+        black = lines[0][:4] * width
+        rows = [y for y in range(height) if lines[y] != black]
+        if not rows:
+            return None
+        columns = [x for x in range(width) if any(lines[y][x * 4:x * 4 + 4] != black[:4] for y in (rows[0], rows[-1]))]
+        return columns[0], rows[0], columns[-1] - columns[0] + 1, rows[-1] - rows[0] + 1
+
     def test_supersample(self) -> None:
         self.configure(CONFIG | {"view": {"corner_radius": 0, "shadow": {"enabled": False}}, "focus": {"enabled": False}})
         self.ctl("update-config")
