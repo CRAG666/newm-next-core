@@ -13,34 +13,18 @@ uniform float cornerradius;
 uniform vec2 halfpixel;
 uniform float offset;
 
-void main() {
-    float x = gl_FragCoord.x;
-    float y = gl_FragCoord.y;
+/* Of the area within the padding, with antialiased corners */
+float coverage() {
+    vec2 first = vec2(padding_l, padding_t), last = vec2(width - padding_r, height - padding_b);
+    if(any(lessThan(gl_FragCoord.xy, first)) || any(greaterThan(gl_FragCoord.xy, last))) return 0.;
+    vec2 corner = max(first + cornerradius - gl_FragCoord.xy, gl_FragCoord.xy - last + cornerradius);
+    if(corner.x <= 0. || corner.y <= 0.) return 1.;
+    return clamp(cornerradius - length(corner) + .5, 0., 1.);
+}
 
-    if(x < padding_l) discard;
-    if(y < padding_t) discard;
-    if(x > width - padding_r) discard;
-    if(y > height - padding_b) discard;
-    if(x < cornerradius + padding_l && y < cornerradius + padding_t){
-        if(length(vec2(x, y) -
-                vec2(cornerradius + padding_l, cornerradius + padding_t)) > cornerradius)
-            discard;
-    }
-    if(x > width - cornerradius - padding_r && y < cornerradius + padding_t){
-        if(length(vec2(x, y) -
-                vec2(width - cornerradius - padding_r, cornerradius + padding_t)) > cornerradius)
-            discard;
-    }
-    if(x < cornerradius + padding_l && y > height - cornerradius - padding_b){
-        if(length(vec2(x, y) -
-                vec2(cornerradius + padding_l, height - cornerradius - padding_b)) > cornerradius)
-            discard;
-    }
-    if(x > width - cornerradius - padding_r && y > height - cornerradius - padding_b){
-        if(length(vec2(x, y) - 
-                    vec2(width - cornerradius - padding_r, height - cornerradius - padding_b)) > cornerradius)
-            discard;
-    }
+void main() {
+    float covered = coverage();
+    if(covered <= 0.) discard;
 
     vec4 sum = texture2D(tex, v_texcoord + vec2(-halfpixel.x * 2.0, 0.0) * offset);
     sum += texture2D(tex, v_texcoord + vec2(-halfpixel.x, halfpixel.y) * offset) * 2.0;
@@ -50,5 +34,5 @@ void main() {
     sum += texture2D(tex, v_texcoord + vec2(halfpixel.x, -halfpixel.y) * offset) * 2.0;
     sum += texture2D(tex, v_texcoord + vec2(0.0, -halfpixel.y * 2.0) * offset);
     sum += texture2D(tex, v_texcoord + vec2(-halfpixel.x, -halfpixel.y) * offset) * 2.0;
-    gl_FragColor = sum / 12.;
+    gl_FragColor = vec4(sum.rgb / 12., 1.) * covered;
 }

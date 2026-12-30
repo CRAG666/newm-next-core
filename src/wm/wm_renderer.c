@@ -599,6 +599,10 @@ static bool compile_shaders(struct wm_renderer* renderer){
 }
 #endif
 
+#ifdef WM_CUSTOM_RENDERER
+static void warm_up(struct wm_renderer* renderer);
+#endif
+
 /* In a process of its own, as the memory of the compiler is only returned when it ends */
 static void fill_shader_cache(struct wm_renderer* renderer, struct wm_server* server){
     pid_t pid = fork();
@@ -689,6 +693,9 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
         bool current = eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, wlr_egl_get_context(egl));
         assert(current);
         wm_upload_init();
+#ifdef WM_CUSTOM_RENDERER
+        if(renderer->mode == WM_RENDERER_CUSTOM) warm_up(renderer);
+#endif
     }
     unset_nvidia_env(nvidia_env_set);
 }
@@ -721,6 +728,34 @@ static bool create_target(GLuint* framebuffer, GLuint* texture, GLenum sized, GL
         *framebuffer = *texture = 0;
     }
     return complete;
+}
+
+/* NVIDIA's driver finishes a shader when it is used first, which would be some frames of the first animation */
+static void warm_up(struct wm_renderer* renderer){
+    GLuint framebuffer, target;
+    if(!create_target(&framebuffer, &target, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 1, 1)) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glViewport(0, 0, 1, 1);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    pixman_region32_t clip;
+    pixman_region32_init_rect(&clip, 0, 0, 1, 1);
+    const struct wlr_box box = { .width = 1, .height = 1 };
+    const struct wlr_fbox whole = { .width = 1., .height = 1. };
+    const float matrix[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+    const uint32_t formats[] = { DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888 }, pixel = 0;
+    const struct wm_renderer_texture_shaders* shaders[] = { renderer->texture_shaders_plain, renderer->texture_shaders_selected };
+    for(int i=0; i<2; i++){
+        struct wlr_texture* texture = wlr_texture_from_pixels(renderer->wlr_renderer, formats[i], sizeof(pixel), 1, 1, &pixel);
+        if(!texture) continue;
+        for(int j=0; j<4; j++) render_subtexture_with_matrix(renderer, shaders[j / 2], &clip, j % 2, texture, &whole, WL_OUTPUT_TRANSFORM_NORMAL, matrix, 1., &box, 0., 0., 0., 0., 0., 0.);
+        wlr_texture_destroy(texture);
+    }
+    pixman_region32_fini(&clip);
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteTextures(1, &target);
 }
 
 /* 10 bits are as large as 8 bits of a texture without alpha, and do not leave steps in smooth areas */
@@ -1264,7 +1299,6 @@ static void bind_blur_source(GLuint texture){
 
 static void begin_upsample(struct wm_renderer* renderer, const GLfloat* texcoord, int radius){
     glUseProgram(renderer->upsample_shader.shader);
-    glDisable(GL_BLEND);
     glVertexAttribPointer(renderer->upsample_shader.pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
     glVertexAttribPointer(renderer->upsample_shader.tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, texcoord);
     glEnableVertexAttribArray(renderer->upsample_shader.pos_attrib);
@@ -1281,6 +1315,7 @@ static void end_upsample(struct wm_renderer* renderer){
 
 /* Only within box, NULL for everything */
 static void set_upsample_target(struct wm_renderer* renderer, int width, int height, const struct wlr_box* box, double corner_radius){
+    (corner_radius > 0. ? glEnable : glDisable)(GL_BLEND);
     glViewport(0, 0, width, height);
     glUniform1f(renderer->upsample_shader.width, width);
     glUniform1f(renderer->upsample_shader.height, height);
