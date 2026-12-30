@@ -2,6 +2,7 @@ import base64
 import itertools
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -10,6 +11,7 @@ import sys
 import time
 import unittest
 import zlib
+from pathlib import Path
 
 from harness import CLIENT, CTL, TIMEOUT, Test
 
@@ -224,6 +226,23 @@ class CoreTest(Test):
         self.assertEqual(self.ctl("output", "HEADLESS-1", "disable", check=False).returncode, 1)
         self.ctl("output", "HEADLESS-1", "scale", "2")
         self.assertEqual([(o["active"], o["scale"]) for o in self.query("outputs")], [(True, 2)])
+
+    def test_help(self) -> None:
+        source = lambda path: (Path(__file__).parent.parent / "src" / path).read_text()
+        tables = [source("newm/actions.c").split("} actions[] = {")[1], source("newm/helpers.c").split("} helpers[] = {")[1],
+                  source("wm/wm_ipc.c").split("} commands[] = {")[1], source("wm/wm_ipc.c").split("} queries[] = {")[1]]
+        names = {name for table in tables for name in re.findall(r'\{ "([a-z_-]+)"', table.split("};")[0])}
+        names |= set(re.findall(r'strcmp\(command, "([a-z-]+)"\)', source("newm/layout.c")))
+        events = set(re.findall(r'[A-Z]+, "([a-z]+)"\)', source("wm/wm_ipc.c").split("#define EVENTS(X)")[1].split("\n")[0]))
+        names -= {"allow-agents", "refuse-agents"}  # newmctl mcp on, off
+        self.assertGreater(len(names), 90)  # Else the source looks different
+        told = set(re.findall(r"[\w-]+", self.ctl("--help").stdout))
+        self.assertEqual((names | events) - told, set())
+        for name in names:
+            self.assertIn(name, self.ctl(name, "-h").stdout)
+        self.assertIn("ctrl+shift", self.ctl("window", "--help").stdout)
+        self.assertNotIn("window", self.ctl("clipboard", "-h").stdout)
+        self.assertIn("no command nonsense", self.ctl("nonsense", "-h", check=False).stderr)
 
     def test_mcp_switch(self) -> None:
         status = lambda: self.ctl("mcp", "status").stdout.strip()

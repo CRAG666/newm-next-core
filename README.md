@@ -27,7 +27,7 @@ The tests run without a display.
 
 ## newmctl
 
-Queries and controls a running newm, `newmctl --help` lists everything:
+Queries and controls a running newm, `newmctl --help` lists everything, `newmctl window --help` what there is to know about a single command:
 
 ```
 newmctl outputs                                      # also: newmctl -t get_outputs

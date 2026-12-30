@@ -14,8 +14,10 @@
 
 #define MAX_WORDS 64
 
+/* An entry are lines beginning with two spaces, and what is further to the right below. Its names are before the next two spaces. See print_help */
 static const char usage[] =
     "Usage: newmctl [options] <query or command> [<argument> ..]\n"
+    "       newmctl <query or command> --help\n"
     "\n"
     "Options:\n"
     "  -j, --json             Print JSON, even on a terminal\n"
@@ -24,7 +26,8 @@ static const char usage[] =
     "  -q, --quiet            Print nothing but errors\n"
     "  -b, --batch            Arguments are several requests separated by ';'\n"
     "  -m, --monitor          Subscribe until interrupted instead of exiting after the first event\n"
-    "  -t, --type <type>      Like swaymsg: command, subscribe, get_outputs, get_inputs, ..\n"
+    "  -t, --type <type>      Like swaymsg: command, subscribe, get_outputs, get_inputs, get_tree, get_workspaces, get_seats,\n"
+    "                         get_bindings, get_layer_surfaces, get_version\n"
     "  -i, --instance <pid>   Process id of newm, see 'newmctl instances'\n"
     "  -s, --socket <path>    Default is $NEWMCTL_SOCKET, or else the only instance running\n"
     "  -v, --version\n"
@@ -34,22 +37,25 @@ static const char usage[] =
     "  outputs                Monitors and their modes\n"
     "  windows                Windows, topmost first\n"
     "  active-window          Window with keyboard focus\n"
-    "  workspaces\n"
+    "  workspaces             What is visible of each, its windows and outputs\n"
     "  layers                 Bars, backgrounds, notifications, ..\n"
     "  inputs                 Keyboards, pointers, tablets\n"
-    "  seats\n"
+    "  seats                  Which input devices belong together\n"
     "  cursor                 Position of the pointer\n"
     "  binds                  Key bindings\n"
     "  locked                 Whether the session is locked\n"
-    "  version\n"
+    "  version                Of the newm running, its pid and display\n"
     "  instances              All newm running\n"
-    "  get <name>             Any other one, e.g. provided by the frontend\n"
+    "  get agents             Whether agents may use the desktop, see mcp\n"
     "\n"
-    "Commands:\n"
+    "Devices, windows and agents:\n"
     "  output <name> <setting> ..\n"
     "      enable | disable | power on|off|toggle | mode <width>x<height>[@<rate>] | scale <factor> |\n"
     "      position <x> <y> | transform <transform> | adaptive-sync on|off|toggle\n"
+    "      <name> is one of 'newmctl outputs', the description of the monitor, or active: the one in use\n"
+    "      <transform> is normal, 90, 180, 270, flipped, flipped-90, flipped-180 or flipped-270\n"
     "      Several settings are applied at once. Valid until the configuration is reloaded.\n"
+    "      E.g. newmctl output eDP-1 mode 1920x1080@60 scale 1.5\n"
     "  output <name>|active click|hover|scroll|press|release <x> <y> ..\n"
     "      As for a window, but at a pixel of the screen: For whatever is to be seen there\n"
     "  keyboard type <text> | key <key>[+<key> ..] .. | focus\n"
@@ -67,7 +73,13 @@ static const char usage[] =
     "      layout next|prev|<index> | tap on|off | natural-scroll on|off | focus-follows-mouse on|off |\n"
     "      xkb-model | xkb-layout | xkb-variant | xkb-options <value>\n"
     "  cursor <x> <y>         Move the pointer\n"
-    "  subscribe <event> ..   window, workspace, output, input, lock, program, shutdown\n"
+    "  clipboard <file> | rest\n"
+    "      <file>: Write the text which has been copied into this file or pipe. It has to exist, and is not emptied before\n"
+    "      rest: Milliseconds since something has been copied, at most 1000000\n"
+    "      E.g. f=$(mktemp); newmctl clipboard \"$f\"; sleep .1; cat \"$f\"\n"
+    "  subscribe <event> ..   Wait for one of these events and print it, with --monitor all of them until interrupted\n"
+    "      window, workspace, output, input, lock: Something has changed there, and what it is like now\n"
+    "      agents: The user has allowed or refused agents to use the desktop. shutdown: newm ends\n"
     "      program: What has been started by spawn, which prints the pid, has ended with this status\n"
     "  screenshot <file> [<window>|output:<name>]\n"
     "      PNG of the screen or of a window, visible or not. - is the standard output\n"
@@ -75,9 +87,108 @@ static const char usage[] =
     "  wait <text> [<seconds>]  Until there is a window whose title or app_id contains the text\n"
     "  mcp                    Server of the Model Context Protocol at standard input and output, for agents\n"
     "  mcp on|off|toggle|status  Whether agents may use it, off by default. Turning it on needs your password\n"
-    "  eval <code>            Run code in the configuration, e.g. 'newm.views()'\n"
-    "  dispatch <command> ..  Skip the queries, for commands of the frontend named like one\n"
-    "  Everything else is up to the frontend, e.g. lock, update-config, overview, terminate\n";
+    "\n"
+    "Where to look at. <columns> <rows> are the direction: 1 is right or down, -1 left or up\n"
+    "  move <columns> <rows>              Focus the next window there, or the next block from afar\n"
+    "  move_in_stack [<n>]                Focus the next of the windows on top of each other\n"
+    "  move_next_view [<n>] [false]       Focus the next window. false: of all workspaces, not of this one only\n"
+    "  move_workspace [<n>]               Go to the next output\n"
+    "  go_to_next_block [<n>]             Focus the next block\n"
+    "  focus_view <id>                    Focus this window\n"
+    "  focus_mark <name>                  Focus the window with this mark\n"
+    "  jump [all|tiled|floating|scratchpad] [false]\n"
+    "                                     Focus a window by typing its label, by default one of those in sight. false: only this workspace\n"
+    "  basic_move <columns> <rows>        Move the view without changing the focus\n"
+    "  basic_scale <n>                    Zoom out by 1, or in by -1\n"
+    "  toggle_overview [true]             Show all windows. true: of this workspace only\n"
+    "\n"
+    "The focused window\n"
+    "  move_focused_view <columns> <rows>     Move the window, or its block from afar\n"
+    "  resize_focused_view <columns> <rows>   Resize the window, or merge its block with the next one from afar\n"
+    "  change_focused_view_workspace [<n>]    Take the window to the next output\n"
+    "  toggle_focused_view_floating           Take the window off the wall, or put it back\n"
+    "  toggle_fullscreen [true|false]         Fullscreen or not, by default the opposite of what it is\n"
+    "  pin_focused_view left|right            Keep the window at this edge of the screen. The same once more undoes it\n"
+    "  swallow_focused_view                   Show the terminal it was started from in its place\n"
+    "  close_focused_view                     Close the focused window\n"
+    "  close_view <id>                        Close this window\n"
+    "\n"
+    "Any window, by default the focused one\n"
+    "  mark <name> [<id>]                 Give the window a mark. There is only one window with it\n"
+    "  toggle_mark <name> [<id>]          Give the window this mark, or remove it\n"
+    "  unmark <name>                      Remove this mark\n"
+    "  unmark \"\" [<id>]                   Remove all marks of a window\n"
+    "  move_to_scratchpad [<id>]          Hide the window until it is needed, see toggle_scratchpad\n"
+    "  toggle_scratchpad [<id>]           Show the next hidden window, or this one, or hide it again\n"
+    "  arrange <windows>                  Move and resize several windows at once, in tiles. What is left out does not change:\n"
+    "                                     '[{\"id\": 1, \"i\": 0, \"j\": 0, \"w\": 2, \"h\": 1}, {\"id\": 2, \"tiled\": false}]'\n"
+    "\n"
+    "Blocks of windows, about the one of the focused window\n"
+    "  group_focused_view                 Put the window into a block of its own\n"
+    "  merge_focused_block <columns> <rows>  Merge the block with the next one there\n"
+    "  dissolve_focused_block             Remove the block, its windows stay\n"
+    "  name-block [<name>]                Name the block, or remove the name\n"
+    "  color-block <color>                Color of the block, e.g. '#ff8800'\n"
+    "\n"
+    "Session\n"
+    "  lock [anim] [dim]                  Lock the screen, with an animation or dimmed\n"
+    "  ensure_locked [true|false] [true|false]  Lock the screen, with an animation (default true) and dimmed (default false)\n"
+    "  unlock                             Unlock the screen, if the lock screen is broken. Only with enable_unlock_command\n"
+    "  inhibit-idle | finish-inhibit-idle    Neither dim, lock nor suspend, until the second one\n"
+    "  inhibit_idle [true|false]          Neither dim, lock nor suspend, until it is false\n"
+    "  terminate                          End newm, and all programs in it\n"
+    "\n"
+    "Programs\n"
+    "  spawn <command> ..                 Run it in a shell, prints the pid\n"
+    "  launcher <command> ..              Run it in a shell and close the launcher\n"
+    "  launch_app <command>               Like launcher, the command is a single argument\n"
+    "  enter_launcher_overlay             Open the launcher\n"
+    "  close-launcher                     Close the launcher\n"
+    "  launcher-entries                   What the configuration has for the launcher\n"
+    "  start-panel <panel> [<command>]    lock, launcher, bar, top_bar or bottom_bar: Start this one instead of that of the configuration.\n"
+    "                                     Without a command the one of newm, which has a lock and a launcher\n"
+    "  emit <name> [<argument>]           Send an event to the desktop shell, tells whether there is one\n"
+    "\n"
+    "Configuration\n"
+    "  update-config                      Load the configuration again\n"
+    "  config                             Print all options of the configuration in use\n"
+    "  set <options>                      Change options until the configuration is loaded again: '{\"view\": {\"padding\": 20}}'\n"
+    "  press_binding <keys>               Do what this key binding does, e.g. \"L-y r\". See binds\n"
+    "  eval <code>                        Run code in the configuration, e.g. 'newm.views()'\n"
+    "\n"
+    "Information as JSON, the way the configuration gets it\n"
+    "  views [<workspace>]                Windows. The first workspace is 0\n"
+    "  tiles | floats | panels [<workspace>]  Windows on the wall, floating ones, or those of the desktop shell\n"
+    "  dispatch workspaces | outputs      The way the configuration gets them, the queries tell something else\n"
+    "  find_focused_view                  The focused window\n"
+    "  current-window-title               Title of the focused window\n"
+    "  get_active_workspace               Number of the one with the pointer\n"
+    "  is_locked                          Whether the session is locked\n"
+    "  debug                              Everything newm knows about its windows\n"
+    "\n"
+    "Others\n"
+    "  open-virtual-output <name> | close-virtual-output <name>\n"
+    "                                     An output without a monitor, e.g. to share it\n"
+    "  clean                              Forget windows which are gone, if there is something left of them because of an error\n"
+    "  pactl_volume <sink> <percent>      Change the volume, e.g. 0 -5\n"
+    "  pactl_mute <sink>                  Mute the sink, or undo that, e.g. 0\n"
+    "  dispatch <command> ..              Run a command which is named like a query\n"
+    "\n"
+    "Other names for the same\n"
+    "  overview                           Same as toggle_overview\n"
+    "  fullscreen                         Same as toggle_fullscreen, without an argument\n"
+    "  focus-view <id>                    Same as focus_view\n"
+    "  close-view <id>                    Same as close_view\n"
+    "  name_block <name>                  Same as name-block, the name is a single argument\n"
+    "  color_block <color>                Same as color-block\n"
+    "  start_panel <panel> [<command>]    Same as start-panel, the command is a single argument\n"
+    "  update_config                      Same as update-config\n"
+    "  open_virtual_output <name>         Same as open-virtual-output\n"
+    "  close_virtual_output <name>        Same as close-virtual-output\n"
+    "\n"
+    "Only in the configuration\n"
+    "  after, cancel, every, exec, on, backlight_new, backlight_get, backlight_set, backlight_callback, wob_new, wob_display\n"
+    "      They need a function or an object, see doc/actions.md. Possible by eval\n";
 
 enum format { FORMAT_AUTO, FORMAT_PRETTY, FORMAT_JSON, FORMAT_RAW, FORMAT_QUIET };
 
@@ -390,6 +501,34 @@ static char* translate_type(const char* type){
     return name;
 }
 
+/*
+ * Help for a single command
+ */
+static bool is_named(const char* line, size_t length, const char* name){
+    const char* end = memmem(line, length, "  ", 2);
+    if(end) length = end - line;
+    for(size_t at=0; at<length;){
+        size_t n = strcspn(line + at, " ,\n");
+        if(n == strlen(name) && !strncmp(line + at, name, n)) return true;
+        at += n + 1;
+    }
+    return false;
+}
+
+static int print_help(const char* name){
+    bool is_wanted = false, found = false;
+    for(const char* line = strstr(usage, "\nQueries:") + 1; *line;){
+        size_t length = strcspn(line, "\n");
+        size_t indent = strspn(line, " ");
+        if(indent <= 2) is_wanted = indent == 2 && is_named(line + 2, length - 2, name);
+        if(is_wanted) printf("%.*s\n", (int)length, line);
+        found |= is_wanted;
+        line += length + 1;
+    }
+    if(!found) die("There is no command %s, see newmctl --help", name);
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char** argv){
     static const struct option options[] = {
         { "json", no_argument, NULL, 'j' },
@@ -431,6 +570,7 @@ int main(int argc, char** argv){
 
     size_t n_words = argc - optind;
     char** words = argv + optind;
+    if(n_words == 2 && !type && !is_batch && (!strcmp(words[1], "-h") || !strcmp(words[1], "--help"))) return print_help(words[0]);
     bool is_subscribe = false;
     char* query[] = { "get", type };
     if(type && !strcmp(type, "subscribe")){
