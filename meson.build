@@ -140,7 +140,7 @@ newm_core = shared_library(
     include_directories: incs,
     dependencies: deps,
     c_args: '-DNEWM_CORE_VERSION="@0@"'.format(meson.project_version()),
-    link_args: '-Wl,--wrap=glCompileShader,--wrap=glGetShaderiv,--wrap=glLinkProgram,--wrap=glTexImage2D,--wrap=glTexSubImage2D,--wrap=glGetIntegerv,--wrap=xcursor_load_theme',
+    link_args: '-Wl,--wrap=glCompileShader,--wrap=glGetShaderiv,--wrap=glLinkProgram,--wrap=glTexImage2D,--wrap=glTexSubImage2D,--wrap=glGetIntegerv,--wrap=xcursor_load_theme,--wrap=wlr_drm_syncobj_timeline_check,--wrap=wlr_drm_syncobj_timeline_waiter_init',
     install: true,
 )
 

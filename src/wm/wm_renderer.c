@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <assert.h>
+#include <drm.h>
 #include <drm_fourcc.h>
 #include <errno.h>
 #include <glob.h>
@@ -12,6 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <wayland-server.h>
+#include <wlr/render/drm_syncobj.h>
 #include <wlr/render/egl.h>
 #include <wlr/render/gles2.h>
 #include <wlr/render/pixman.h>
@@ -22,6 +24,7 @@
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
 
+#include "wm/wm.h"
 #include "wm/wm_output.h"
 #include "wm/wm_icc.h"
 #include "wm/wm_renderer.h"
@@ -1017,24 +1020,27 @@ bool wm_renderer_submit_pass(struct wm_renderer* renderer, struct wlr_render_pas
     return success;
 }
 
-#ifdef WM_CUSTOM_RENDERER
-/* Only the GPU does, before anything drawn from now on */
-static void wait_for_client(struct wm_renderer* renderer, struct wlr_surface* surface){
-    struct wlr_render_texture_options options = { 0 };
-    wm_renderer_sync_surface(renderer, surface, &options);
-    bool ready = false;
-    if(!options.wait_timeline || (wlr_drm_syncobj_timeline_check(options.wait_timeline, options.wait_point, 0, &ready) && ready)) return;
-
-    int fence = wlr_drm_syncobj_timeline_export_sync_file(options.wait_timeline, options.wait_point);
-    if(fence < 0) return;
-    struct wlr_egl* egl = wlr_gles2_renderer_get_egl(renderer->wlr_renderer);
-    EGLSyncKHR sync = wlr_egl_create_sync(egl, fence);
-    close(fence);
-    if(sync == EGL_NO_SYNC_KHR) return;
-    wlr_egl_wait_sync(egl, sync);
-    wlr_egl_destroy_sync(egl, sync);
+/*
+ * What a client commits is only applied once its GPU work is done, the one before stays on the screen until then. By itself wlroots
+ * only waits for there to be a fence, and everything else on the output would have to wait for the slowest client.
+ *
+ * Our own timeline is different, all of its fences are to be passed on right away
+ */
+static bool is_of_client(const struct wlr_drm_syncobj_timeline* timeline, uint32_t flags){
+    return timeline != get_wm()->server->wm_renderer->timeline && flags == DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE;
 }
-#endif
+
+bool __real_wlr_drm_syncobj_timeline_check(struct wlr_drm_syncobj_timeline* timeline, uint64_t point, uint32_t flags, bool* ready);
+bool __wrap_wlr_drm_syncobj_timeline_check(struct wlr_drm_syncobj_timeline* timeline, uint64_t point, uint32_t flags, bool* ready){
+    return __real_wlr_drm_syncobj_timeline_check(timeline, point, is_of_client(timeline, flags) ? DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT : flags, ready);
+}
+
+bool __real_wlr_drm_syncobj_timeline_waiter_init(struct wlr_drm_syncobj_timeline_waiter* waiter, struct wlr_drm_syncobj_timeline* timeline, uint64_t point,
+        uint32_t flags, struct wl_event_loop* loop, wlr_drm_syncobj_timeline_ready_callback callback);
+bool __wrap_wlr_drm_syncobj_timeline_waiter_init(struct wlr_drm_syncobj_timeline_waiter* waiter, struct wlr_drm_syncobj_timeline* timeline, uint64_t point,
+        uint32_t flags, struct wl_event_loop* loop, wlr_drm_syncobj_timeline_ready_callback callback){
+    return __real_wlr_drm_syncobj_timeline_waiter_init(waiter, timeline, point, is_of_client(timeline, flags) ? 0 : flags, loop, callback);
+}
 
 bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer, bool displayed) {
     /* If using GLES2, this makes the context current until submit */
@@ -1242,7 +1248,7 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
     if(pixman_region32_not_empty(&clip)){
         float matrix[9];
         wlr_matrix_project_box(matrix, box, WL_OUTPUT_TRANSFORM_NORMAL, renderer->output_matrix);
-        if(surface) wait_for_client(renderer, surface);
+        if(surface) wm_renderer_sync_surface(renderer, surface, &(struct wlr_render_texture_options){ 0 });
 
         /* Most of it is nothing but a copy. Only the corners have to be looked at closely */
         struct wlr_box visible;
