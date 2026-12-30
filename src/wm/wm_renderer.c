@@ -626,6 +626,7 @@ static void fill_shader_cache(struct wm_renderer* renderer, struct wm_server* se
 }
 
 #define MAX_KEPT_FENCES 131072 // 2 MB
+#define MAX_KEPT_FENCES_RELUCTANT (4 * MAX_KEPT_FENCES)
 
 static void make_current(struct wm_renderer* renderer){
     struct wlr_egl* egl = wlr_gles2_renderer_get_egl(renderer->wlr_renderer);
@@ -976,8 +977,9 @@ struct wlr_render_pass* wm_renderer_begin_pass(struct wm_renderer* renderer, str
     });
 }
 
-bool wm_renderer_release_fences(struct wm_renderer* renderer){
-    if(!renderer->timeline || renderer->point - renderer->released_point < MAX_KEPT_FENCES || !wlr_renderer_is_gles2(renderer->wlr_renderer)) return false;
+bool wm_renderer_release_fences(struct wm_renderer* renderer, bool reluctant){
+    uint64_t kept = renderer->point - renderer->released_point;
+    if(!renderer->timeline || kept < (reluctant ? MAX_KEPT_FENCES_RELUCTANT : MAX_KEPT_FENCES) || !wlr_renderer_is_gles2(renderer->wlr_renderer)) return false;
     renderer->released_point = renderer->point;
     const char* vendor = (const char*)glGetString(GL_VENDOR);
     if(!vendor || !strstr(vendor, "NVIDIA")) return false;
