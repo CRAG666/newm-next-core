@@ -797,8 +797,9 @@ bool wm_remote_run_at_output(struct wm_output* output, size_t argc, const char**
 bool wm_remote_read_clipboard(struct wm_server* server, size_t argc, const char** argv, char** message){
     static const char* const types[] = { "text/plain;charset=utf-8", "UTF8_STRING", "text/plain" };
     struct wlr_data_source* source = server->wm_seat->wlr_seat->selection_source;
-    if(argc != 1) return fail(message, "Expected clipboard <file>");
+    if(argc != 1) return fail(message, "Expected clipboard <file>|rest");
     if(is_locked(server)) return fail(message, "The session is locked");
+    if(!strcmp(argv[0], "rest")) return describe_rest(server->wm_seat->copied_msec, message);
     for(size_t i=0; source && i<sizeof(types) / sizeof(types[0]); i++){
         char** offered;
         wl_array_for_each(offered, &source->mime_types){

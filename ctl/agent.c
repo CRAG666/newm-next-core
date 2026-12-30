@@ -20,6 +20,8 @@
 #define PICTURE_SIDE 1568 // Larger ones are scaled down by models on their own, coordinates would not match any more
 #define SETTLE_INTERVAL 120 // ms without any change, also for programs to react
 #define SETTLE_LIMIT 1500 // ms, for what never stops moving
+#define STILL_SECONDS .4 // Until something is taken as loaded: Between two changes meanwhile it is less, between those of a blinking cursor more
+#define LOOK_INTERVAL 100 // ms, windows out of sight only draw when they are looked at
 #define WAIT_SECONDS 15
 #define MAX_WAIT_SECONDS 120
 #define REACTION_SECONDS 1. // Until a window has the focus, or is gone
@@ -34,6 +36,7 @@
 #define MAX_WORDS 32
 #define MAX_COPIED (1 << 20)
 #define COPY_TIMEOUT 2000 // ms
+#define COPY_SECONDS 1. // Until a program has copied what it was told to
 
 static void sleep_msec(int msec){
     nanosleep(&(struct timespec){ .tv_sec = msec / 1000, .tv_nsec = msec % 1000 * 1000000L }, NULL);
@@ -432,12 +435,15 @@ enum { PARSE_ERROR = -32700, INVALID_REQUEST = -32600, UNKNOWN_METHOD = -32601, 
     "Windows are tiles on an endless wall, the screen shows a part of it. There are two ways to use them. Like a person: 'screenshot' shows the screen, " \
     "'click', 'scroll' and 'drag' are at the pixels of that picture, 'type' and 'key' go to what has the focus, and shortcuts of the desktop work, see 'state' with binds. " \
     "Or with the id of a window: This works even if it is not visible, and the pixels are those of the screenshot of that window. " \
-    "Prefer the keyboard where it is quicker. Pass screenshot: true to see the result of an action right away. If the program is still busy, look again by 'wait' with a second " \
-    "or two and screenshot: true, instead of waiting for long without looking. Look at the result before you tell that something is done. " \
+    "Prefer the keyboard where it is quicker. Pass screenshot: true to see the result of an action right away. If you know already what to do next, pass all of it to 'steps' at once. " \
+    "After what takes a moment, e.g. loading a page, 'wait' with change: true. If a picture shows that the program is still busy, wait a second or two and look again. Look at the result before you tell that something is done. " \
     "Lists are in TOON: The header has the number of rows and the names of the columns. " \
     "The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened."
 
+static double acted_at; // When a tool which changes something has been called last
+
 struct call {
+    const char* path; // Of the socket
     struct connection* connection;
     struct json_object* arguments;
     struct json_object* content;
@@ -678,7 +684,31 @@ static bool run_open(struct call* call){
     return window && add_window(call, window);
 }
 
+/* Counts from the last action on, as it is possibly over already */
+static bool wait_for_change(struct call* call){
+    double end = now_seconds() + seconds_of(call);
+    struct json_object* rest;
+    while(command(call->connection, 3, (const char*[]){ call->kind, call->target, "rest" }, &rest, &call->error)){
+        double now = now_seconds(), still = json_object_get_int(rest) / 1000.;
+        bool has_changed = now - still > acted_at;
+        json_object_put(rest);
+        if(has_changed && still >= STILL_SECONDS) return finish_with(call, "Done");
+        if(now >= end && has_changed) return finish_with(call, "It has changed, and still does");
+        if(now >= end){
+            call->error = strdup("Nothing has changed since the last action");
+            return false;
+        }
+        sleep_msec(LOOK_INTERVAL);
+    }
+    return false;
+}
+
 static bool run_wait(struct call* call){
+    if(json_object_get_boolean(get(call->arguments, "change"))){
+        if(!get(call->arguments, "text")) return aim(call) && wait_for_change(call);
+        call->error = strdup("Expected either text or change");
+        return false;
+    }
     if(!get(call->arguments, "text")){
         sleep_msec(seconds_of(call) * 1000);
         return finish(call, aim(call));
@@ -797,7 +827,22 @@ static bool run_key(struct call* call){
         use_keyboard(call, "key", n, keys, n > 0 && (!strcasecmp(keys[n - 1], "enter") || !strcasecmp(keys[n - 1], "Return")));
 }
 
+/* Whether it is from after the last action, programs need a moment for it */
+static bool wait_for_copy(struct call* call, bool* is_new){
+    struct json_object* rest;
+    while(command(call->connection, 2, (const char*[]){ "clipboard", "rest" }, &rest, &call->error)){
+        double now = now_seconds();
+        *is_new = now - json_object_get_int(rest) / 1000. > acted_at;
+        json_object_put(rest);
+        if(*is_new || now > acted_at + COPY_SECONDS) return true;
+        sleep_msec(FOCUS_INTERVAL);
+    }
+    return false;
+}
+
 static bool run_clipboard(struct call* call){
+    bool is_new;
+    if(!wait_for_copy(call, &is_new)) return false;
     char* path;
     if(asprintf(&path, "%s/newm-clipboard-%d", get_runtime_dir(), (int)getpid()) < 0) die("Out of memory");
     unlink(path);
@@ -815,6 +860,7 @@ static bool run_clipboard(struct call* call){
     if(!copied) return false;
     copied[size] = '\0';
     add_text(call, copied);
+    if(!is_new) add_text(call, "This had been copied before your last action already");
     free(copied);
     return true;
 }
@@ -866,6 +912,8 @@ static bool run_action(struct call* call){
     return !wants_picture(call) || add_picture_of(call, "output", "active", true);
 }
 
+static bool run_steps(struct call* call);
+
 #define WINDOW "\"window\": {\"type\": \"integer\", \"description\": \"id of a window or layer\"}"
 #define POINT "\"x\": {\"type\": \"number\", \"description\": \"Pixels of the screenshot, from the left\"}, " \
     "\"y\": {\"type\": \"number\", \"description\": \"From the top\"}"
@@ -895,8 +943,10 @@ static const struct tool {
             "whole picture\"}", ""), true, run_screenshot },
     { "open", "Run a shell command, e.g. a program, and wait for its window. Returns the window.",
         SCHEMA("\"command\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, "\"command\""), false, run_open },
-    { "wait", "Wait until the title or app_id of a window contains the text, e.g. for something to be loaded. Without text just wait. With window only for that one.",
-        SCHEMA(WINDOW ", \"text\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, ""), true, run_wait },
+    { "wait", "Wait until the title or app_id of a window contains the text, with window only for that one. "
+        "Or with change: true until the window, or the screen without window, has changed since your last action and is still again, e.g. a page is loaded. "
+        "With neither of them just wait.",
+        SCHEMA(WINDOW ", \"text\": {\"type\": \"string\"}, \"change\": {\"type\": \"boolean\"}, " SECONDS ", " SCREENSHOT, ""), true, run_wait },
     { "click", "Click on what is at x, y of the last screenshot: Of the screen without window, or else of that window. This focuses it, "
         "the pointer of the user is not moved.",
         SCHEMA(WHERE ", \"button\": {\"type\": \"string\", \"enum\": [\"left\", \"right\", \"middle\"]}, \"count\": {\"type\": \"integer\", "
@@ -914,7 +964,7 @@ static const struct tool {
         "Without window it is like the real keyboard: Shortcuts of the desktop work, as the tool state with binds lists them, e.g. [\"L-space\"] "
         "(the same as [\"super+space\"]), and everything else goes to what has the focus. With window only that one gets them.",
         SCHEMA(WINDOW ", \"keys\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, " SCREENSHOT, "\"keys\""), false, run_key },
-    { "clipboard", "Read the text which has been copied, e.g. after key [\"ctrl+a\", \"ctrl+c\"]: More exact than reading it from a picture.",
+    { "clipboard", "Read the text which has been copied, e.g. after key [\"ctrl+a\", \"ctrl+c\"]: More exact than reading it from a picture. Tells if it is from before your last action.",
         SCHEMA("", ""), true, run_clipboard },
     { "arrange", "Move and resize any number of windows at once. Those not mentioned stay where they are, windows on the same tile are stacked. "
         "Returns all windows, as empty rows and columns are removed.",
@@ -936,6 +986,12 @@ static const struct tool {
         "name-block <name>, update_config (load the configuration again). screenshot is one of the whole screen.",
         SCHEMA(WINDOW ", " SCREENSHOT ", \"name\": {\"type\": \"string\"}, \"arguments\": {\"type\": \"array\", \"items\": {\"type\": [\"string\", \"number\"]}}",
             "\"name\""), false, run_action },
+    { "steps", "Call several of these tools one after the other, much quicker than one by one. A step is the name of the tool together with its arguments, e.g. to read a page: "
+        "[{\"tool\": \"key\", \"window\": 1, \"keys\": [\"ctrl+l\"]}, {\"tool\": \"type\", \"window\": 1, \"text\": \"example.com\\n\"}, "
+        "{\"tool\": \"wait\", \"window\": 1, \"change\": true}, {\"tool\": \"key\", \"window\": 1, \"keys\": [\"ctrl+a\", \"ctrl+c\"]}, {\"tool\": \"clipboard\"}]. "
+        "Stops at the first one which fails and tells which. Returns what each of them tells, but only the last picture.",
+        SCHEMA("\"steps\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"tool\": {\"type\": \"string\"}}, "
+            "\"required\": [\"tool\"]}}", "\"steps\""), false, run_steps },
 };
 #define N_TOOLS (sizeof(tools) / sizeof(tools[0]))
 
@@ -977,33 +1033,95 @@ static struct json_object* new_result(void){
     return result;
 }
 
-static struct json_object* call_tool(const char* path, const struct tool* tool, struct json_object* arguments, struct picture* picture){
-    struct json_object* none = json_object_new_object();
+static const struct tool* find_tool(const char* name){
+    for(size_t i=0; i<N_TOOLS; i++) if(!strcmp(tools[i].name, name)) return &tools[i];
+    return NULL;
+}
+
+/* content also gets why it has failed */
+static bool run_tool(const char* path, const struct tool* tool, struct json_object* arguments, struct json_object* content, struct picture* picture){
     struct json_object* schema = parse_constant(tool->schema);
-    struct call call = { .arguments = arguments ? arguments : none, .content = json_object_new_array(), .scale = 1. };
-    call.error = check_arguments(call.arguments, schema);
+    struct call call = { .path = path, .arguments = arguments, .content = content, .scale = 1. };
+    call.error = check_arguments(arguments, schema);
     bool success = false;
     if(!call.error){
         /* Each time, as newm may have been restarted */
         const char* error;
         struct connection connection = { .fd = connect_to(path, &error) };
         call.connection = &connection;
-        if(connection.fd >= 0){
-            if(is_allowed(&connection)) success = (*tool->run)(&call);
-            else call.error = strdup("The user has turned this off");
-            close_connection(&connection);
-        }else{
+        if(connection.fd < 0){
             call.error = strdup(error);
+        }else{
+            if(is_allowed(&connection)){
+                if(!tool->reads_only) acted_at = now_seconds();
+                success = (*tool->run)(&call);
+            }else call.error = strdup("The user has turned this off");
+            close_connection(&connection);
         }
     }
     *picture = call.picture;
     if(!success) add_text(&call, call.error ? call.error : "Failed");
     free(call.error);
     json_object_put(schema);
+    return success;
+}
+
+/* There is only place for one in a reply */
+static void drop_picture(struct call* call){
+    if(!call->picture.file) return;
+    fclose(call->picture.file);
+    call->picture.file = NULL;
+    for(size_t i=json_object_array_length(call->content); i-- > 0;){
+        if(!strcmp(text(json_object_array_get_idx(call->content, i), "type"), "image")) json_object_array_del_idx(call->content, i, 1);
+    }
+}
+
+static bool run_step(struct call* call, size_t number, struct json_object* step){
+    const char* name = text(step, "tool");
+    const struct tool* tool = find_tool(name);
+    if(!tool){
+        if(asprintf(&call->error, "There is no tool %s for step %zu", name, number) < 0) die("Out of memory");
+        return false;
+    }
+    struct json_object* arguments = json_object_new_object(), *content = json_object_new_array();
+    json_object_object_foreach(step, key, value) if(strcmp(key, "tool")) json_object_object_add(arguments, key, json_object_get(value));
+    struct picture picture;
+    bool success = run_tool(call->path, tool, arguments, content, &picture);
+    for(size_t i=0; i<json_object_array_length(content); i++){
+        struct json_object* item = json_object_array_get_idx(content, i);
+        if(strcmp(text(item, "type"), "text")) continue;
+        char* told;
+        if(asprintf(&told, "%zu %s: %s", number, name, text(item, "text")) < 0) die("Out of memory");
+        add_text(call, told);
+        free(told);
+    }
+    if(picture.file){
+        drop_picture(call);
+        add_picture(call, picture);
+    }
+    json_object_put(content);
+    json_object_put(arguments);
+    return success;
+}
+
+static bool run_steps(struct call* call){
+    struct json_object* steps = get(call->arguments, "steps");
+    size_t n = json_object_array_length(steps);
+    for(size_t i=0; i<n; i++){
+        if(run_step(call, i + 1, json_object_array_get_idx(steps, i))) continue;
+        if(!call->error && asprintf(&call->error, "Step %zu of %zu has failed, there was nothing done after it", i + 1, n) < 0) die("Out of memory");
+        return false;
+    }
+    return true;
+}
+
+static struct json_object* call_tool(const char* path, const struct tool* tool, struct json_object* arguments, struct picture* picture){
+    struct json_object* none = json_object_new_object(), *content = json_object_new_array();
+    bool success = run_tool(path, tool, arguments ? arguments : none, content, picture);
     json_object_put(none);
 
     struct json_object* result = new_result();
-    json_object_object_add(result, "content", call.content);
+    json_object_object_add(result, "content", content);
     json_object_object_add(result, "isError", json_object_new_boolean(!success));
     return result;
 }
@@ -1171,13 +1289,9 @@ static struct json_object* handle(const char* path, const char* method, struct j
     if(!strcmp(method, "tools/call")){
         const char* name = text(params, "name");
         struct json_object* arguments = get(params, "arguments");
-        for(size_t i=0; i<N_TOOLS; i++){
-            if(strcmp(tools[i].name, name)) continue;
-            if(!arguments || json_object_is_type(arguments, json_type_object)) return call_tool(path, &tools[i], arguments, picture);
-            *error = new_error(INVALID_PARAMS, "arguments have to be an object", NULL);
-            return NULL;
-        }
-        *error = new_error(INVALID_PARAMS, "Unknown tool", NULL);
+        const struct tool* tool = find_tool(name);
+        if(tool && (!arguments || json_object_is_type(arguments, json_type_object))) return call_tool(path, tool, arguments, picture);
+        *error = new_error(INVALID_PARAMS, tool ? "arguments have to be an object" : "Unknown tool", NULL);
         return NULL;
     }
     *error = new_error(UNKNOWN_METHOD, "Unknown method", NULL);

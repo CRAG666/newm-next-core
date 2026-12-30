@@ -57,6 +57,12 @@ static void handle_request_set_selection(struct wl_listener* listener, void* dat
     wlr_seat_set_selection(seat->wlr_seat, event->source, event->serial);
 }
 
+/* Also by programs like wl-copy, which do not request it */
+static void handle_set_selection(struct wl_listener* listener, void* data){
+    struct wm_seat* seat = wl_container_of(listener, seat, set_selection);
+    if(seat->wlr_seat->selection_source) seat->copied_msec = wm_now_msec();
+}
+
 static void handle_request_set_primary_selection(struct wl_listener* listener, void* data){
     struct wm_seat* seat = wl_container_of(listener, seat, request_set_primary_selection);
     struct wlr_seat_request_set_primary_selection_event* event = data;
@@ -192,6 +198,9 @@ void wm_seat_init(struct wm_seat* seat, struct wm_server* server, struct wm_layo
     seat->request_set_selection.notify = handle_request_set_selection;
     wl_signal_add(&seat->wlr_seat->events.request_set_selection, &seat->request_set_selection);
 
+    seat->set_selection.notify = handle_set_selection;
+    wl_signal_add(&seat->wlr_seat->events.set_selection, &seat->set_selection);
+
     seat->request_set_primary_selection.notify = handle_request_set_primary_selection;
     wl_signal_add(&seat->wlr_seat->events.request_set_primary_selection, &seat->request_set_primary_selection);
 
@@ -218,6 +227,7 @@ void wm_seat_destroy(struct wm_seat* seat) {
     wl_list_remove(&seat->request_start_drag.link);
     wl_list_remove(&seat->start_drag.link);
     wl_list_remove(&seat->request_set_selection.link);
+    wl_list_remove(&seat->set_selection.link);
     wl_list_remove(&seat->request_set_primary_selection.link);
     wl_list_remove(&seat->request_set_cursor.link);
     wl_list_remove(&seat->request_set_shape.link);

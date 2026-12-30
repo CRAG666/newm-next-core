@@ -31,16 +31,31 @@ It is for what can only be done by looking and clicking: programs without comman
 | `overview`                        | Picture of the wall with all windows, and the list                               |
 | `screenshot`                      | Of a screen or a window, or a part of it in full resolution                      |
 | `open`                            | Run a command, returns its window as soon as there is one, or tells right away that there is no such command or that it failed |
-| `wait`                            | Until the title of a window, or of a given one, contains a text                  |
+| `wait`                            | Until the title of a window, or of a given one, contains a text, or until it has changed and is still again, e.g. a page is loaded |
 | `click`, `hover`, `scroll`, `drag`| Coordinates are the pixels of the screenshot: of the screen, or of the window if there is one given. Clicks with keys held, e.g. `ctrl` |
 | `type`, `key`                     | Any Unicode text, combinations like `ctrl+shift+t`. Without a window they go to what has the focus, and key bindings like `super+space` work |
-| `clipboard`                       | The text which has been copied                                                   |
+| `clipboard`                       | The text which has been copied, and whether that was before the last action       |
 | `arrange`                         | Move and resize any number of windows at once                                    |
 | `window`                          | Focus, close, fullscreen. Tells if a window stays open because it asks something |
 | `state`                           | Screens, workspaces, bars and launchers, key bindings, inputs, whether it is locked |
 | `action`                          | Every one of the [actions](./actions.md), for any window |
+| `steps`                           | Several of these one after the other in a single call, until one fails            |
 
 Lists and descriptions are told in [TOON](https://github.com/toon-format/spec), where a list of windows is a table: This is less for the agent to read than JSON. Only the envelope of the protocol, and what the agent sends, is JSON. The commands [below](#shell) print JSON as ever.
+
+Models take much longer to think about the next call than the call itself takes. This opens a page, waits for it and reads it at once:
+
+```json
+{"steps": [
+	{"tool": "key", "window": 1, "keys": ["ctrl+l"]},
+	{"tool": "type", "window": 1, "text": "example.com\n"},
+	{"tool": "wait", "window": 1, "change": true},
+	{"tool": "key", "window": 1, "keys": ["ctrl+a", "ctrl+c"]},
+	{"tool": "clipboard"}
+]}
+```
+
+newm does not know when a page is loaded, only that nothing has moved for 0.4 s after the last action. It waits until `seconds` are over if something never stops, e.g. an advertisement.
 
 Most of them work in two ways: Without a window like a person, i.e. on the picture of the screen and with the keyboard as it is, or with the id of one, wherever that is.
 

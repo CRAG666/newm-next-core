@@ -289,12 +289,21 @@ class NewmTest(Test):
     @unittest.skipUnless(shutil.which("wl-copy"), "needs wl-copy")
     def test_mcp_clipboard(self) -> None:
         self.assertIn("Nothing has been copied", self.tool("clipboard")[1])
+
+        def copy(text: str) -> None:
+            program = subprocess.Popen(["wl-copy", "--foreground"], env=self.env, stdin=subprocess.PIPE, text=True)
+            self.children.append(program)
+            program.stdin.write(text)
+            program.stdin.close()
+
         for text in ("a \u00e9\n b", "x" * 200_000):
-            copy = subprocess.Popen(["wl-copy", "--foreground"], env=self.env, stdin=subprocess.PIPE, text=True)
-            self.children.append(copy)
-            copy.stdin.write(text)
-            copy.stdin.close()
+            copy(text)
             self.wait_for(lambda: self.tool("clipboard") == (True, text))
+
+        steps = {"tool": "key", "window": self.open_window("a", "ff0000"), "keys": ["ctrl+c"]}, {"tool": "clipboard"}
+        self.assertIn("before your last action", self.steps(*steps)[1][2])
+        threading.Timer(.5, copy, ["new"]).start()
+        self.assertEqual(self.steps(*steps)[1][1:], ["2 clipboard: new"])
 
     def test_mcp_layers(self) -> None:
         launcher = self.spawn("launcher")
@@ -338,6 +347,37 @@ class NewmTest(Test):
         self.assertEqual(self.table(self.tool("wait", window=a, text="a", screenshot=True)[1])[0]["id"], str(a))
         self.assertFalse(self.tool("wait", window=b, text="a", seconds=.2)[0])
         self.assertTrue(self.tool("wait", window=b, seconds=0, screenshot=True)[0])
+
+    def steps(self, *steps: dict) -> tuple[bool, list[str]]:
+        self.ctl("mcp", "on", stdin="right\n")
+        result = self.mcp(("tools/call", {"name": "steps", "arguments": {"steps": list(steps)}}))[0]["result"]
+        return not result["isError"], [item.get("text", "image") for item in result["content"]]
+
+    def test_mcp_steps(self) -> None:
+        a = self.open_window("a", "ff0000")
+        success, told = self.steps({"tool": "screenshot", "window": a}, {"tool": "windows"}, {"tool": "screenshot"})
+        self.assertTrue(success, told)
+        self.assertEqual([text.split(":")[0] for text in told], ["1 screenshot", "2 windows", "3 screenshot", "image"])
+        close = {"tool": "window", "window": a, "action": "close"}
+        for wrong in ({"tool": "click", "window": 99, "x": 1, "y": 1}, {"tool": "click", "window": a}, {"tool": "nonsense"}, {}):
+            success, told = self.steps({"tool": "windows"}, wrong, close)
+            self.assertFalse(success)
+            self.assertRegex(told[-1], "[Ss]tep 2")
+        self.assertEqual(list(self.rects()), ["a"])
+
+    def test_mcp_wait_for_change(self) -> None:
+        a = self.open_window("a", "ff0000")
+        self.expect(a=(486, 326, 948, 628))
+        key, wait = {"tool": "key", "window": a, "keys": ["F5"]}, {"tool": "wait", "change": True}
+        self.assertTrue(self.steps(wait | {"window": a})[0])
+        success, told = self.steps(key, wait | {"window": a, "seconds": .6})
+        self.assertFalse(success)
+        self.assertIn("Nothing has changed", told[1])
+
+        threading.Timer(.8, self.spawn, ["window", "b", "00ff00"]).start()
+        self.assertTrue(self.steps(key, wait)[0])
+        self.assertEqual(sorted(self.rects()), ["a", "b"])
+        self.assertIn("still does", self.steps({"tool": "action", "name": "toggle_focused_view_floating"}, wait | {"seconds": .2})[1][1])
 
     def test_mcp_places_after_animation(self) -> None:
         self.configure(CONFIG | {"anim_time": .5})
