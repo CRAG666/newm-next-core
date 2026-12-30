@@ -64,8 +64,16 @@ Measured on a ThinkPad P53 (i7-9750H, Quadro T2000 with NVIDIA's driver 620) wit
 | RSS, mostly libraries and NVIDIA's driver | 96-144 MB |
 | GPU memory                                | 56-65 MiB |
 
+| On battery                                                | CPU, of one core | Whole laptop | More than without it |
+|-----------------------------------------------------------|------------------|--------------|----------------------|
+| Without the newm being measured                           | -                | 14.4 W       | -                    |
+| Nothing changes                                           | 0 %              | 14.7 W       | 0.4 W                |
+| Border which turns all the time                           | 3 %              | 15.0 W       | 0.4 W                |
+| Normal use: typing, another window every 5 s, overview    | 5 %              | 15.1 W       | 0.4 W                |
+
 - The load is so low that the processor stays slow: newm ran at about 0.8 GHz of 4.5 GHz with the border, moving and in the overview. The 3 % of the border are 0.6 % of a core at full speed. The GPU was at 300-360 MHz of 2100 MHz, only with the border at 1575 MHz.
 - With a real screen it is a bit more: 0.2 % of a core at rest, 5.5 % with the turning border, 17 MB allocated, 68-74 MiB of GPU memory.
+- On battery three rounds of 30 s each, in turns, with the desktop of the laptop running as well. The watts are the mean, the difference is the median of the rounds. They range from 0.1 to 0.4 W at rest, 0.2 to 1.1 W with the border and 0.3 to 1.3 W in use, the highest ones in the first round while the consumption was still going up. newm does nothing at rest, so differences of 0.4 W are within the error of the measurement. Showing the picture on a real screen is not included.
 - The CPU time is the one of the newm process, the programs are not included. The GPU time is measured with timer queries around each frame.
 
 ## Documentation
