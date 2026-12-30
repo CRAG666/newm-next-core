@@ -128,6 +128,35 @@ class NewmTest(Test):
                 self.ctl("move", *map(str, direction))
                 self.wait_for(lambda: (self.view_at(), self.focused()) == (at, title))
 
+    def overview(self, shown: bool) -> None:
+        self.ctl("toggle_overview")
+        self.wait_for(lambda: self.query("workspaces")[0]["overview"] == shown)
+
+    def test_overview_keeps_the_zoom(self) -> None:
+        self.open_tall()
+        for direction, at in (((1, 0), (1, 0, 1)), ((0, 1), (1, 1, 1))):
+            with self.subTest(at=at):
+                self.ctl("move", *map(str, direction))
+                self.wait_for(lambda: self.view_at() == at)
+                self.overview(True)
+                self.overview(False)
+                self.wait_for(lambda: self.view_at() == at)
+                time.sleep(.3)
+                self.assertEqual(self.view_at(), at)
+        self.overview(True)
+        self.ctl("window", "title:a", "focus")
+        self.wait_for(lambda: self.focused() == "a")
+        self.overview(False)
+        self.wait_for(lambda: self.view_at() == (0, 0, 1))
+
+    def test_resized_in_the_overview(self) -> None:
+        self.open_tall()
+        self.overview(True)
+        self.ctl("resize_focused_view", "0", "1")
+        self.wait_for(lambda: self.places()["a"] == (0, 0, 1, 2))
+        self.overview(False)
+        self.wait_for(lambda: self.view_at() == (0, 0, 2))
+
     def test_swipe_moves_the_focus(self) -> None:
         self.configure(CONFIG | {"blend_time": .1})  # Gestures wait for the end of fading in
         self.ctl("update_config")

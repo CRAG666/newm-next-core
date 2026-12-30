@@ -568,7 +568,7 @@ static void reduce_blocks(struct newm_layout* layout, struct newm_change* change
     change->change_blocks(layout, change, state, view);
     /* Empty rows and columns are gone only afterwards, look at where it ends up */
     newm_state_settle(state, ws);
-    if(!newm_state_workspace(state, ws)->overview) newm_state_focus(state, view->id);
+    newm_state_focus(state, view->id);
     newm_state_validate_stacks(state, ws, view->id);
     *final = state;
 }
@@ -707,7 +707,7 @@ static void reduce_arrange(struct newm_layout* layout, struct newm_change* chang
     for(size_t n=0; n<state->n_workspaces; n++){
         int ws = state->workspaces[n].handle;
         newm_state_settle(state, ws);
-        if(!state->workspaces[n].overview && focused && newm_view_is_tiled(focused, state) && newm_state_view(state, focused->id)->ws == ws) newm_state_focus(state, focused->id);
+        if(focused && newm_view_is_tiled(focused, state) && newm_state_view(state, focused->id)->ws == ws) newm_state_focus(state, focused->id);
         newm_state_validate_stacks(state, ws, focused ? focused->id : 0);
     }
     *final = state;

@@ -118,10 +118,10 @@ void newm_state_pin(struct newm_state* state, uint64_t id, bool right); // A til
 void newm_state_unpin(struct newm_state* state, int ws); // Back to its place, or next to what is visible if that is taken
 void newm_state_validate_stacks(struct newm_state* state, int ws, uint64_t moved);
 void newm_state_validate_fullscreen(struct newm_state* state);
-/* focus: Possibly 0, view to be visible afterwards */
+/* focus: Possibly 0, view to look at afterwards. The zoom is that from before the overview */
 void newm_state_set_overview(struct newm_state* state, int ws, bool overview, uint64_t focus);
 void newm_state_set_overview_all(struct newm_state* state, bool overview, uint64_t focus);
-/* Move the viewpoint such that this one is visible */
+/* Move the viewpoint such that this one is visible, as a whole. In an overview also the one to return to */
 void newm_state_focus(struct newm_state* state, uint64_t id);
 /* The same without zooming out: Of a window larger than the screen only a part is visible */
 void newm_state_look_at(struct newm_state* state, uint64_t id);

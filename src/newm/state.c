@@ -634,7 +634,7 @@ void newm_state_set_overview(struct newm_state* state, int ws, bool overview, ui
         memset(&s->before_overview, 0, sizeof(s->before_overview));
 
         const struct newm_view_state* view = focus ? newm_state_view(state, focus) : NULL;
-        if(view && view->ws == ws) newm_state_focus(state, focus);
+        if(view && view->ws == ws) newm_state_look_at(state, focus);
     }
 }
 
@@ -658,7 +658,11 @@ static void look_at(struct newm_state* state, uint64_t id, bool zoom_out){
         j = floor(cj);
         w = h = 1.;
     }
-    if(zoom_out) ws->size = max(ws->size, max(newm_state_size_for(ws, w), h));
+    if(zoom_out){
+        double whole = max(newm_state_size_for(ws, w), h);
+        ws->size = max(ws->size, whole);
+        if(ws->overview) ws->before_overview.size = max(ws->before_overview.size, whole);
+    }
     /* Of what does not fit only a part is visible, without anything next to it */
     double end_i = i + w - newm_state_columns(ws, ws->size).free, end_j = j + h - ws->size;
     ws->i = max(min(ws->i, max(i, end_i)), min(i, end_i));
