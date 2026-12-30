@@ -19,6 +19,20 @@
 /*
  * Widgets in general
  */
+#define SUBPIXELS 960. // Whole pixels are on this grid with the usual scales, too
+
+static double snap(double x){
+    return rint(x * SUBPIXELS) / SUBPIXELS;
+}
+
+/*
+ * What stays in place while something else is animated differs by a rounding error in every frame, and would be drawn again. The
+ * same place is the same number, wherever it comes from
+ */
+struct newm_box newm_snap(struct newm_box box){
+    return (struct newm_box){ snap(box.x), snap(box.y), snap(box.w), snap(box.h) };
+}
+
 struct newm_box newm_round(struct newm_layout* layout, struct newm_box box, bool logical){
     double scale = 1.;
     if(!logical){
@@ -31,7 +45,7 @@ struct newm_box newm_round(struct newm_layout* layout, struct newm_box box, bool
         if(min > 1. && !isinf(min)) scale = min;
     }
     double w = rint(box.w * scale) / scale, h = rint(box.h * scale) / scale;
-    return (struct newm_box){ box.x + (box.w - w) / 2., box.y + (box.h - h) / 2., w, h };
+    return (struct newm_box){ snap(box.x + (box.w - w) / 2.), snap(box.y + (box.h - h) / 2.), w, h };
 }
 
 struct newm_widget* newm_widget_create(struct newm_layout* layout, int output, bool composite, struct wl_list* group,
@@ -120,7 +134,8 @@ void newm_widget_update(struct newm_widget* widget){
     wm_content_set_corner_radius(content, down.corner_radius);
     struct newm_box box = newm_round(widget->layout, down.box, false);
     if(box.w >= 0. && box.h >= 0.) wm_content_set_box(content, box.x, box.y, box.w, box.h);
-    wm_content_set_mask(content, down.mask.x, down.mask.y, down.mask.w, down.mask.h);
+    struct newm_box mask = newm_snap(down.mask);
+    wm_content_set_mask(content, mask.x, mask.y, mask.w, mask.h);
     wm_content_set_z_index(content, down.z_index);
     wm_content_set_lock_enabled(content, down.lock_enabled);
     wm_content_set_output(content, widget->output, NULL);

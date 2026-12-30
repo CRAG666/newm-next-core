@@ -395,6 +395,7 @@ void newm_view_damage_decorations(struct newm_view* view);
  */
 /* width and height to whole pixels, or whole logical ones, around the center */
 struct newm_box newm_round(struct newm_layout* layout, struct newm_box box, bool logical);
+struct newm_box newm_snap(struct newm_box box);
 struct newm_widget* newm_widget_create(struct newm_layout* layout, int output, bool composite, struct wl_list* group,
         bool (*reduce)(struct newm_widget*, const struct newm_state*, struct newm_down*));
 void newm_widget_destroy(struct newm_widget* widget);

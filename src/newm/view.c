@@ -796,7 +796,8 @@ static void apply(struct newm_view* view, const struct newm_down* down, bool for
     wm_content_set_box(content, box.x, box.y, box.w, box.h);
     /* Has to follow, otherwise it might cut off a row of pixels */
     double mask_w = down->box.w > 0. ? box.w / down->box.w : 1., mask_h = down->box.h > 0. ? box.h / down->box.h : 1.;
-    wm_content_set_mask(content, down->mask.x * mask_w, down->mask.y * mask_h, down->mask.w * mask_w, down->mask.h * mask_h);
+    struct newm_box mask = newm_snap((struct newm_box){ down->mask.x * mask_w, down->mask.y * mask_h, down->mask.w * mask_w, down->mask.h * mask_h });
+    wm_content_set_mask(content, mask.x, mask.y, mask.w, mask.h);
     wm_content_set_z_index(content, down->z_index);
     wm_content_set_lock_enabled(content, down->lock_enabled);
     wm_view->accepts_input = down->accepts_input;

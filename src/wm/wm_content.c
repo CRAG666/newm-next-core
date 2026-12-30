@@ -104,7 +104,7 @@ struct wm_output* wm_content_get_output(struct wm_content* content){
 
 /*
  * Only what is exactly the same is no change: The end of an animation is possibly just a rounding error further, but in another
- * pixel, or finally opaque
+ * pixel, or finally opaque. The frontend must not pass the errors of its calculations
  */
 void wm_content_set_workspace(struct wm_content* content, double x, double y, double width, double height){
     if(content->workspace_x == x && content->workspace_y == y && content->workspace_width == width && content->workspace_height == height) return;

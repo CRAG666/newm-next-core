@@ -9,6 +9,7 @@
 #include "newm/newm.h"
 #include "../ctl/toon.h"
 #include "../src/newm/keys.h"
+#include "../src/newm/layout.h"
 #include "../src/newm/state.h"
 #include "wm/wm_late.h"
 #include "wm/wm_output.h"
@@ -217,7 +218,20 @@ static void test_toon(void){
     }
 }
 
+/* Calculated in two ways, as in the middle of an animation and at its end */
+static void test_snap(void){
+    static const double scales[] = { 1., 1.25, 1.5, 2. };
+    for(size_t i=0; i<sizeof(scales) / sizeof(scales[0]); i++){
+        for(int pixel=-2000; pixel<2000; pixel++){
+            double x = (pixel + .5) / scales[i];
+            struct newm_box before = newm_snap((struct newm_box){ .x = x - 3e-13 }), after = newm_snap((struct newm_box){ .x = x + 3e-13 });
+            CHECK(before.x == after.x && fabs(after.x - x) < 1e-9, "%.17g at scale %g is %.17g or %.17g", x, scales[i], before.x, after.x);
+        }
+    }
+}
+
 int main(void){
+    test_snap();
     test_scale();
     test_toon();
     test_late();
