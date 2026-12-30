@@ -625,6 +625,14 @@ static void fill_shader_cache(struct wm_renderer* renderer, struct wm_server* se
     _exit(0);
 }
 
+#define MAX_KEPT_FENCES 131072 // 2 MB
+
+static void make_current(struct wm_renderer* renderer){
+    struct wlr_egl* egl = wlr_gles2_renderer_get_egl(renderer->wlr_renderer);
+    bool current = eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, wlr_egl_get_context(egl));
+    assert(current);
+}
+
 void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     renderer->wm_server = server;
 
@@ -689,9 +697,7 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     wm_shader_cache_end();
     if(wlr_renderer_is_gles2(renderer->wlr_renderer)){
         /* From now on always current: To release it, as wlroots does after every frame, takes longer than to draw one with NVIDIA */
-        struct wlr_egl* egl = wlr_gles2_renderer_get_egl(renderer->wlr_renderer);
-        bool current = eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, wlr_egl_get_context(egl));
-        assert(current);
+        make_current(renderer);
         wm_upload_init();
 #ifdef WM_CUSTOM_RENDERER
         if(renderer->mode == WM_RENDERER_CUSTOM) warm_up(renderer);
@@ -968,6 +974,20 @@ struct wlr_render_pass* wm_renderer_begin_pass(struct wm_renderer* renderer, str
         .signal_timeline = renderer->timeline,
         .signal_point = renderer->point + 1,
     });
+}
+
+bool wm_renderer_release_fences(struct wm_renderer* renderer){
+    if(!renderer->timeline || renderer->point - renderer->released_point < MAX_KEPT_FENCES || !wlr_renderer_is_gles2(renderer->wlr_renderer)) return false;
+    renderer->released_point = renderer->point;
+    const char* vendor = (const char*)glGetString(GL_VENDOR);
+    if(!vendor || !strstr(vendor, "NVIDIA")) return false;
+
+    EGLDisplay display = wlr_egl_get_display(wlr_gles2_renderer_get_egl(renderer->wlr_renderer));
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglReleaseThread();
+    eglBindAPI(EGL_OPENGL_ES_API);
+    make_current(renderer);
+    return true;
 }
 
 void wm_renderer_sync_surface(struct wm_renderer* renderer, struct wlr_surface* surface, struct wlr_render_texture_options* options){

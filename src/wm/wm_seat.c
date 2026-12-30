@@ -353,6 +353,7 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
 }
 
 void wm_seat_notify_activity(struct wm_seat* seat){
+    seat->wm_server->active_msec = wm_now_msec();
     wlr_idle_notifier_v1_notify_activity(seat->wm_server->wlr_idle_notifier, seat->wlr_seat);
 }
 

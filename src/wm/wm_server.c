@@ -364,9 +364,16 @@ static int callback_timer_handler(void* data){
     return 0;
 }
 
+/* A video possibly inhibits idle, or a game played with a gamepad */
+static bool is_unattended(struct wm_server* server){
+    const struct wm_idle_inhibit* inhibit = server->wm_idle_inhibit;
+    return !server->updating && !inhibit->by_frontend && !inhibit->n_inhibitors && wm_now_msec() - server->active_msec >= TRIM_DELAY_MS;
+}
+
 static int handle_trim(void* data){
     struct wm_server* server = data;
-    if(!server->drawn || server->untrimmed >= TRIM_BUSY_INTERVAL || !server->untrimmed){
+    bool released = is_unattended(server) && wm_renderer_release_fences(server->wm_renderer);
+    if(released || !server->drawn || server->untrimmed >= TRIM_BUSY_INTERVAL || !server->untrimmed){
         wm_memory_trim();
         server->untrimmed = 0;
     }

@@ -123,6 +123,7 @@ struct wm_renderer {
      */
     struct wlr_drm_syncobj_timeline* timeline;
     uint64_t point;
+    uint64_t released_point; // By wm_renderer_release_fences
     struct wl_array sampled; // struct wlr_linux_drm_syncobj_surface_v1_state*, by the current pass
 
     enum wm_renderer_mode mode;
@@ -226,6 +227,12 @@ void wm_renderer_finish_output(struct wm_renderer* renderer, struct wm_output* o
 struct wlr_render_pass* wm_renderer_begin_pass(struct wm_renderer* renderer, struct wlr_buffer* buffer);
 void wm_renderer_sync_surface(struct wm_renderer* renderer, struct wlr_surface* surface, struct wlr_render_texture_options* options);
 bool wm_renderer_submit_pass(struct wm_renderer* renderer, struct wlr_render_pass* pass);
+/*
+ * NVIDIA's driver keeps 16 bytes of every fence, also once it is destroyed, until the thread is released. Neither another way to
+ * create them nor another thread avoids that, and all of OpenGL stands still for up to 0.1 s meanwhile: Not within a pass, and only
+ * if nobody would notice. False as long as there are few of them, nothing is done then
+ */
+bool wm_renderer_release_fences(struct wm_renderer* renderer);
 
 /* Start rendering to buffer - end needs to be called iff this returns true. Pictures of the screen are not to be in the colors of the panel */
 bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer, bool displayed);

@@ -89,6 +89,7 @@ struct wm_server{
 
     int constant_damage_mode;
     double changed_msec; // What any of the views shows, or where it is
+    double active_msec; // Last input
     bool updating; // The last update has changed something, there are more to come
     struct wl_event_source* callback_timer;
 
