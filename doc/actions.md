@@ -18,7 +18,7 @@ Windows are given by their id, or by what `views` and `find_focused_view` return
 | `move(di, dj)`                           | Next window in this direction, or next [block](./blocks.md) from afar. Keeps the zoom: A window larger than the screen is crossed part by part |
 | `move_in_stack(delta)`                   | Next of the windows on top of each other                                      |
 | `move_next_view(delta, only_workspace)`  | Next window, by default of this workspace only                                |
-| `go_to_next_block(delta)`                | Next block                                                                    |
+| `go_to_next_block(delta)`                | Next block, row by row. Skips windows without a block                         |
 | `move_workspace(delta)`                  | Next workspace, i.e. output                                                   |
 | `focus_view(window)`                     |                                                                               |
 | `focus_mark(name)`                       | The window with this mark, see [below](#marks)                                |

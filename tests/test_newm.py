@@ -648,6 +648,33 @@ class NewmTest(Test):
         self.ctl("dissolve_focused_block")
         self.wait_for(lambda: self.rects()["b"][2:] == self.rects()["a"][2:])
 
+    def test_next_block(self) -> None:
+        def go(start: str, delta: int, end: str) -> None:
+            self.ctl("window", f"title:{start}", "focus")
+            self.wait_for(lambda: self.focused() == start)
+            self.ctl("go_to_next_block", str(delta))
+            time.sleep(.3)
+            self.assertEqual(self.focused(), end, f"{delta} from {start}")
+
+        self.open_two()
+        self.open_window("c", "0000ff")
+        go("b", 1, "b")
+        self.ctl("window", "title:b", "focus")
+        self.wait_for(lambda: self.focused() == "b")
+        self.ctl("group_focused_view")
+        self.wait_for(lambda: self.windows("block")["b"])
+        for start in "abc":
+            for delta in (1, -1):
+                go(start, delta, "b")
+        self.ctl("window", "title:c", "focus")
+        self.wait_for(lambda: self.focused() == "c")
+        self.ctl("group_focused_view")
+        self.wait_for(lambda: self.windows("block")["c"])
+        go("b", 1, "c")
+        go("c", 1, "b")
+        go("a", 1, "b")
+        go("a", -1, "c")
+
     def test_more_blocks_than_colors(self) -> None:
         for i in range(9):
             self.open_window(str(i), "ff0000")

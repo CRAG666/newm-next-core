@@ -359,33 +359,43 @@ static int compare_units(const void* a, const void* b){
     return (x->x0 > y->x0) - (x->x0 < y->x0);
 }
 
-/* Row by row by delta, or the next one in the direction di, dj if delta is 0 */
-static void move_by_unit(struct newm_layout* layout, int delta, int di, int dj){
+/* The next one in this direction, or the first one if the focused window is in none */
+static void move_by_unit(struct newm_layout* layout, int di, int dj){
     struct newm_units units = newm_units_find(layout, layout->state, newm_layout_active_workspace(layout)->handle);
     const struct newm_view* view = newm_view_focused(layout);
     const struct newm_unit* this = view ? newm_units_of(&units, layout->state, view->id) : NULL;
-    if(units.n){
-        const struct newm_unit** order = malloc(units.n * sizeof(struct newm_unit*));
-        if(!order) abort();
-        for(size_t i=0; i<units.n; i++) order[i] = &units.at[i];
-        qsort(order, units.n, sizeof(struct newm_unit*), compare_units);
-        if(!this){
-            focus_unit(layout, order[0]);
-        }else if(!delta){
-            focus_unit(layout, newm_units_next(&units, this, di, dj));
-        }else{
-            int n = units.n, at = 0;
-            while(order[at] != this) at++;
-            focus_unit(layout, order[((at + delta) % n + n) % n]);
-        }
-        free(order);
+    const struct newm_unit* next = this ? newm_units_next(&units, this, di, dj) : NULL;
+    for(size_t i=0; i<units.n && !this; i++){
+        const struct newm_unit* unit = &units.at[i];
+        if(!next || compare_units(&unit, &next) < 0) next = unit;
     }
+    focus_unit(layout, next);
     newm_units_finish(&units);
 }
 
+/* Row by row. A window without a block is between the ones before and after it */
 static struct newm_value* go_to_next_block(struct newm_layout* layout, const struct arguments* args){
     int delta = number(args, 0, 1.);
-    if(delta) move_by_unit(layout, delta, 0, 0);
+    if(!delta) return NULL;
+    struct newm_units units = newm_units_find(layout, layout->state, newm_layout_active_workspace(layout)->handle);
+    const struct newm_view* view = newm_view_focused(layout);
+    const struct newm_unit* this = view ? newm_units_of(&units, layout->state, view->id) : NULL;
+    const struct newm_unit** blocks = malloc((units.n + 1) * sizeof(struct newm_unit*));
+    if(!blocks) abort();
+    int n = 0, at = 0;
+    for(size_t i=0; i<units.n; i++){
+        const struct newm_unit* unit = &units.at[i];
+        if(!unit->block) continue;
+        blocks[n++] = unit;
+        if(this && compare_units(&unit, &this) < 0) at++;
+    }
+    if(n){
+        qsort(blocks, n, sizeof(struct newm_unit*), compare_units);
+        if(delta > 0 && (!this || !this->block)) delta--;
+        focus_unit(layout, blocks[((at + delta) % n + n) % n]);
+    }
+    free(blocks);
+    newm_units_finish(&units);
     return NULL;
 }
 
@@ -423,7 +433,7 @@ static struct newm_value* move(struct newm_layout* layout, const struct argument
     int di = number(args, 0, 0.), dj = number(args, 1, 0.);
     if(!di && !dj) return NULL;
     if(newm_blocks_is_far(layout)){
-        move_by_unit(layout, 0, di, dj);
+        move_by_unit(layout, di, dj);
         return NULL;
     }
 
