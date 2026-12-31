@@ -257,6 +257,8 @@ static void handle_new_popup(struct wl_listener* listener, void* data){
     wl_signal_add(&popup->wlr_popup->surface->events.unmap, &popup->unmap);
     popup->destroy.notify = popup_handle_destroy;
     wl_signal_add(&popup->wlr_popup->events.destroy, &popup->destroy);
+
+    wm_layout_announce_scale(popup->super.wm_server->wm_layout, &popup->super, popup->wlr_popup->surface);
 }
 
 struct popup_render_data {
@@ -293,9 +295,14 @@ static void popup_printf(FILE* file, struct wm_content* super){
     fprintf(file, "wm_input_method_popup (%f, %f - %f, %f)\n", super->display_x, super->display_y, super->display_width, super->display_height);
 }
 
+static struct wlr_surface* popup_get_surface(struct wm_content* super){
+    return wm_cast(wm_input_method_popup, super)->wlr_popup->surface;
+}
+
 static struct wm_content_vtable popup_vtable = {
     .destroy = wm_content_base_destroy,
     .render = popup_render,
+    .get_surface = popup_get_surface,
     .printf = popup_printf
 };
 

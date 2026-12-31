@@ -89,6 +89,8 @@ void wm_drag_init(struct wm_drag* drag, struct wm_seat* seat, struct wlr_drag* w
 
         drag->icon_surface_commit.notify = icon_handle_surface_commit;
         wl_signal_add(&wlr_drag->icon->surface->events.commit, &drag->icon_surface_commit);
+
+        wm_layout_announce_scale(seat->wm_server->wm_layout, &drag->super, wlr_drag->icon->surface);
     }
 }
 
@@ -140,9 +142,15 @@ static void wm_drag_printf(FILE* file, struct wm_content* super){
     fprintf(file, "wm_drag (%f, %f - %f, %f)\n", drag->super.display_x, drag->super.display_y, drag->super.display_width, drag->super.display_height);
 }
 
+static struct wlr_surface* wm_drag_get_surface(struct wm_content* super){
+    const struct wm_drag* drag = wm_cast(wm_drag, super);
+    return drag->wlr_drag_icon ? drag->wlr_drag_icon->surface : NULL;
+}
+
 struct wm_content_vtable wm_drag_vtable = {
     .destroy = &wm_drag_destroy,
     .render = &wm_drag_render,
+    .get_surface = &wm_drag_get_surface,
     .damage_output = NULL,
     .printf = &wm_drag_printf,
 };

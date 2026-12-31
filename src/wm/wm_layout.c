@@ -367,65 +367,76 @@ int wm_layout_get_refresh_output(struct wm_layout* layout){
     return layout->refresh_scheduled;
 }
 
-struct send_enter_leave_data {
-    bool enter;
-    struct wm_output* output;
-};
-
-static void send_enter_leave_it(struct wlr_surface *surface, int sx, int sy, bool constrained, void *data){
-    struct send_enter_leave_data* edata = data;
-    if(edata->enter){
-        wlr_surface_send_enter(surface, edata->output->wlr_output);
-    }else{
-        wlr_surface_send_leave(surface, edata->output->wlr_output);
-    }
-}
-
 static void send_scale(struct wlr_surface* surface, double scale){
     wlr_fractional_scale_v1_notify_scale(surface, scale);
     wlr_surface_set_preferred_buffer_scale(surface, ceil(scale));
 }
 
-static void send_scale_it(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
-    send_scale(surface, *(double*)data);
-}
-
 void wm_layout_announce_scale(struct wm_layout* layout, struct wm_content* content, struct wlr_surface* surface){
     const struct wlr_cursor* cursor = layout->wm_server->wm_seat->wm_cursor->wlr_cursor;
     const struct wlr_output* active = wlr_output_layout_output_at(layout->wlr_output_layout, cursor->x, cursor->y);
-    double scale = 0.;
+    double scale = 0., usual = 1.;
     struct wm_output* output;
     wl_list_for_each(output, &layout->wm_outputs, link){
         if(wm_content_is_on_output(content, output)) scale = fmax(scale, wm_output_client_scale(output));
+        if(output->wlr_output == active) usual = wm_output_client_scale(output);
     }
-    if(scale <= 0.) scale = active ? active->scale : 1.;
-    send_scale(surface, scale);
+    send_scale(surface, scale > 0. ? scale : usual);
+}
+
+static void announce_output(struct wlr_surface* surface, int sx, int sy, void* data){
+    struct wm_output* output = data;
+    wlr_surface_send_enter(surface, output->wlr_output);
+    send_scale(surface, wm_output_client_scale(output));
+}
+
+void wm_layout_announce_output(struct wm_output* output, struct wlr_surface* surface){
+    wlr_surface_for_each_surface(surface, announce_output, output);
+}
+
+struct announcement {
+    struct wm_layout* layout;
+    struct wm_content* content;
+    double scale; // 0 if it is on none of them
+};
+
+static void announce(struct wlr_surface* surface, int sx, int sy, void* data){
+    const struct announcement* announcement = data;
+    struct wm_output* output;
+    wl_list_for_each(output, &announcement->layout->wm_outputs, link){
+        if(wm_content_is_on_output(announcement->content, output)) wlr_surface_send_enter(surface, output->wlr_output);
+        else wlr_surface_send_leave(surface, output->wlr_output);
+    }
+    if(announcement->scale > 0.) send_scale(surface, announcement->scale);
+}
+
+static void announce_in_view(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
+    announce(surface, sx, sy, data);
 }
 
 void wm_layout_update_content_outputs(struct wm_layout* layout, struct wm_content* content){
-    if(!wm_content_is_view(content)) return;
-    struct wm_view* view = wm_cast(wm_view, content);
+    struct wm_view* view = wm_content_is_view(content) ? wm_cast(wm_view, content) : NULL;
+    struct wlr_surface* surface = content->vtable->get_surface ? (*content->vtable->get_surface)(content) : NULL;
+    if(!view && !surface) return;
 
-    /* Called whenever a view moves, usually it stays on the same outputs */
+    /* Called whenever it moves, usually it stays on the same outputs */
     uint64_t signature = 1;
-    double scale = 0.;
+    struct announcement announcement = { .layout = layout, .content = content };
     struct wm_output* output;
     wl_list_for_each(output, &layout->wm_outputs, link){
         bool on_output = wm_content_is_on_output(content, output);
         signature = signature * 31 + (on_output ? 2 : 1);
-        if(on_output) scale = fmax(scale, wm_output_client_scale(output));
+        if(on_output) announcement.scale = fmax(announcement.scale, wm_output_client_scale(output));
     }
     if(signature == content->outputs_signature) return;
     content->outputs_signature = signature;
 
-    wl_list_for_each(output, &layout->wm_outputs, link){
-        struct send_enter_leave_data data = {
-            .enter = wm_content_is_on_output(content, output),
-            .output = output};
-        wm_view_for_each_surface(view, send_enter_leave_it, &data);
-        wm_foreign_toplevel_update_output(view, output->wlr_output, data.enter);
+    if(!view){
+        wlr_surface_for_each_surface(surface, announce, &announcement);
+        return;
     }
-    if(scale > 0.) wm_view_for_each_surface(view, send_scale_it, &scale);
+    wm_view_for_each_surface(view, announce_in_view, &announcement);
+    wl_list_for_each(output, &layout->wm_outputs, link) wm_foreign_toplevel_update_output(view, output->wlr_output, wm_content_is_on_output(content, output));
 }
 
 void wm_layout_refresh_content_outputs(struct wm_layout* layout, struct wm_content* content){

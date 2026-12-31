@@ -1480,17 +1480,36 @@ class NewmTest(Test):
         for title in "ab":
             self.spawn("pattern", title)
             self.wait_for(lambda: title in self.rects())
-        for scale, transform, turns in ((1, "normal", 0), (1.25, "normal", 0), (1.5, "90", 1), (1.75, "normal", 0), (1.8, "normal", 0), (1, "270", 3)):
+        for scale, transform, turns in ((1, "normal", 0), (1.25, "normal", 0), (1.5, "90", 1), (1.75, "normal", 0), (1.8, "normal", 0), (2, "normal", 0), (1, "270", 3)):
             with self.subTest(scale=scale, transform=transform):
                 self.ctl("output", "HEADLESS-1", "scale", str(scale), "transform", transform)
                 width, height = (int(length / scale) for length in ((1280, 1920) if turns else (1920, 1280)))
                 size = round(round(width / 2 - 12) * scale), round(round(height / 2 - 12) * scale)
                 self.wait_for(lambda: self.pattern_sizes(turns) == [size, size])
 
+    def test_exact_pixels_beyond_windows(self) -> None:
+        """Whatever else a client displays is told the scale as well, also if it changes meanwhile"""
+        self.configure(CONFIG | {"view": {"corner_radius": 0, "shadow": {"enabled": False}}, "focus": {"enabled": False}})
+        self.ctl("update-config")
+        self.spawn("compose", "a")
+        for scale in (1, 1.5, 2):
+            with self.subTest(popup=scale):
+                self.ctl("output", "HEADLESS-1", "scale", str(scale))
+                self.wait_for(lambda: self.pattern_sizes() == [(200 * scale, 100 * scale)])
+        self.ctl("window", "title:a", "close")
+        lock = self.spawn("lock-pattern")
+        for scale in (2, 1.5, 1):
+            with self.subTest(lock=scale):
+                self.ctl("output", "HEADLESS-1", "scale", str(scale))
+                self.wait_for(lambda: self.pattern_sizes() == [(1920, 1280)])
+        lock.terminate()
+
     def test_drag_icon(self) -> None:
         self.configure(CONFIG | {"view": {"corner_radius": 0, "shadow": {"enabled": False}}, "focus": {"enabled": False}, "background": {"path": False}})
         self.ctl("update-config")
-        self.spawn("drag", "a")
+        path = os.path.join(self.runtime.name, "icons")
+        with open(path, "w") as output:
+            self.children.append(subprocess.Popen([CLIENT, "drag", "a"], env=self.env, stdout=output, stderr=self.log))
         self.wait_for(lambda: "a" in self.rects())
         for scale in (1, 1.5, 2):
             with self.subTest(scale=scale):
@@ -1501,6 +1520,7 @@ class NewmTest(Test):
                 self.ctl("cursor", str(x), str(y))
                 wanted = tuple(round(length * scale) for length in (x - 10, y - 5, 40, 20))
                 self.wait_for(lambda: self.lit_box() == wanted)
+                self.assertEqual(Path(path).read_text().splitlines()[-1], f"icon {scale:g}")
                 self.ctl("window", "app:newm-test", "release", "100", "100")
                 self.wait_for(lambda: self.lit_box() is None)
 

@@ -45,7 +45,9 @@ static void surface_handle_map(struct wl_listener* listener, void* data){
 static void surface_handle_commit(struct wl_listener* listener, void* data){
     struct wm_session_lock_surface* surface = wl_container_of(listener, surface, commit);
     struct wm_output* output = wm_layout_find_output(surface->parent->wm_server->wm_layout, -1, surface->wlr_surface->output);
-    if(output) wm_output_damage_whole(output);
+    if(!output) return;
+    wm_layout_announce_output(output, surface->wlr_surface->surface); // Subsurfaces are possibly new
+    wm_output_damage_whole(output);
 }
 
 static void surface_handle_destroy(struct wl_listener* listener, void* data){
@@ -65,6 +67,8 @@ static void surface_handle_destroy(struct wl_listener* listener, void* data){
 static void configure(struct wm_session_lock_surface* surface){
     struct wlr_box box;
     wlr_output_layout_get_box(surface->parent->wm_server->wm_layout->wlr_output_layout, surface->wlr_surface->output, &box);
+    struct wm_output* output = wm_layout_find_output(surface->parent->wm_server->wm_layout, -1, surface->wlr_surface->output);
+    if(output) wm_layout_announce_output(output, surface->wlr_surface->surface);
     if(!wlr_box_empty(&box)) wlr_session_lock_surface_v1_configure(surface->wlr_surface, box.width, box.height);
 }
 

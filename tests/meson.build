@@ -8,6 +8,8 @@ foreach xml : [
 	'staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml',
 	'staging/ext-session-lock/ext-session-lock-v1.xml',
 	'staging/fractional-scale/fractional-scale-v1.xml',
+	'unstable/text-input/text-input-unstable-v3.xml',
+	wlr_protocol_dir / 'input-method-unstable-v2.xml',
 	wlr_protocol_dir / 'wlr-layer-shell-unstable-v1.xml',
 	wlr_protocol_dir / 'virtual-keyboard-unstable-v1.xml',
 ]

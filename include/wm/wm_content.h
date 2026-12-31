@@ -81,6 +81,9 @@ struct wm_content_vtable {
     /* Optional: Add whatever is not visible below it, in pixels of the output */
     void (*add_opaque)(struct wm_content* content, struct wm_output* output, pixman_region32_t* region);
 
+    /* Optional: What it displays, NULL if there is none. Views may have several */
+    struct wlr_surface* (*get_surface)(struct wm_content* content);
+
     /* origin == NULL means damage whole */
     void (*damage_output)(struct wm_content* content, struct wm_output* output, struct wlr_surface* origin);
 

@@ -5,7 +5,9 @@
  *                                   ((73 x) & 255) << 16 | ((151 y) & 255) << 8 | ((x ^ y ^ (x >> 8) * 29 ^ (y >> 8) * 53) & 255)
  * client frames <title>             A gray one which prints a line for every frame it may draw, and if it is suspended or resumed
  * client input <title>              A black one, printing the input it gets
- * client drag <title>                A black one. Pressing a button drags a white icon of 40x20, with twice the pixels, 10 to the left and 5 above the pointer
+ * client drag <title>                A black one. Pressing a button drags a white icon of 40x20, with twice the pixels, 10 to the left and 5 above the pointer.
+ *                                   Prints the scale the icon is asked for
+ * client compose <title>             A black one with a text field, and a popup of an input method at it: 200x100 of the pattern
  * client capture <title>            Prints the color in the middle of the window, captured by ext-image-copy-capture
  * client capture-output [<file>]    The same at 10, 10 of the first output. All of it is written to the file, xrgb8888
  * client wallpaper <rrggbb>          Covers the background layer until SIGTERM
@@ -15,6 +17,7 @@
  * client tiny                        A layer surface of a single pixel, until it is told to draw the next frame
  * client press <key>..                Presses and releases them one after the other, by keysym. With modifiers: L-a
  * client lock <rrggbb>              Locks the session until SIGTERM, then unlocks
+ * client lock-pattern                The same with the pattern
  */
 #define _GNU_SOURCE
 
@@ -37,6 +40,8 @@
 #include "ext-image-copy-capture-v1-client-protocol.h"
 #include "ext-session-lock-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
+#include "input-method-unstable-v2-client-protocol.h"
+#include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "virtual-keyboard-unstable-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
@@ -59,6 +64,8 @@ static struct ext_background_effect_manager_v1* effect_manager;
 static struct zwp_virtual_keyboard_manager_v1* keyboard_manager;
 static struct wp_fractional_scale_manager_v1* scale_manager;
 static struct wp_viewporter* viewporter;
+static struct zwp_input_method_manager_v2* input_method_manager;
+static struct zwp_text_input_manager_v3* text_input_manager;
 
 static const char* title;
 static uint32_t color;
@@ -116,6 +123,8 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
         { &zwp_virtual_keyboard_manager_v1_interface, (void**)&keyboard_manager },
         { &wp_fractional_scale_manager_v1_interface, (void**)&scale_manager },
         { &wp_viewporter_interface, (void**)&viewporter },
+        { &zwp_input_method_manager_v2_interface, (void**)&input_method_manager },
+        { &zwp_text_input_manager_v3_interface, (void**)&text_input_manager },
     };
     for(size_t i=0; i<sizeof(globals) / sizeof(globals[0]); i++){
         uint32_t max_version = globals[i].target == (void**)&compositor || globals[i].target == (void**)&wm_base ? 6 : globals[i].target == (void**)&seat ? 5 : 4;
@@ -127,7 +136,9 @@ static const struct wl_registry_listener registry_listener = { .global = global,
 /* Window */
 static int32_t toplevel_width, toplevel_height;
 static bool toplevel_tiled, toplevel_suspended;
+static bool is_composing; // The pattern is in the popup then, not in the window
 static void toplevel_configure(void* data, struct xdg_toplevel* toplevel, int32_t width, int32_t height, struct wl_array* states){
+    if(is_composing) return;
     toplevel_width = width;
     toplevel_height = height;
     toplevel_tiled = false;
@@ -165,6 +176,10 @@ static void handle_exact_scale(void* data, struct wp_fractional_scale_v1* object
     show_pattern();
 }
 static const struct wp_fractional_scale_v1_listener exact_scale_listener = { .preferred_scale = handle_exact_scale };
+static void request_exact_scale(void){
+    viewport = wp_viewporter_get_viewport(viewporter, surface);
+    wp_fractional_scale_v1_add_listener(wp_fractional_scale_manager_v1_get_fractional_scale(scale_manager, surface), &exact_scale_listener, NULL);
+}
 
 static bool is_slow;
 static void surface_configure(void* data, struct xdg_surface* xdg_surface, uint32_t serial){
@@ -198,10 +213,7 @@ static struct xdg_surface* open_toplevel(void){
     xdg_toplevel_set_title(toplevel, title);
     xdg_toplevel_set_app_id(toplevel, "newm-test");
     if(wants_fullscreen) xdg_toplevel_set_fullscreen(toplevel, NULL);
-    if(wants_pattern){
-        viewport = wp_viewporter_get_viewport(viewporter, surface);
-        wp_fractional_scale_v1_add_listener(wp_fractional_scale_manager_v1_get_fractional_scale(scale_manager, surface), &exact_scale_listener, NULL);
-    }
+    if(wants_pattern) request_exact_scale();
     wl_surface_commit(surface);
     return xdg_surface;
 }
@@ -291,10 +303,13 @@ static void run_input(void){
     run_window();
 }
 
+static void icon_scale(void* data, struct wp_fractional_scale_v1* object, uint32_t scale){ printf("icon %g\n", scale / (double)SCALE_UNIT); }
+static const struct wp_fractional_scale_v1_listener icon_scale_listener = { .preferred_scale = icon_scale };
 static void drag_button(void* data, struct wl_pointer* pointer, uint32_t serial, uint32_t time, uint32_t button, uint32_t state){
     if(!state) return;
     struct wl_surface* icon = wl_compositor_create_surface(compositor);
     wl_data_device_start_drag(wl_data_device_manager_get_data_device(data_manager, seat), wl_data_device_manager_create_data_source(data_manager), surface, icon, serial);
+    wp_fractional_scale_v1_add_listener(wp_fractional_scale_manager_v1_get_fractional_scale(scale_manager, icon), &icon_scale_listener, NULL);
     wl_surface_set_buffer_scale(icon, 2);
     wl_surface_offset(icon, -10, -5);
     show_on(icon, 0xffffff, 80, 40);
@@ -303,8 +318,37 @@ static const struct wl_pointer_listener drag_listener = { .enter = noop, .leave 
     .frame = noop, .axis_source = noop, .axis_stop = noop, .axis_discrete = noop };
 
 static void run_drag(void){
+    setlinebuf(stdout);
     wl_pointer_add_listener(wl_seat_get_pointer(seat), &drag_listener, NULL);
     run_window();
+}
+
+/* Input method */
+static void enter_text(void* data, struct zwp_text_input_v3* text_input, struct wl_surface* entered){
+    zwp_text_input_v3_enable(text_input);
+    zwp_text_input_v3_set_cursor_rectangle(text_input, 20, 20, 1, 20);
+    zwp_text_input_v3_commit(text_input);
+}
+static const struct zwp_text_input_v3_listener text_input_listener = { .enter = enter_text, .leave = noop, .preedit_string = noop, .commit_string = noop,
+    .delete_surrounding_text = noop, .done = noop };
+static const struct zwp_input_method_v2_listener input_method_listener = { .activate = noop, .deactivate = noop, .surrounding_text = noop,
+    .text_change_cause = noop, .content_type = noop, .done = noop, .unavailable = noop };
+
+static void run_compose(void){
+    open_toplevel();
+    while(!toplevel_width) wl_display_dispatch(display);
+    zwp_text_input_v3_add_listener(zwp_text_input_manager_v3_get_text_input(text_input_manager, seat), &text_input_listener, NULL);
+    struct zwp_input_method_v2* input_method = zwp_input_method_manager_v2_get_input_method(input_method_manager, seat);
+    zwp_input_method_v2_add_listener(input_method, &input_method_listener, NULL);
+    wl_display_roundtrip(display);
+
+    is_composing = true;
+    toplevel_width = 200;
+    toplevel_height = 100;
+    surface = wl_compositor_create_surface(compositor);
+    zwp_input_method_v2_get_input_popup_surface(input_method, surface);
+    request_exact_scale();
+    while(!closed && wl_display_dispatch(display) >= 0);
 }
 
 /* Layers */
@@ -527,7 +571,10 @@ static void on_finished(void* data, struct ext_session_lock_v1* lock){ die("Lock
 static const struct ext_session_lock_v1_listener lock_listener = { .locked = on_locked, .finished = on_finished };
 static void lock_configure(void* data, struct ext_session_lock_surface_v1* lock_surface, uint32_t serial, uint32_t width, uint32_t height){
     ext_session_lock_surface_v1_ack_configure(lock_surface, serial);
-    show(width, height);
+    toplevel_width = width;
+    toplevel_height = height;
+    if(viewport) show_pattern();
+    else show(width, height);
 }
 static const struct ext_session_lock_surface_v1_listener lock_surface_listener = { .configure = lock_configure };
 
@@ -538,10 +585,11 @@ static void run_lock(void){
     surface = wl_compositor_create_surface(compositor);
     struct ext_session_lock_surface_v1* lock_surface = ext_session_lock_v1_get_lock_surface(lock, surface, output);
     ext_session_lock_surface_v1_add_listener(lock_surface, &lock_surface_listener, NULL);
+    if(wants_pattern) request_exact_scale();
     wl_display_roundtrip(display);
     wl_display_roundtrip(display);
     if(!locked) die("Not locked");
-    while(!signalled) pause();
+    while(!signalled && wl_display_roundtrip(display) >= 0) usleep(10000);
     ext_session_lock_v1_unlock_and_destroy(lock);
     wl_display_roundtrip(display);
 }
@@ -607,6 +655,12 @@ int main(int argc, char** argv){
     }else if(!strcmp(argv[1], "lock") && argc == 3){
         color = strtoul(argv[2], NULL, 16);
         run_lock();
+    }else if(!strcmp(argv[1], "lock-pattern")){
+        wants_pattern = true;
+        run_lock();
+    }else if(!strcmp(argv[1], "compose") && argc == 3){
+        title = argv[2];
+        run_compose();
     }else{
         die("Invalid arguments");
     }
