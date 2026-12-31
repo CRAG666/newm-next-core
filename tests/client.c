@@ -117,7 +117,7 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
         { &wp_viewporter_interface, (void**)&viewporter },
     };
     for(size_t i=0; i<sizeof(globals) / sizeof(globals[0]); i++){
-        uint32_t max_version = globals[i].target == (void**)&compositor || globals[i].target == (void**)&wm_base ? 6 : 4;
+        uint32_t max_version = globals[i].target == (void**)&compositor || globals[i].target == (void**)&wm_base ? 6 : globals[i].target == (void**)&seat ? 5 : 4;
         if(!strcmp(globals[i].interface->name, interface) && !*globals[i].target) *globals[i].target = wl_registry_bind(registry, name, globals[i].interface, version < max_version ? version : max_version);
     }
 }
@@ -253,12 +253,14 @@ static void run_popup(void){
 /* A window which prints what it receives */
 static struct xkb_context* xkb;
 static struct xkb_state* keys;
-static void pointer_motion(void* data, struct wl_pointer* pointer, uint32_t time, wl_fixed_t x, wl_fixed_t y){ printf("at %g %g\n", wl_fixed_to_double(x), wl_fixed_to_double(y)); }
+static bool is_moving; // Until the end of the frame
+static void pointer_motion(void* data, struct wl_pointer* pointer, uint32_t time, wl_fixed_t x, wl_fixed_t y){ printf("at %g %g\n", wl_fixed_to_double(x), wl_fixed_to_double(y)); is_moving = true; }
 static void pointer_enter(void* data, struct wl_pointer* pointer, uint32_t serial, struct wl_surface* entered, wl_fixed_t x, wl_fixed_t y){ pointer_motion(data, pointer, 0, x, y); }
 static void pointer_button(void* data, struct wl_pointer* pointer, uint32_t serial, uint32_t time, uint32_t button, uint32_t state){ printf("button %x %u\n", button, state); }
-static void pointer_axis(void* data, struct wl_pointer* pointer, uint32_t time, uint32_t axis, wl_fixed_t value){ printf("axis %u %g\n", axis, wl_fixed_to_double(value)); }
+static void pointer_axis(void* data, struct wl_pointer* pointer, uint32_t time, uint32_t axis, wl_fixed_t value){ printf("axis %u %g%s\n", axis, wl_fixed_to_double(value), is_moving ? " while moving" : ""); }
+static void pointer_frame(void* data, struct wl_pointer* pointer){ is_moving = false; }
 static const struct wl_pointer_listener pointer_listener = { .enter = pointer_enter, .leave = noop, .motion = pointer_motion, .button = pointer_button, .axis = pointer_axis,
-    .frame = noop, .axis_source = noop, .axis_stop = noop, .axis_discrete = noop };
+    .frame = pointer_frame, .axis_source = noop, .axis_stop = noop, .axis_discrete = noop };
 static void keyboard_keymap(void* data, struct wl_keyboard* keyboard, uint32_t format, int32_t fd, uint32_t size){
     char* text = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
     struct xkb_keymap* keymap = xkb_keymap_new_from_string(xkb, text, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);

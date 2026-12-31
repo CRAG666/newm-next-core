@@ -327,6 +327,7 @@ static bool use_pointer(struct wm_view* view, size_t argc, const char** argv, ch
         if(argc < 4 || argc > 5 || !parse(argv[3], &steps[WL_POINTER_AXIS_VERTICAL_SCROLL]) ||
                 (argc == 5 && !parse(argv[4], &steps[WL_POINTER_AXIS_HORIZONTAL_SCROLL]))) return fail(message, "Expected scroll <x> <y> <steps down> [<steps to the right>]");
         if(!move_pointer(view, x, y, time_msec, message)) return false;
+        wlr_seat_pointer_notify_frame(seat); // Else it is about the place before for some programs
         for(int axis=0; axis<2; axis++){
             if(steps[axis] != 0.) wlr_seat_pointer_notify_axis(seat, time_msec, axis, SCROLL_STEP * steps[axis],
                     round(SCROLL_STEP_V120 * steps[axis]), WL_POINTER_AXIS_SOURCE_WHEEL, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
