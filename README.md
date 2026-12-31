@@ -60,9 +60,9 @@ Measured on a ThinkPad P53 (i7-9750H, Quadro T2000 with NVIDIA's driver 620) wit
 | Memory                                    |           |
 |-------------------------------------------|-----------|
 | Allocated by newm and its libraries       | 14 MB     |
-| Not shared with other programs            | 24-26 MB  |
+| Not shared with other programs            | 27 MB     |
 | RSS, mostly libraries and NVIDIA's driver | 96-144 MB |
-| GPU memory                                | 56-65 MiB |
+| GPU memory                                | 70 MiB    |
 
 | On battery                                                | CPU, of one core | Whole laptop | More than without it |
 |-----------------------------------------------------------|------------------|--------------|----------------------|
@@ -72,7 +72,8 @@ Measured on a ThinkPad P53 (i7-9750H, Quadro T2000 with NVIDIA's driver 620) wit
 | Normal use: typing, another window every 5 s, overview    | 5 %              | 15.1 W       | 0.4 W                |
 
 - The load is so low that the processor stays slow: newm ran at about 0.8 GHz of 4.5 GHz with the border, moving and in the overview. The 3 % of the border are 0.6 % of a core at full speed. The GPU was at 300-360 MHz of 2100 MHz, only with the border at 1575 MHz.
-- With a real screen it is a bit more: 0.2 % of a core at rest, 5.5 % with the turning border, 17 MB allocated, 68-74 MiB of GPU memory.
+- With a real screen it is a bit more: 0.2 % of a core at rest, 5.5 % with the turning border.
+- The memory which is not shared and the one of the GPU are measured at 1920x1280 with a wallpaper behind the wall (`depth`), the other two rows without one. A real session needs more: after 17 hours on a screen of 1920x1080 the release before this one held 49 MB which were not shared and 106-116 MiB of the GPU, where it had 31-34 MB and 80 MiB in this measurement. This release has not been measured in a session that long yet.
 - On battery three rounds of 30 s each, in turns, with the desktop of the laptop running as well. The watts are the mean, the difference is the median of the rounds. They range from 0.1 to 0.4 W at rest, 0.2 to 1.1 W with the border and 0.3 to 1.3 W in use, the highest ones in the first round while the consumption was still going up. newm does nothing at rest, so differences of 0.4 W are within the error of the measurement. Showing the picture on a real screen is not included.
 - The CPU time is the one of the newm process, the programs are not included. The GPU time is measured with timer queries around each frame.
 
