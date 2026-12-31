@@ -5,6 +5,7 @@ base = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'quad')
 
 files = [
     'vertex.glsl',
+    'vertex_source.glsl',
     'fragment.glsl',
     'fragment_downsample.glsl',
     'fragment_upsample.glsl',

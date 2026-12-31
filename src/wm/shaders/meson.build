@@ -17,6 +17,7 @@ primitive_shaders = [
 
 quad_shader_files = [
   'quad/vertex.glsl',
+  'quad/vertex_source.glsl',
   'quad/fragment.glsl',
   'quad/fragment_downsample.glsl',
   'quad/fragment_upsample.glsl',

@@ -21,8 +21,7 @@ struct wm_renderer_texture_shader {
     GLint proj;
     GLint tex;
     GLint alpha;
-    GLint pos_attrib;
-    GLint tex_attrib;
+    GLint texcoords;
 
     GLint bounds;
     GLint taps;
@@ -54,8 +53,6 @@ struct wm_renderer_primitive_shader {
     /* Basic parameters */
     GLint proj;
     GLint alpha;
-    GLint pos_attrib;
-    GLint tex_attrib;
 
     GLint width;
     GLint height;
@@ -128,6 +125,7 @@ struct wm_renderer {
 
     enum wm_renderer_mode mode;
     bool custom_failed; // Shaders or buffers are not usable, stay with WM_RENDERER_WLR
+    bool invalidates; // glInvalidateFramebuffer is there, with OpenGL ES 3
 
 #ifdef WM_CUSTOM_RENDERER
     int n_texture_shaders;
@@ -136,21 +134,15 @@ struct wm_renderer {
     struct {
         GLuint shader;
         GLint tex;
-        GLint pos_attrib;
-        GLint tex_attrib;
     } quad_shader;
     struct {
         GLuint shader; // 0 as long as no output needs it
         GLint tex;
         GLint lut;
-        GLint pos_attrib;
-        GLint tex_attrib;
     } icc_shader;
     struct {
         GLuint shader;
         GLint tex;
-        GLint pos_attrib;
-        GLint tex_attrib;
 
         GLint halfpixel;
         GLint offset;
@@ -158,8 +150,7 @@ struct wm_renderer {
     struct {
         GLuint shader;
         GLint tex;
-        GLint pos_attrib;
-        GLint tex_attrib;
+        GLint source;
 
         GLint halfpixel;
         GLint offset;
@@ -181,6 +172,8 @@ struct wm_renderer {
     struct wm_renderer_primitive_shader* primitive_shader_selected;
 
     unsigned int selected_buffer;
+    int downsampled; // Passes of the blurs of this frame, 0 without one
+    GLuint quad; // The vertices of every draw
 
     /* For current output - set by begin */
     GLuint output_frame_buffer;

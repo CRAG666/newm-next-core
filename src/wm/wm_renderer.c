@@ -45,6 +45,7 @@
 #include "quad_shaders.h"
 
 
+/* The only vertices there are, each shader places them itself */
 static const GLfloat verts[] = {
     1, 0, // top right
     0, 0, // top left
@@ -52,19 +53,7 @@ static const GLfloat verts[] = {
     0, 1, // bottom left
 };
 
-static const GLfloat quad_verts[] = {
-     1, -1, // top right
-    -1, -1, // top left
-     1, 1, // bottom right
-    -1, 1, // bottom left
-};
-
-static const GLfloat quad_texcoord[] = {
-    1, 0, // top right
-    0, 0, // top left
-    1, 1, // bottom right
-    0, 1, // bottom left
-};
+#define POS_ATTRIB 0
 
 static void matrix_transpose(float mat[static 9], const float a[static 9]) {
     float transposed[9] = {
@@ -128,6 +117,7 @@ static GLuint wm_renderer_link_program(struct wm_renderer *renderer,
     GLuint prog = glCreateProgram();
     glAttachShader(prog, vert);
     glAttachShader(prog, frag);
+    glBindAttribLocation(prog, POS_ATTRIB, "pos");
     glLinkProgram(prog);
 
     glDetachShader(prog, vert);
@@ -160,28 +150,21 @@ static bool init_quad_shaders(struct wm_renderer* renderer){
     if(!renderer->quad_shader.shader) return false;
 
     renderer->quad_shader.tex = glGetUniformLocation(renderer->quad_shader.shader, "tex");
-    renderer->quad_shader.pos_attrib = glGetAttribLocation(renderer->quad_shader.shader, "pos");
-    renderer->quad_shader.tex_attrib = glGetAttribLocation(renderer->quad_shader.shader, "texcoord");
 
     /* Downsample shader */
     renderer->downsample_shader.shader = wm_renderer_link_program(renderer, quad_vertex_src, quad_fragment_downsample_src);
     if(!renderer->downsample_shader.shader) return false;
 
     renderer->downsample_shader.tex = glGetUniformLocation(renderer->downsample_shader.shader, "tex");
-    renderer->downsample_shader.pos_attrib = glGetAttribLocation(renderer->downsample_shader.shader, "pos");
-    renderer->downsample_shader.tex_attrib = glGetAttribLocation(renderer->downsample_shader.shader, "texcoord");
-
     renderer->downsample_shader.halfpixel = glGetUniformLocation(renderer->downsample_shader.shader, "halfpixel");
     renderer->downsample_shader.offset = glGetUniformLocation(renderer->downsample_shader.shader, "offset");
 
     /* Upsample shader */
-    renderer->upsample_shader.shader = wm_renderer_link_program(renderer, quad_vertex_src, quad_fragment_upsample_src);
+    renderer->upsample_shader.shader = wm_renderer_link_program(renderer, quad_vertex_source_src, quad_fragment_upsample_src);
     if(!renderer->upsample_shader.shader) return false;
 
     renderer->upsample_shader.tex = glGetUniformLocation(renderer->upsample_shader.shader, "tex");
-    renderer->upsample_shader.pos_attrib = glGetAttribLocation(renderer->upsample_shader.shader, "pos");
-    renderer->upsample_shader.tex_attrib = glGetAttribLocation(renderer->upsample_shader.shader, "texcoord");
-
+    renderer->upsample_shader.source = glGetUniformLocation(renderer->upsample_shader.shader, "source");
     renderer->upsample_shader.halfpixel = glGetUniformLocation(renderer->upsample_shader.shader, "halfpixel");
     renderer->upsample_shader.offset = glGetUniformLocation(renderer->upsample_shader.shader, "offset");
     renderer->upsample_shader.width = glGetUniformLocation(renderer->upsample_shader.shader, "width");
@@ -215,9 +198,7 @@ static bool wm_renderer_link_texture_shader(struct wm_renderer *renderer,
     shader->padding_b = glGetUniformLocation(shader->shader, "padding_b");
     shader->cornerradius = glGetUniformLocation(shader->shader, "cornerradius");
     shader->lock_perc = glGetUniformLocation(shader->shader, "lock_perc");
-
-    shader->pos_attrib = glGetAttribLocation(shader->shader, "pos");
-    shader->tex_attrib = glGetAttribLocation(shader->shader, "texcoord");
+    shader->texcoords = glGetUniformLocation(shader->shader, "texcoords");
     return true;
 }
 
@@ -280,8 +261,6 @@ bool wm_renderer_add_primitive_shader(struct wm_renderer *renderer,
     renderer->primitive_shaders[i].height = glGetUniformLocation(renderer->primitive_shaders[i].shader, "height");
     renderer->primitive_shaders[i].cornerradius = glGetUniformLocation(renderer->primitive_shaders[i].shader, "cornerradius");
     renderer->primitive_shaders[i].scale = glGetUniformLocation(renderer->primitive_shaders[i].shader, "scale");
-    renderer->primitive_shaders[i].pos_attrib = glGetAttribLocation(renderer->primitive_shaders[i].shader, "pos");
-    renderer->primitive_shaders[i].tex_attrib = glGetAttribLocation(renderer->primitive_shaders[i].shader, "texcoord");
 
     if(n_params_float){
         renderer->primitive_shaders[i].params_float = glGetUniformLocation(renderer->primitive_shaders[i].shader, "params_float");
@@ -380,6 +359,21 @@ static struct reduction reduce(double texels, double pixels){
     /* In between 1 and 2 pixels do not begin where texels do, at exactly 2 a single one is their average */
     double taps = ratio < 1.999 ? 2. : fmin(MAX_TAPS, ceil(ratio / 2. - .001));
     return (struct reduction){ taps, ratio < 2. ? ratio - 1. : ratio / taps };
+}
+
+/*
+ * Vertices handed over with every draw are copied by the driver. NVIDIA's keeps the memory for it, 4 MB with 60 draws in a
+ * frame and 12 MB with 1500. wlroots passes its own ones as pointers, so no buffer may stay bound
+ */
+static void begin_quads(const struct wm_renderer* renderer){
+    glBindBuffer(GL_ARRAY_BUFFER, renderer->quad);
+    glVertexAttribPointer(POS_ATTRIB, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glEnableVertexAttribArray(POS_ATTRIB);
+}
+
+static void end_quads(void){
+    glDisableVertexAttribArray(POS_ATTRIB);
 }
 
 /* The state is set once, no matter how many parts there are to be drawn */
@@ -483,17 +477,9 @@ static bool render_subtexture_with_matrix(
         texcoord[2*i + 1] = (box->y + corner.y * box->height) / wlr_texture->height;
     }
 
-    glVertexAttribPointer(shader->pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, verts);
-    glVertexAttribPointer(shader->tex_attrib, 2, GL_FLOAT, GL_FALSE, 0,
-                          texcoord);
-
-    glEnableVertexAttribArray(shader->pos_attrib);
-    glEnableVertexAttribArray(shader->tex_attrib);
+    glUniform2fv(shader->texcoords, 4, texcoord);
 
     draw_quad(clip);
-
-    glDisableVertexAttribArray(shader->pos_attrib);
-    glDisableVertexAttribArray(shader->tex_attrib);
 
     glBindTexture(texture->target, 0);
 
@@ -535,17 +521,7 @@ static void render_primitive_with_matrix(
         glUniform1fv(renderer->primitive_shader_selected->params_float, renderer->primitive_shader_selected->n_params_float, params_float);
     }
 
-    glVertexAttribPointer(renderer->primitive_shader_selected->pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, verts);
-    /* Some of them do without, in this case it is optimized out */
-    bool has_texcoord = renderer->primitive_shader_selected->tex_attrib >= 0;
-    if(has_texcoord) glVertexAttribPointer(renderer->primitive_shader_selected->tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
-    glEnableVertexAttribArray(renderer->primitive_shader_selected->pos_attrib);
-    if(has_texcoord) glEnableVertexAttribArray(renderer->primitive_shader_selected->tex_attrib);
-
     draw_quad(clip);
-
-    glDisableVertexAttribArray(renderer->primitive_shader_selected->pos_attrib);
-    if(has_texcoord) glDisableVertexAttribArray(renderer->primitive_shader_selected->tex_attrib);
 
     pop_gles2_debug(gles2_renderer);
 }
@@ -597,6 +573,10 @@ static bool compile_shaders(struct wm_renderer* renderer){
     bool current = wlr_egl_make_current(gles2_renderer->egl, &prev_ctx);
     if(!current) return false;
     bool success = wm_texture_shaders_init(renderer) && wm_primitive_shaders_init(renderer) && init_quad_shaders(renderer);
+    glGenBuffers(1, &renderer->quad);
+    glBindBuffer(GL_ARRAY_BUFFER, renderer->quad);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
     wlr_egl_restore_context(&prev_ctx);
     return success;
 }
@@ -703,6 +683,9 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
         /* From now on always current: To release it, as wlroots does after every frame, takes longer than to draw one with NVIDIA */
         make_current(renderer);
         wm_upload_init();
+        int version = 0;
+        sscanf((const char*)glGetString(GL_VERSION), "OpenGL ES %d", &version);
+        renderer->invalidates = version >= 3;
 #ifdef WM_CUSTOM_RENDERER
         if(renderer->mode == WM_RENDERER_CUSTOM) warm_up(renderer);
 #endif
@@ -747,6 +730,7 @@ static void warm_up(struct wm_renderer* renderer){
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glViewport(0, 0, 1, 1);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    begin_quads(renderer);
 
     pixman_region32_t clip;
     pixman_region32_init_rect(&clip, 0, 0, 1, 1);
@@ -762,6 +746,7 @@ static void warm_up(struct wm_renderer* renderer){
         wlr_texture_destroy(texture);
     }
     pixman_region32_fini(&clip);
+    end_quads();
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &framebuffer);
@@ -866,8 +851,6 @@ static bool init_icc_shader(struct wm_renderer* renderer){
     renderer->icc_shader.shader = shader;
     renderer->icc_shader.tex = glGetUniformLocation(shader, "tex");
     renderer->icc_shader.lut = glGetUniformLocation(shader, "lut");
-    renderer->icc_shader.pos_attrib = glGetAttribLocation(shader, "pos");
-    renderer->icc_shader.tex_attrib = glGetAttribLocation(shader, "texcoord");
     return true;
 }
 #endif
@@ -945,6 +928,7 @@ void wm_renderer_to_buffer(struct wm_renderer* renderer, unsigned int buffer){
             wlr_log(WLR_ERROR, "Could not allocate buffers of %dx%d - neither rounded corners nor blur", renderer->current->wlr_output->width, renderer->current->wlr_output->height);
             renderer->custom_failed = true;
             renderer->mode = WM_RENDERER_WLR;
+            end_quads();
             glBindFramebuffer(GL_FRAMEBUFFER, renderer->output_frame_buffer);
             return;
         }
@@ -1055,6 +1039,7 @@ bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, s
         matrix_projection(renderer->projection, buffer->width, buffer->height, WL_OUTPUT_TRANSFORM_FLIPPED_180);
         output_matrix(renderer->output_matrix, output->wlr_output);
         renderer->lut = displayed ? output->lut : 0;
+        begin_quads(renderer);
     }
     wm_renderer_to_buffer(renderer, 0);
 #endif
@@ -1063,11 +1048,20 @@ bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, s
 }
 
 #ifdef WM_CUSTOM_RENDERER
+/*
+ * What the blurs of a frame have drawn to is of no use afterwards. Unless it is told so, NVIDIA's driver keeps up to 8 MB to
+ * preserve what three passes draw over. One of the buffers is enough for that, each of them costs 2 % of such a frame. Only
+ * read from here, as the frame is still drawn to
+ */
+static void discard_downsampled(struct wm_renderer* renderer){
+    if(!renderer->downsampled) return;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, renderer->current->renderer_buffers->downsample_buffers[renderer->downsampled - 1]);
+    glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, &(GLenum){ GL_COLOR_ATTACHMENT0 });
+    renderer->downsampled = 0;
+}
+
 static void blit_framebuffer(struct wm_renderer* renderer, pixman_region32_t* damage){
-    GLint pos_attrib = renderer->quad_shader.pos_attrib, tex_attrib = renderer->quad_shader.tex_attrib;
     if(renderer->lut){
-        pos_attrib = renderer->icc_shader.pos_attrib;
-        tex_attrib = renderer->icc_shader.tex_attrib;
         glUseProgram(renderer->icc_shader.shader);
         glUniform1i(renderer->icc_shader.tex, 0);
         glUniform1i(renderer->icc_shader.lut, 1);
@@ -1085,12 +1079,6 @@ static void blit_framebuffer(struct wm_renderer* renderer, pixman_region32_t* da
     glBindTexture(GL_TEXTURE_2D, renderer->current->renderer_buffers->frame_buffer_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-
-    glVertexAttribPointer(pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
-    glVertexAttribPointer(tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
-
-    glEnableVertexAttribArray(pos_attrib);
-    glEnableVertexAttribArray(tex_attrib);
 
     int ow, oh;
     wlr_output_transformed_resolution(renderer->current->wlr_output, &ow, &oh);
@@ -1117,9 +1105,6 @@ static void blit_framebuffer(struct wm_renderer* renderer, pixman_region32_t* da
         }
     }
 
-    glDisableVertexAttribArray(pos_attrib);
-    glDisableVertexAttribArray(tex_attrib);
-
     glBindTexture(GL_TEXTURE_2D, 0);
 
 }
@@ -1134,9 +1119,11 @@ bool wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
         if(renderer->selected_buffer == 1){
             blit_framebuffer(renderer, damage);
         }
+        discard_downsampled(renderer);
 
         /* Hand back to wlroots in the state it set up */
         wm_renderer_scissor(renderer, NULL);
+        end_quads();
     }
 #endif
 
@@ -1325,20 +1312,16 @@ static void bind_blur_source(GLuint texture){
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT);
 }
 
-static void begin_upsample(struct wm_renderer* renderer, const GLfloat* texcoord, int radius){
+/* The part of the texture between the first and the last corner */
+static void begin_upsample(struct wm_renderer* renderer, float x0, float y0, float x1, float y1, int radius){
     glUseProgram(renderer->upsample_shader.shader);
-    glVertexAttribPointer(renderer->upsample_shader.pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
-    glVertexAttribPointer(renderer->upsample_shader.tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, texcoord);
-    glEnableVertexAttribArray(renderer->upsample_shader.pos_attrib);
-    glEnableVertexAttribArray(renderer->upsample_shader.tex_attrib);
+    glUniform4f(renderer->upsample_shader.source, x0, y0, x1, y1);
     glUniform1i(renderer->upsample_shader.tex, 0);
     glUniform1f(renderer->upsample_shader.offset, radius);
 }
 
-static void end_upsample(struct wm_renderer* renderer){
+static void end_upsample(void){
     glBindTexture(GL_TEXTURE_2D, 0);
-    glDisableVertexAttribArray(renderer->upsample_shader.pos_attrib);
-    glDisableVertexAttribArray(renderer->upsample_shader.tex_attrib);
 }
 
 /* Only within box, NULL for everything */
@@ -1360,9 +1343,8 @@ static void draw_from_cache(struct wm_renderer* renderer, pixman_region32_t* reg
     float width = buffers->downsample_buffers_width[0], height = buffers->downsample_buffers_height[0];
     float x0 = -kept->x / (float)kept->width, x1 = (width - kept->x) / kept->width;
     float y0 = -kept->y / (float)kept->height, y1 = (height - kept->y) / kept->height;
-    const GLfloat texcoord[] = { x1, y0, x0, y0, x1, y1, x0, y1 };
 
-    begin_upsample(renderer, texcoord, radius);
+    begin_upsample(renderer, x0, y0, x1, y1, radius);
     bind_blur_source(cache->texture);
     set_upsample_target(renderer, buffers->width, buffers->height, buffer_box, corner_radius);
     glUniform2f(renderer->upsample_shader.halfpixel, .5 / buffers->width * width / kept->width, .5 / buffers->height * height / kept->height);
@@ -1376,7 +1358,7 @@ static void draw_from_cache(struct wm_renderer* renderer, pixman_region32_t* reg
         wm_renderer_scissor(renderer, &rect);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
-    end_upsample(renderer);
+    end_upsample();
 }
 
 /* What the last step is about to use */
@@ -1393,10 +1375,6 @@ static void downsample(struct wm_renderer* renderer, const struct wlr_box* rect,
     const struct wm_renderer_buffers* buffers = renderer->current->renderer_buffers;
     glUseProgram(renderer->downsample_shader.shader);
     glDisable(GL_BLEND);
-    glVertexAttribPointer(renderer->downsample_shader.pos_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_verts);
-    glVertexAttribPointer(renderer->downsample_shader.tex_attrib, 2, GL_FLOAT, GL_FALSE, 0, quad_texcoord);
-    glEnableVertexAttribArray(renderer->downsample_shader.pos_attrib);
-    glEnableVertexAttribArray(renderer->downsample_shader.tex_attrib);
     glUniform1i(renderer->downsample_shader.tex, 0);
     glUniform1f(renderer->downsample_shader.offset, radius);
 
@@ -1416,8 +1394,6 @@ static void downsample(struct wm_renderer* renderer, const struct wlr_box* rect,
     }
 
     glBindTexture(GL_TEXTURE_2D, 0);
-    glDisableVertexAttribArray(renderer->downsample_shader.pos_attrib);
-    glDisableVertexAttribArray(renderer->downsample_shader.tex_attrib);
 }
 
 /* Up to the first downsample buffer */
@@ -1471,9 +1447,9 @@ void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* dam
     }
     if(at_once){
         downsample(renderer, &all, radius, passes);
-        begin_upsample(renderer, quad_texcoord, radius);
+        begin_upsample(renderer, 0., 0., 1., 1., radius);
         upsample(renderer, &all, radius, passes);
-        end_upsample(renderer);
+        end_upsample();
     }
 
     /* All of it first, the results are drawn to where it is read from */
@@ -1488,7 +1464,7 @@ void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* dam
         }
 
         const struct wm_renderer_buffers* buffers = renderer->current->renderer_buffers;
-        begin_upsample(renderer, quad_texcoord, radius);
+        begin_upsample(renderer, 0., 0., 1., 1., radius);
         if(!at_once) upsample(renderer, &around, radius, passes);
         if(cache) keep_blurred(renderer, cache, &rect, radius);
         set_upsample_target(renderer, buffers->width, buffers->height, &buffer_box, cornerradius);
@@ -1497,7 +1473,7 @@ void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* dam
         bind_blur_source(buffers->downsample_buffers_tex[0]);
         glUniform2f(renderer->upsample_shader.halfpixel, .5 / buffers->width, .5 / buffers->height);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        end_upsample(renderer);
+        end_upsample();
     }
 
     if(cache){
@@ -1508,6 +1484,7 @@ void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* dam
         pixman_region32_fini(&kept);
     }
 
+    if(nrects && renderer->invalidates && passes > renderer->downsampled) renderer->downsampled = passes;
     wm_renderer_scissor(renderer, NULL);
 
     pop_gles2_debug(gles2_renderer);
