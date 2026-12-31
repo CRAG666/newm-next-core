@@ -12,6 +12,7 @@ struct wm_server;
 /* Pixels, possibly of several widgets */
 struct wm_image {
     struct wlr_texture* wlr_texture;
+    bool opaque;
     size_t n_users;
 };
 

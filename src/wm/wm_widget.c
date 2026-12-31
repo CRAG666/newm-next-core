@@ -12,6 +12,9 @@
 
 #include "wm/wm_util.h"
 
+/* Private to wlroots */
+#include <render/pixel_format.h>
+
 struct wm_content_vtable wm_widget_vtable;
 
 struct wm_image* wm_image_create(struct wm_server* server, uint32_t format, uint32_t stride, uint32_t width, uint32_t height, const void* data){
@@ -19,7 +22,7 @@ struct wm_image* wm_image_create(struct wm_server* server, uint32_t format, uint
     if(!texture) return NULL;
     struct wm_image* image = malloc(sizeof(struct wm_image));
     if(!image) abort();
-    *image = (struct wm_image){ .wlr_texture = texture, .n_users = 1 };
+    *image = (struct wm_image){ .wlr_texture = texture, .opaque = !pixel_format_has_alpha(format), .n_users = 1 };
     return image;
 }
 
@@ -173,29 +176,49 @@ void wm_widget_set_primitive(struct wm_widget* widget, char* name, int n_params_
 }
 
 
+/* In pixels of the output */
+static struct wlr_box find_box(struct wm_widget* widget, const struct wm_output* output){
+    double x, y, w, h, scale = output->wlr_output->scale;
+    wm_content_get_box(&widget->super, &x, &y, &w, &h);
+    return (struct wlr_box){
+        .x = round((x - output->layout_x) * scale),
+        .y = round((y - output->layout_y) * scale),
+        .width = round(w * scale),
+        .height = round(h * scale)
+    };
+}
+
+/* In pixels of the output */
+static struct wlr_box find_mask(struct wm_widget* widget, const struct wm_output* output){
+    double x, y, w, h, mask_x, mask_y, mask_w, mask_h, scale = output->wlr_output->scale;
+    wm_content_get_box(&widget->super, &x, &y, &w, &h);
+    wm_content_get_mask(&widget->super, &mask_x, &mask_y, &mask_w, &mask_h);
+    return (struct wlr_box){
+        .x = round((x - output->layout_x + mask_x) * scale),
+        .y = round((y - output->layout_y + mask_y) * scale),
+        .width = round(mask_w * scale),
+        .height = round(mask_h * scale)
+    };
+}
+
+/* An image without alpha hides everything below, apart from its rounded corners */
+static void wm_widget_add_opaque(struct wm_content* super, struct wm_output* output, pixman_region32_t* region){
+    struct wm_widget* widget = wm_cast(wm_widget, super);
+    if(!widget->image || !widget->image->opaque || wm_content_get_opacity(super) < 1. || (!super->lock_enabled && super->wm_server->lock_perc > 0.)) return;
+
+    struct wlr_box box = find_box(widget, output), mask = find_mask(widget, output);
+    if(!wlr_box_intersection(&box, &box, &mask)) return;
+    pixman_region32_union_rect(region, region, box.x, box.y, box.width, box.height);
+    int radius = ceil(wm_content_get_corner_radius(super) * output->wlr_output->scale);
+    if(radius > 0) wm_subtract_corners(region, &mask, radius);
+}
+
 static void wm_widget_render(struct wm_content* super, struct wm_output* output, pixman_region32_t* output_damage, struct timespec now){
     struct wm_widget* widget = wm_cast(wm_widget, super);
-
-    double display_x, display_y, display_w, display_h;
-    wm_content_get_box(&widget->super, &display_x, &display_y, &display_w, &display_h);
-
-    struct wlr_box box = {
-        .x = round((display_x - output->layout_x) * output->wlr_output->scale),
-        .y = round((display_y - output->layout_y) * output->wlr_output->scale),
-        .width = round(display_w * output->wlr_output->scale),
-        .height = round(display_h * output->wlr_output->scale)};
+    struct wlr_box box = find_box(widget, output);
 
     if (widget->image){
-
-        double mask_x, mask_y, mask_w, mask_h;
-        wm_content_get_mask(&widget->super, &mask_x, &mask_y, &mask_w, &mask_h);
-
-        struct wlr_box mask = {
-            .x = round((display_x - output->layout_x + mask_x) * output->wlr_output->scale),
-            .y = round((display_y - output->layout_y + mask_y) * output->wlr_output->scale),
-            .width = round(mask_w * output->wlr_output->scale),
-            .height = round(mask_h * output->wlr_output->scale)};
-
+        struct wlr_box mask = find_mask(widget, output);
         double corner_radius =
             wm_content_get_corner_radius(&widget->super) * output->wlr_output->scale;
 
@@ -234,6 +257,7 @@ static void wm_widget_printf(FILE* file, struct wm_content* super){
 struct wm_content_vtable wm_widget_vtable = {
     .destroy = &wm_widget_destroy,
     .render = &wm_widget_render,
+    .add_opaque = &wm_widget_add_opaque,
     .damage_output = NULL,
     .printf = &wm_widget_printf
 };
