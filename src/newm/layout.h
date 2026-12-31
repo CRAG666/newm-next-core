@@ -138,6 +138,8 @@ struct newm_view {
     /* To be done with the next update, -1 for nothing */
     int pending_fullscreen;
     bool pending_close, pending_size, told_fullscreen;
+    bool wants_fullscreen; // From the beginning
+    bool opened_fullscreen; // Because of that, which ends with it
 
     struct wl_list marks; // newm_mark::link
     struct wl_list scratchpad_link; // newm_layout::scratchpad, on its own if it is not in there

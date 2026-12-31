@@ -760,8 +760,11 @@ static void show(struct newm_layout* layout, struct newm_change* change, struct 
         view->opened_at.j -= opener->j;
     }
 
-    if(view->initial_kind == NEWM_KIND_TILED) newm_view_show_tiled(view, ws, layout->state, NULL, initial, final);
-    else if(view->initial_kind == NEWM_KIND_FLOATING) show_floating(view, ws, layout->state, initial, final);
+    if(view->initial_kind == NEWM_KIND_TILED){
+        newm_view_show_tiled(view, ws, layout->state, NULL, initial, final);
+        view->opened_fullscreen = view->wants_fullscreen && conf.view_accept_fullscreen && !newm_state_workspace(*final, ws->handle)->fullscreen;
+        if(view->opened_fullscreen) newm_state_enter_fullscreen(*final, view->id);
+    }else if(view->initial_kind == NEWM_KIND_FLOATING) show_floating(view, ws, layout->state, initial, final);
     else show_other(view, ws, layout->state, initial, final);
     view->mapped = true;
     newm_view_validate_decorations(view, view->initial_kind == NEWM_KIND_FLOATING);
@@ -1115,6 +1118,9 @@ static void close_view(struct newm_layout* layout, struct newm_change* change, s
     struct newm_state* state = newm_state_copy(layout->state);
     struct newm_view* next = newm_view_find(layout, change->view);
     newm_state_unswallow(state, change->other);
+    const struct newm_view_state* closed = newm_state_view(state, change->other);
+    const struct newm_ws_state* closed_ws = closed ? newm_state_workspace(state, closed->ws) : NULL;
+    if(change->i && closed_ws && closed_ws->before_fullscreen.view == closed->id) newm_state_leave_fullscreen(state, closed->ws, false);
     if(next) newm_state_look_at(state, next->id);
     newm_state_remove_view(state, change->other);
     newm_state_constrain_all(state);
@@ -1144,6 +1150,7 @@ void newm_view_destroy(struct newm_view* view){
         change->view = next ? next->id : 0;
         change->other = view->id;
         change->flag = view->up.focused;
+        change->i = view->opened_fullscreen;
         if(next && next->id == view->opened_from && next == newm_view_used_before(view, layout->state, s->ws)) change->viewpoint = view->opened_at;
     }
 
@@ -1178,6 +1185,7 @@ void newm_view_event(struct newm_view* view, const char* event){
     }else if(!strcmp(event, "request_fullscreen") || !strcmp(event, "request_nofullscreen")){
         bool fullscreen = !strcmp(event, "request_fullscreen");
         if(newm_view_find_focus(layout) == view && conf.view_accept_fullscreen) newm_layout_toggle_fullscreen(layout, fullscreen);
+        if(!view->mapped) view->wants_fullscreen = fullscreen;
         view->pending_fullscreen = fullscreen;
         newm_layout_request_frame();
     }else if(!strcmp(event, "request_minimize")){

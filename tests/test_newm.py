@@ -243,6 +243,29 @@ class NewmTest(Test):
         self.run_steps("toggle_fullscreen")
         self.assertEqual({w["id"]: (w["overview"], w["fullscreen"]) for w in self.query("workspaces")}, {0: (False, True), 1: (True, False)})
 
+    def test_opens_fullscreen(self) -> None:
+        """If it asks for it, and what has been there before is not left like that"""
+        self.open_two()
+        for steps in ((), ("basic_scale -1",), ("toggle_fullscreen",)):
+            with self.subTest(steps=steps):
+                self.run_steps(*steps)
+                before = self.at_rest()
+                self.spawn("fullscreen", "video")
+                self.wait_for(lambda: self.focused() == "video")
+                self.at_rest()
+                self.assertEqual((self.rects()["video"], self.windows("fullscreen")["video"]), ((0, 0, 1920, 1280), True))
+                self.run_steps("window title:video close")
+                self.wait_for(lambda: "video" not in self.rects())
+                self.assertEqual(self.at_rest(), before)
+        self.run_steps("toggle_fullscreen", "window title:a close", "window title:b close")
+        self.spawn("fullscreen", "video")
+        self.wait_for(lambda: self.focused() == "video")
+        self.run_steps("window title:video close")
+        self.wait_for(lambda: not self.rects())
+        self.open_window("c", "00ff00")
+        self.at_rest()
+        self.assertFalse(self.windows("fullscreen")["c"])
+
     def test_focus_after_unlocking(self) -> None:
         self.open_tall()
         self.run_steps("basic_scale 1", "cursor 1500 640")  # Over c

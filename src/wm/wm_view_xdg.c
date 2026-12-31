@@ -366,6 +366,8 @@ static void handle_surface_commit(struct wl_listener* listener, void* data){
     if(!view->initialized){
         wm_callback_init_view(&view->super);
         view->initialized = true;
+        /* Requested before there has been a view */
+        if(view->wlr_xdg_surface->toplevel->requested.fullscreen) wm_callback_view_event(&view->super, "request_fullscreen");
         update = true;
     }
 

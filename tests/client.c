@@ -1,5 +1,6 @@
 /*
  * client window <title> <rrggbb>    A window in a single color, until it is closed
+ * client fullscreen <title>         A gray one which wants to be fullscreen from the beginning
  * client pattern <title>            Every pixel in another color than the ones next to it, for the exact scale. Pixel x, y is
  *                                   ((73 x) & 255) << 16 | ((151 y) & 255) << 8 | ((x ^ y ^ (x >> 8) * 29 ^ (y >> 8) * 53) & 255)
  * client frames <title>             A gray one which prints a line for every frame it may draw, and if it is suspended or resumed
@@ -185,7 +186,7 @@ static const struct xdg_surface_listener surface_listener = { .configure = surfa
 static void ping(void* data, struct xdg_wm_base* base, uint32_t serial){ xdg_wm_base_pong(base, serial); }
 static const struct xdg_wm_base_listener wm_base_listener = { .ping = ping };
 
-static bool wants_pattern;
+static bool wants_pattern, wants_fullscreen;
 static struct xdg_surface* open_toplevel(void){
     xdg_wm_base_add_listener(wm_base, &wm_base_listener, NULL);
     surface = wl_compositor_create_surface(compositor);
@@ -196,6 +197,7 @@ static struct xdg_surface* open_toplevel(void){
     xdg_toplevel_add_listener(toplevel, &toplevel_listener, NULL);
     xdg_toplevel_set_title(toplevel, title);
     xdg_toplevel_set_app_id(toplevel, "newm-test");
+    if(wants_fullscreen) xdg_toplevel_set_fullscreen(toplevel, NULL);
     if(wants_pattern){
         viewport = wp_viewporter_get_viewport(viewporter, surface);
         wp_fractional_scale_v1_add_listener(wp_fractional_scale_manager_v1_get_fractional_scale(scale_manager, surface), &exact_scale_listener, NULL);
@@ -559,6 +561,11 @@ int main(int argc, char** argv){
     }else if(!strcmp(argv[1], "slow") && argc == 3){
         title = argv[2];
         is_slow = true;
+        run_window();
+    }else if(!strcmp(argv[1], "fullscreen") && argc == 3){
+        title = argv[2];
+        color = 0x808080;
+        wants_fullscreen = true;
         run_window();
     }else if(!strcmp(argv[1], "pattern") && argc == 3){
         title = argv[2];
