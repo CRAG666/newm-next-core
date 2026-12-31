@@ -31,6 +31,7 @@
 struct size {
     int width, height; // 0 for as large as it is
     bool crop;
+    bool centered; // Its middle stays where it is, by whole pixels
 };
 
 struct decoded {
@@ -103,10 +104,15 @@ static bool decode_image(const char* path, const struct size* wanted, int max_si
     /* What nobody is going to see. Each pixel is one of the monitor then */
     int left = 0, top = 0;
     if(wanted->crop && width >= wanted->width && height >= wanted->height){
-        left = (width - wanted->width) / 2;
-        top = (height - wanted->height) / 2;
-        width = wanted->width;
-        height = wanted->height;
+        int spare_x = width - wanted->width, spare_y = height - wanted->height;
+        if(wanted->centered){
+            spare_x -= spare_x % 2;
+            spare_y -= spare_y % 2;
+        }
+        left = spare_x / 2;
+        top = spare_y / 2;
+        width -= spare_x;
+        height -= spare_y;
     }
     size_t size = sizeof(struct decoded) + (size_t)width * height * sizeof(uint32_t);
     struct decoded* decoded = ftruncate(fd, size) ? MAP_FAILED : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -207,7 +213,8 @@ static const struct wallpaper* find_wallpaper(struct newm_layout* layout, const 
     struct wallpaper* wallpaper;
     wl_list_for_each(wallpaper, &layout->wallpapers, link){
         if(!is_same_file(&wallpaper->info, &info)) continue;
-        if(wallpaper->wanted.width != wanted->width || wallpaper->wanted.height != wanted->height || wallpaper->wanted.crop != wanted->crop) continue;
+        if(wallpaper->wanted.width != wanted->width || wallpaper->wanted.height != wanted->height || wallpaper->wanted.crop != wanted->crop ||
+                wallpaper->wanted.centered != wanted->centered) continue;
         wallpaper->used = true;
         return wallpaper;
     }
@@ -363,7 +370,8 @@ static void show_background(struct newm_layout* layout, const struct newm_output
 
     double depth = background_depth(), pixels = output->scale * depth_zoom(depth, NEWM_WS_SIZE);
     struct size wanted = { 0 };
-    if(depth > 0. || !anim) wanted = (struct size){ rint(output->width * pixels), rint(output->height * pixels), depth <= 0. };
+    /* Far away it moves by the same share of the monitor in both directions, so it does not have to be of another shape */
+    if(depth > 0. || !anim) wanted = (struct size){ rint(output->width * pixels), rint(output->height * pixels), .crop = true, .centered = depth > 0. };
 
     const struct wallpaper* wallpaper = find_wallpaper(layout, path, &wanted);
     struct newm_widget* current = find_background(layout, output->key);

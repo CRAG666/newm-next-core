@@ -1564,23 +1564,30 @@ class NewmTest(Test):
         columns = [x for x in range(width) if any(lines[y][x * 4:x * 4 + 4] != black[:4] for y in (rows[0], rows[-1]))]
         return columns[0], rows[0], columns[-1] - columns[0] + 1, rows[-1] - rows[0] + 1
 
-    def test_exact_background(self) -> None:
-        """At the usual size, each pixel of the picture is one of the monitor. Its pixels tell their position, four at a time have the same one"""
-        width, height = 2264, 1509  # 1.179 times the monitor
+    def show_positions(self, width: int, height: int) -> None:
+        """A background whose pixels tell their position, four at a time have the same one"""
         path = os.path.join(self.runtime.name, "positions.png")
         rows = b"".join((b"\0" + b"".join(bytes((x & 255, y & 255, x >> 8 | y >> 8 << 4)) * 2 for x in range(width))) * 2 for y in range(height))
         chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
         with open(path, "wb") as picture:
             picture.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2 * width, 2 * height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
-
-        def offsets() -> set[tuple[int, int]]:
-            width, height, data = self.picture()
-            return {(r + (b % 16) * 256 - x, g + (b // 16) * 256 - y) for y in range(0, height, 7) for x in range(0, width, 7)
-                    for b, g, r, _ in (data[(y * width + x) * 4:(y * width + x) * 4 + 4],)}
-
         self.configure(CONFIG | {"corner_radius": 0, "background": {"path": path, "depth": 1, "transition_time": 0}})
         self.ctl("update-config")
-        self.wait_for(lambda: len(offsets()) == 1)
+
+    def position_offsets(self) -> set[tuple[int, int]]:
+        width, height, data = self.picture()
+        return {(r + (b % 16) * 256 - x, g + (b // 16) * 256 - y) for y in range(0, height, 7) for x in range(0, width, 7)
+                for b, g, r, _ in (data[(y * width + x) * 4:(y * width + x) * 4 + 4],)}
+
+    def test_exact_background(self) -> None:
+        """At the usual size, each pixel of the picture is one of the monitor"""
+        self.show_positions(2264, 1509)  # 1.179 times the monitor
+        self.wait_for(lambda: len(self.position_offsets()) == 1)
+
+    def test_background_of_another_shape(self) -> None:
+        """What is never in sight is not kept, the middle of the picture stays the one of the monitor"""
+        self.show_positions(2264, 2264)
+        self.wait_for(lambda: self.position_offsets() == {(172, 492)})
 
     def test_supersample(self) -> None:
         self.configure(CONFIG | {"view": {"corner_radius": 0, "shadow": {"enabled": False}}, "focus": {"enabled": False}})
