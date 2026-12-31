@@ -103,6 +103,8 @@ struct newm_view {
     struct wm_view* wm_view;
     uint64_t id;
     uint64_t focused_at; // Counter, 0 if never
+    uint64_t opened_from; // The window which had the focus, 0 for none
+    struct newm_viewpoint opened_at; // What has been visible, as seen from that window: Until this one is closed the wall possibly changes
     struct newm_view* parent;
     enum newm_panel panel;
     struct newm_block* block;
@@ -135,7 +137,7 @@ struct newm_view {
 
     /* To be done with the next update, -1 for nothing */
     int pending_fullscreen;
-    bool pending_focus, pending_close, pending_size;
+    bool pending_close, pending_size, told_fullscreen;
 
     struct wl_list marks; // newm_mark::link
     struct wl_list scratchpad_link; // newm_layout::scratchpad, on its own if it is not in there
@@ -190,6 +192,7 @@ struct newm_change {
     uint64_t view, other;
     int i, j, ws;
     bool flag;
+    struct newm_viewpoint viewpoint;
     struct newm_state* state; // Owned
     struct newm_value* windows; // Owned
     void (*change_blocks)(struct newm_layout* layout, struct newm_change* change, struct newm_state* state, struct newm_view* view);
@@ -228,6 +231,7 @@ struct newm_layout {
     size_t views_size, n_views;
     struct wl_list focus_order; // newm_view::focus_link, most recent first
     uint64_t focus_counter;
+    uint64_t pending_focus; // View which gets it with its next update, 0 for none
     uint64_t last_window;
 
     struct wl_list widgets; // newm_widget::link
@@ -333,9 +337,10 @@ void newm_layout_run(struct newm_value* action); // A command or a function of t
 void newm_layout_unlock(struct newm_layout* layout);
 void newm_layout_terminate(struct newm_layout* layout);
 void newm_layout_toggle_fullscreen(struct newm_layout* layout, int fullscreen);
-void newm_layout_leave_fullscreen(struct newm_layout* layout, struct newm_state* state, int ws);
 double newm_layout_scale(struct newm_layout* layout, const struct newm_workspace* ws); // Of its first output
-void newm_layout_focus_view(struct newm_layout* layout, struct newm_view* view);
+void newm_layout_focus_view(struct newm_layout* layout, struct newm_view* view); // Shows all of it
+void newm_layout_go_to(struct newm_layout* layout, struct newm_view* view); // Keeps the zoom
+void newm_layout_show(struct newm_view* view, struct newm_state* state, bool whole); // Either of them, within a change
 void newm_layout_activity(struct newm_layout* layout);
 void newm_layout_inhibit_idle(struct newm_layout* layout, bool inhibit);
 void newm_layout_restart_idle(struct newm_layout* layout); // What inhibits it has changed
@@ -382,11 +387,14 @@ const char* newm_view_title(const struct newm_view* view);
 const char* newm_view_app_id(const struct newm_view* view);
 pid_t newm_view_pid(const struct newm_view* view);
 struct newm_value* newm_view_describe(const struct newm_view* view); // For the configuration
-void newm_view_show_tiled(struct newm_view* view, struct newm_workspace* ws, const struct newm_state* state,
+/* before: Coming from another workspace, NULL if it is new. Only for a new one an overview ends */
+void newm_view_show_tiled(struct newm_view* view, struct newm_workspace* ws, const struct newm_state* state, const struct newm_view_state* before,
         struct newm_state** initial, struct newm_state** final);
 struct newm_box newm_tiles_area(const struct newm_workspace* ws, const struct newm_ws_state* ws_state); // Without the pinned window
 void newm_view_toggle_floating(struct newm_view* view, struct newm_state* state);
+void newm_view_note_workspace(struct newm_view* view, const struct newm_view_state* s); // The one in use is where this one is
 struct newm_view* newm_view_find_swallower(struct newm_view* view);
+struct newm_view* newm_view_used_before(const struct newm_view* view, const struct newm_state* state, int ws); // Of this workspace, NULL if there is none
 /* Which workspace a window belongs to when being moved. Position (and size, if tiled) are changed accordingly */
 struct newm_workspace* newm_view_closest_workspace(struct newm_view* view, struct newm_workspace* ws, double* i, double* j, double* w, double* h);
 void newm_view_damage_decorations(struct newm_view* view);
@@ -439,6 +447,7 @@ double newm_focus_tick(struct newm_layout* layout); // Seconds until it has to b
  */
 struct newm_units newm_units_find(struct newm_layout* layout, const struct newm_state* state, int ws);
 void newm_units_finish(struct newm_units* units);
+void newm_units_separate(struct newm_units* units, struct newm_unit* first); // Such that they do not overlap, first stays where it is
 struct newm_unit* newm_units_of(const struct newm_units* units, const struct newm_state* state, uint64_t view);
 double newm_blocks_far(const struct newm_ws_state* ws); // From 0 (nearby, it is about windows) to 1 (it is about blocks)
 bool newm_blocks_any(struct newm_layout* layout);
@@ -451,6 +460,7 @@ bool newm_blocks_place(struct newm_view* view, const struct newm_state* state, i
 void newm_blocks_fit(struct newm_layout* layout, struct newm_state* state, const struct newm_view* view, const struct newm_view_state* before);
 void newm_blocks_make_room(struct newm_layout* layout, struct newm_state* state, struct newm_view* view);
 void newm_blocks_validate(struct newm_layout* layout, struct newm_state* state);
+void newm_blocks_return(struct newm_layout* layout, const struct newm_state* state, struct newm_view* view); // To the wall: It leaves its block unless it is next to it
 /* Next unit in this direction, or NULL */
 struct newm_unit* newm_units_next(const struct newm_units* units, const struct newm_unit* from, int di, int dj);
 void newm_block_move_window(struct newm_layout* layout, struct newm_change* change, struct newm_state* state, struct newm_view* view);

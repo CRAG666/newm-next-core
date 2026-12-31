@@ -99,6 +99,7 @@ static int spawn(pid_t* pid, const char* command, const char* directory){
 
 static void start(struct panel* panel){
     const char* cmd = command(panel - panels), *cwd = directory(panel - panels);
+    if(panel->retry) wl_event_source_timer_update(panel->retry, 0); // A second one would take the place of the first
     if(!cmd) return;
 
     wlr_log(WLR_INFO, "Starting %s", cmd);

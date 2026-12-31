@@ -8,10 +8,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wlr/types/wlr_cursor.h>
 #include <wlr/interfaces/wlr_keyboard.h>
 
 #include "newm/newm.h"
 #include "wm/wm.h"
+#include "wm/wm_cursor.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_server.h"
 
@@ -90,7 +92,15 @@ static void swipe(const struct newm_value* given){
     is_down = true;
 }
 
-static void plug_in_keyboard(void){
+static void move_pointer(const struct newm_value* given){
+    struct wlr_cursor* cursor = get_wm()->server->wm_seat->wm_cursor->wlr_cursor;
+    double dx = newm_to_number(newm_at(given, 1), 0.), dy = newm_to_number(newm_at(given, 2), 0.);
+    static struct wlr_pointer pointer;
+    struct wlr_pointer_motion_event event = { .pointer = &pointer, .delta_x = dx, .delta_y = dy, .unaccel_dx = dx, .unaccel_dy = dy };
+    wl_signal_emit_mutable(&cursor->events.motion, &event);
+}
+
+static void plug_in_keyboard(const struct newm_value* given){
     static const struct wlr_keyboard_impl impl = { .name = "test" };
     static struct wlr_keyboard keyboard;
     wlr_keyboard_init(&keyboard, &impl, "test");
@@ -102,10 +112,12 @@ static struct newm_value* eval(const char* code, char** error){
     struct newm_value* given = newm_from_json(json), *arguments = newm_list();
     json_object_put(json);
     const char* name = newm_to_string(newm_at(given, 0), "");
-    bool is_swipe = !strcmp(name, "swipe");
-    if(is_swipe || !strcmp(name, "keyboard")){
-        if(is_swipe) swipe(given);
-        else plug_in_keyboard();
+    static const struct { const char* name; void (*use)(const struct newm_value* given); } devices[] = {
+        { "swipe", swipe }, { "pointer", move_pointer }, { "keyboard", plug_in_keyboard }
+    };
+    for(size_t i=0; i<sizeof(devices) / sizeof(devices[0]); i++){
+        if(strcmp(name, devices[i].name)) continue;
+        devices[i].use(given);
         newm_unref(given);
         newm_unref(arguments);
         return NULL;

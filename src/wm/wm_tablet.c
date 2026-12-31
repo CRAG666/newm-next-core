@@ -147,7 +147,7 @@ static void move(struct wm_tablet_manager* manager, struct wm_tablet_tool* tool,
         }
     }else{
         wlr_tablet_v2_tablet_tool_notify_proximity_out(tool->tool_v2);
-        wm_seat_dispatch_motion(manager->wm_seat, cursor->x, cursor->y, time_msec);
+        wm_seat_dispatch_motion(manager->wm_seat, cursor->x, cursor->y, time_msec, true);
         wlr_seat_pointer_notify_frame(manager->wm_seat->wlr_seat);
     }
 }

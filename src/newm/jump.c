@@ -142,8 +142,8 @@ static bool is_visible(const struct newm_state* state, const struct newm_view_st
 /* A grid to the right of everything else, each window has a whole screen for itself */
 static void lay_out(struct newm_layout* layout, const struct newm_jump* jump, struct newm_state* state, size_t n_hidden){
     int ws = newm_layout_active_workspace(layout)->handle;
-    newm_state_set_overview(state, ws, false, 0);
-    newm_state_leave_fullscreen(state, ws, false);
+    newm_state_set_overview(state, ws, true, 0);
+    newm_state_suspend_overview(state, ws);
     struct newm_ws_state* s = newm_state_workspace(state, ws);
     struct newm_columns columns = newm_state_columns(s, s->size);
     double size = s->size, i0 = ceil(newm_state_extent(state, ws).max_i) + 2., j0 = rint(s->j);
@@ -159,7 +159,7 @@ static void lay_out(struct newm_layout* layout, const struct newm_jump* jump, st
         at++;
     }
 
-    newm_state_set_overview(state, ws, true, 0);
+    newm_state_resume_overview(state, ws);
     s->loose = true;
     if(n_hidden < jump->n) return;
     s->size = MARGIN * size * n_cols + (columns.left + columns.right) * size / columns.total;
@@ -201,7 +201,7 @@ void newm_jump_finish(struct newm_layout* layout, struct newm_jump* jump){
     if(s){
         if(s->hidden) newm_scratchpad_show(view, state);
         else newm_state_set_overview(state, s->ws, false, 0);
-        newm_state_focus(state, view->id);
+        newm_state_look_at(state, view->id);
         newm_focus_update(layout, view, state);
         newm_view_focus(view);
     }

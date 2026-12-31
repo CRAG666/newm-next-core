@@ -904,6 +904,12 @@ bool wm_view_is_xdg(struct wm_view* view){
     return view->vtable == &wm_view_xdg_vtable;
 }
 
+bool wm_view_xdg_awaits_size(struct wm_view* super){
+    if(!wm_view_is_xdg(super)) return false;
+    struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
+    return view->size_serial;
+}
+
 static bool wm_view_xdg_encourage_csd(struct wm_view_xdg* view){
     if(wm_view_is_floating(&view->super)){
         return true;

@@ -54,27 +54,16 @@ void newm_scratchpad_leave(struct newm_view* view, struct newm_state* state){
     wl_list_init(&view->scratchpad_link);
 }
 
-static struct newm_view* used_before(const struct newm_view* view, const struct newm_state* state, int ws){
-    struct newm_view* other;
-    wl_list_for_each(other, &view->layout->focus_order, focus_link){
-        const struct newm_view_state* s = newm_state_view(state, other->id);
-        if(other != view && s && s->ws == ws && !s->hidden && !s->swallowed) return other;
-    }
-    return NULL;
-}
-
 static void put_away(struct newm_view* view, struct newm_state* state){
     struct newm_layout* layout = view->layout;
     struct newm_view_state* s = newm_state_view(state, view->id);
     if(s->hidden) return;
     int ws = s->ws;
-    bool overview = newm_state_workspace(state, ws)->overview;
-    if(overview) newm_state_set_overview(state, ws, false, 0);
-
+    bool overview = newm_state_suspend_overview(state, ws);
     const struct newm_ws_state* ws_state = newm_state_workspace(state, ws);
-    if(ws_state->pinned == view->id) newm_state_unpin(state, ws);
+    if(s->is_tiled) newm_state_leave_fullscreen(state, ws, false);
+    if(ws_state->pinned == view->id) newm_state_unpin(state, ws); // Possibly pinned again by that
     if(s->is_tiled){
-        newm_layout_leave_fullscreen(layout, state, ws);
         newm_view_toggle_floating(view, state);
         double w = min(1., max(.1, conf.scratchpad_w)), h = min(1., max(.1, conf.scratchpad_h));
         s->float_w = rint(w * ws_state->width);
@@ -89,9 +78,9 @@ static void put_away(struct newm_view* view, struct newm_state* state){
 
     newm_state_constrain(state, ws);
     if(newm_view_find_focus(layout) == view){
-        struct newm_view* next = used_before(view, state, ws);
+        struct newm_view* next = newm_view_used_before(view, state, ws);
         if(next){
-            newm_state_focus(state, next->id);
+            newm_state_look_at(state, next->id);
             newm_focus_update(layout, next, state);
             newm_view_focus(next);
         }else{
@@ -99,7 +88,7 @@ static void put_away(struct newm_view* view, struct newm_state* state){
             newm_focus_clear(layout);
         }
     }
-    if(overview) newm_state_set_overview(state, ws, true, 0);
+    if(overview) newm_state_resume_overview(state, ws);
 }
 
 static void reduce_move(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){

@@ -33,7 +33,8 @@ struct wm_seat{
     struct wl_listener keyboard_focus_change;
     struct wl_listener destroy;
 
-    uint64_t active_window; // wm_view::id, 0 for none. Remains the same while e.g. a launcher has the keyboard
+    struct wm_view* focused_view; // NULL for none
+    uint64_t active_window; // Remains the same while e.g. a launcher has the keyboard
 
     struct {
         double x0, xm;
@@ -58,7 +59,7 @@ void wm_seat_dispatch_modifiers(struct wm_seat* seat, struct wlr_keyboard* wlr_k
 /* To be called upon any input, also if it is not passed to a client */
 void wm_seat_notify_activity(struct wm_seat* seat);
 
-bool wm_seat_dispatch_motion(struct wm_seat* seat, double x, double y, uint32_t time_msec);
+bool wm_seat_dispatch_motion(struct wm_seat* seat, double x, double y, uint32_t time_msec, bool may_focus);
 void wm_seat_dispatch_button(struct wm_seat* seat, struct wlr_pointer_button_event* event);
 void wm_seat_dispatch_axis(struct wm_seat* seat, struct wlr_pointer_axis_event* event);
 void wm_seat_kill_seatop(struct wm_seat* seat);

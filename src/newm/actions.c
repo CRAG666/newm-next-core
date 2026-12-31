@@ -348,9 +348,11 @@ static struct newm_value* move_in_stack(struct newm_layout* layout, const struct
 }
 
 /* The window used last in this one */
-static void focus_unit(struct newm_layout* layout, const struct newm_unit* unit){
+static void go_to_unit(struct newm_layout* layout, const struct newm_unit* unit, struct newm_state** final){
     struct newm_view* view = unit ? newm_view_find(layout, unit->latest) : NULL;
-    if(view) newm_layout_focus_view(layout, view);
+    if(!view) return;
+    *final = newm_state_copy(layout->state);
+    newm_layout_show(view, *final, false);
 }
 
 static int compare_units(const void* a, const void* b){
@@ -360,25 +362,24 @@ static int compare_units(const void* a, const void* b){
 }
 
 /* The next one in this direction, or the first one if the focused window is in none */
-static void move_by_unit(struct newm_layout* layout, int di, int dj){
+static void move_by_unit(struct newm_layout* layout, int di, int dj, struct newm_state** final){
     struct newm_units units = newm_units_find(layout, layout->state, newm_layout_active_workspace(layout)->handle);
-    const struct newm_view* view = newm_view_focused(layout);
+    const struct newm_view* view = newm_view_find_focus(layout);
     const struct newm_unit* this = view ? newm_units_of(&units, layout->state, view->id) : NULL;
     const struct newm_unit* next = this ? newm_units_next(&units, this, di, dj) : NULL;
     for(size_t i=0; i<units.n && !this; i++){
         const struct newm_unit* unit = &units.at[i];
         if(!next || compare_units(&unit, &next) < 0) next = unit;
     }
-    focus_unit(layout, next);
+    go_to_unit(layout, next, final);
     newm_units_finish(&units);
 }
 
 /* Row by row. A window without a block is between the ones before and after it */
-static struct newm_value* go_to_next_block(struct newm_layout* layout, const struct arguments* args){
-    int delta = number(args, 0, 1.);
-    if(!delta) return NULL;
+static void reduce_next_block(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    int delta = change->i;
     struct newm_units units = newm_units_find(layout, layout->state, newm_layout_active_workspace(layout)->handle);
-    const struct newm_view* view = newm_view_focused(layout);
+    const struct newm_view* view = newm_view_find_focus(layout);
     const struct newm_unit* this = view ? newm_units_of(&units, layout->state, view->id) : NULL;
     const struct newm_unit** blocks = malloc((units.n + 1) * sizeof(struct newm_unit*));
     if(!blocks) abort();
@@ -392,33 +393,16 @@ static struct newm_value* go_to_next_block(struct newm_layout* layout, const str
     if(n){
         qsort(blocks, n, sizeof(struct newm_unit*), compare_units);
         if(delta > 0 && (!this || !this->block)) delta--;
-        focus_unit(layout, blocks[((at + delta) % n + n) % n]);
+        go_to_unit(layout, blocks[((at + delta) % n + n) % n], final);
     }
     free(blocks);
     newm_units_finish(&units);
+}
+
+static struct newm_value* go_to_next_block(struct newm_layout* layout, const struct arguments* args){
+    int delta = number(args, 0, 1.);
+    if(delta) newm_animate(layout, conf.anim_time, reduce_next_block)->i = delta;
     return NULL;
-}
-
-static void reduce_move_to(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
-    struct newm_view* view = newm_view_find(layout, change->view);
-    if(!view) return;
-    newm_view_focus(view);
-    *final = newm_state_copy(layout->state);
-    const struct newm_view_state* s = newm_state_view(*final, view->id);
-    if(!s) return;
-    struct newm_ws_state* ws = newm_state_workspace(*final, s->ws);
-    /* The next part of a window larger than the screen */
-    double free = newm_state_columns(ws, ws->size).free;
-    if(change->flag && s->w > free) ws->i += change->i * free;
-    if(change->flag && s->h > ws->size) ws->j += change->j * ws->size;
-    newm_state_look_at(*final, view->id);
-}
-
-/* Like a swipe this does not change the zoom */
-static struct newm_change* move_to(struct newm_layout* layout, const struct newm_view* view){
-    struct newm_change* change = newm_animate(layout, conf.anim_time, reduce_move_to);
-    change->view = view->id;
-    return change;
 }
 
 /* Reduces the interval to what is visible of it if that is all there is on the screen */
@@ -429,15 +413,8 @@ static void clip(double* at, double* length, double visible_at, double visible_l
     *length = end - start;
 }
 
-static struct newm_value* move(struct newm_layout* layout, const struct arguments* args){
-    int di = number(args, 0, 0.), dj = number(args, 1, 0.);
-    if(!di && !dj) return NULL;
-    if(newm_blocks_is_far(layout)){
-        move_by_unit(layout, di, dj);
-        return NULL;
-    }
-
-    const struct newm_state* state = newm_layout_target(layout);
+/* The focused one as long as there is more to see of it */
+static struct newm_view* find_beside(struct newm_layout* layout, const struct newm_state* state, int di, int dj){
     struct newm_view* focused = newm_view_find_focus(layout);
     const struct newm_view_state* s = focused ? newm_state_view(state, focused->id) : NULL;
     struct newm_view_state from = { .ws = layout->workspaces[0].handle, .w = 1., .h = 1. };
@@ -454,11 +431,7 @@ static struct newm_value* move(struct newm_layout* layout, const struct argument
         from.h = ws->size;
     }else if(s && ((di > 0 && from.i + from.w > ws->i + columns.free) || (di < 0 && from.i < ws->i) ||
             (dj > 0 && from.j + from.h > ws->j + ws->size) || (dj < 0 && from.j < ws->j))){
-        struct newm_change* change = move_to(layout, focused);
-        change->i = di;
-        change->j = dj;
-        change->flag = true;
-        return NULL;
+        return focused;
     }else if(s && s->is_tiled){
         clip(&from.i, &from.w, ws->i, columns.free);
         clip(&from.j, &from.h, ws->j, ws->size);
@@ -477,21 +450,52 @@ static struct newm_value* move(struct newm_layout* layout, const struct argument
     }
     /* It is at the end of the wall, wherever that is */
     if(!best && pinned != focused && di == (ws->pinned_right ? 1 : -1)) best = pinned;
-    if(best) move_to(layout, best);
+    return best;
+}
+
+/* Like a swipe this does not change the zoom */
+static void reduce_go(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
+    if(newm_blocks_is_far(layout)){
+        move_by_unit(layout, change->i, change->j, final);
+        return;
+    }
+    const struct newm_view* focused = newm_view_find_focus(layout);
+    struct newm_view* view = find_beside(layout, layout->state, change->i, change->j);
+    if(!view) return;
+    newm_view_focus(view);
+    *final = newm_state_copy(layout->state);
+    const struct newm_view_state* s = newm_state_view(*final, view->id);
+    struct newm_ws_state* ws = newm_state_workspace(*final, s->ws);
+    /* The next part of a window larger than the screen */
+    double free = newm_state_columns(ws, ws->size).free;
+    if(view == focused && s->w > free) ws->i += change->i * free;
+    if(view == focused && s->h > ws->size) ws->j += change->j * ws->size;
+    newm_state_look_at(*final, view->id);
+}
+
+static struct newm_value* move(struct newm_layout* layout, const struct arguments* args){
+    int di = number(args, 0, 0.), dj = number(args, 1, 0.);
+    if(!di && !dj) return NULL;
+    /* At the end of the wall a running animation goes on */
+    if(wl_list_empty(&layout->changes) && !newm_blocks_is_far(layout) && !find_beside(layout, newm_layout_target(layout), di, dj)) return NULL;
+    struct newm_change* change = newm_animate(layout, conf.anim_time, reduce_go);
+    change->i = di;
+    change->j = dj;
     return NULL;
 }
 
 static struct newm_value* move_next_view(struct newm_layout* layout, const struct arguments* args){
     int delta = number(args, 0, 1.), ws = boolean(args, 1, true) ? newm_layout_active_workspace(layout)->handle : -1;
     struct newm_view** order = malloc((layout->n_views + 1) * sizeof(struct newm_view*)), *view;
+    const struct newm_view* focused = newm_view_find_focus(layout);
     if(!order) abort();
     int n = 0, at = -1;
     wl_list_for_each(view, &layout->views, link){
         if(!is_shown(view, layout->state) || !is_on(layout, view, ws)) continue;
-        if(view->up.focused) at = n;
+        if(view == focused) at = n;
         order[n++] = view;
     }
-    if(n) newm_layout_focus_view(layout, order[at < 0 ? 0 : ((at + delta) % n + n) % n]);
+    if(n) newm_layout_go_to(layout, order[at < 0 ? 0 : ((at + delta) % n + n) % n]);
     free(order);
     return NULL;
 }
@@ -505,12 +509,12 @@ static struct newm_value* move_workspace(struct newm_layout* layout, const struc
     const struct newm_workspace* ws = next_workspace(layout, newm_layout_active_workspace(layout)->handle, number(args, 0, 1.));
     struct newm_view* view = newm_view_find(layout, ws->focus_hint);
     if(view && is_shown(view, layout->state) && is_on(layout, view, ws->handle)){
-        newm_layout_focus_view(layout, view);
+        newm_layout_go_to(layout, view);
         return NULL;
     }
     wl_list_for_each(view, &layout->views, link){
         if(!is_shown(view, layout->state) || !is_on(layout, view, ws->handle)) continue;
-        newm_layout_focus_view(layout, view);
+        newm_layout_go_to(layout, view);
         break;
     }
     return NULL;
@@ -532,7 +536,10 @@ static void reduce_floating(struct newm_layout* layout, struct newm_change* chan
     const struct newm_view_state* s = view && view->panel == NEWM_PANEL_NONE ? newm_state_view(layout->state, view->id) : NULL;
     if(!s || s->is_layer) return;
     *final = newm_state_copy(layout->state);
+    if(s->is_tiled) newm_state_leave_fullscreen(*final, s->ws, false);
     newm_view_toggle_floating(view, *final);
+    newm_state_settle(*final, s->ws);
+    if(newm_view_is_tiled(view, *final)) newm_state_look_at(*final, view->id); // Possibly away from where it has been
     newm_state_validate_stacks(*final, s->ws, view->id);
 }
 
@@ -547,9 +554,13 @@ static void reduce_change_workspace(struct newm_layout* layout, struct newm_chan
     int from = newm_state_view(layout->state, view->id)->ws;
     struct newm_workspace* to = next_workspace(layout, from, change->i);
     if(to->handle == from) return;
-    struct newm_state* without = newm_state_copy(layout->state);
+    /* In fullscreen it is possibly larger */
+    struct newm_state* without = newm_state_copy(layout->state), *normal = newm_state_copy(layout->state);
+    newm_state_leave_fullscreen(normal, from, false);
+    const struct newm_view_state before = *newm_state_view(normal, view->id);
+    newm_state_free(normal);
     newm_state_remove_view(without, view->id);
-    newm_view_show_tiled(view, to, without, initial, final);
+    newm_view_show_tiled(view, to, without, &before, initial, final);
     newm_state_free(without);
 }
 
@@ -566,9 +577,10 @@ static void reduce_blocks(struct newm_layout* layout, struct newm_change* change
 
     struct newm_state* state = newm_state_copy(layout->state);
     change->change_blocks(layout, change, state, view);
+    newm_state_follow(state, layout->state, view->id);
     /* Empty rows and columns are gone only afterwards, look at where it ends up */
     newm_state_settle(state, ws);
-    newm_state_focus(state, view->id);
+    newm_state_look_at(state, view->id);
     newm_state_validate_stacks(state, ws, view->id);
     *final = state;
 }
@@ -648,7 +660,12 @@ static void reduce_move(struct newm_layout* layout, struct newm_change* change, 
         s->i += change->i;
         s->j += change->j;
     }
-    newm_state_focus(*final, view->id);
+    if(change->flag){
+        newm_state_focus(*final, view->id);
+    }else{
+        newm_state_follow(*final, layout->state, view->id);
+        newm_state_look_at(*final, view->id);
+    }
     newm_state_validate_stacks(*final, s->ws, view->id);
 }
 
@@ -707,7 +724,11 @@ static void reduce_arrange(struct newm_layout* layout, struct newm_change* chang
     for(size_t n=0; n<state->n_workspaces; n++){
         int ws = state->workspaces[n].handle;
         newm_state_settle(state, ws);
-        if(focused && newm_view_is_tiled(focused, state) && newm_state_view(state, focused->id)->ws == ws) newm_state_focus(state, focused->id);
+        const struct newm_view_state* s = focused ? newm_state_view(state, focused->id) : NULL, *before = s ? newm_state_view(layout->state, focused->id) : NULL;
+        if(s && s->is_tiled && s->ws == ws){
+            if(s->w > before->w || s->h > before->h) newm_state_focus(state, focused->id);
+            else newm_state_look_at(state, focused->id);
+        }
         newm_state_validate_stacks(state, ws, focused ? focused->id : 0);
     }
     *final = state;
@@ -752,20 +773,33 @@ static void reduce_pin(struct newm_layout* layout, struct newm_change* change, s
     struct newm_state* state = newm_state_copy(layout->state);
     int handle = newm_state_view(state, view->id)->ws;
     struct newm_ws_state* ws = newm_state_workspace(state, handle);
-    bool overview = ws->overview, unpin = ws->pinned == view->id && ws->pinned_right == change->flag;
-    if(overview) newm_state_set_overview(state, handle, false, 0);
-    newm_layout_leave_fullscreen(layout, state, handle);
+    bool unpin = ws->pinned == view->id && ws->pinned_right == change->flag;
+    struct newm_view* before = newm_view_find(layout, ws->pinned);
+    bool overview = newm_state_suspend_overview(state, handle);
+    newm_state_leave_fullscreen(state, handle, false);
 
     if(unpin){
         newm_state_unpin(state, handle);
+    }else if(newm_view_is_float(view, state)){
+        const struct newm_view_state floating = *newm_state_view(state, view->id);
+        newm_view_toggle_floating(view, state);
+        newm_state_pin(state, view->id, change->flag);
+        ws->pinned_floats = true;
+        struct newm_view_state* s = newm_state_view(state, view->id);
+        s->float_i = floating.float_i;
+        s->float_j = floating.float_j;
+        s->float_w = floating.float_w;
+        s->float_h = floating.float_h;
     }else{
-        if(newm_view_is_float(view, state)) newm_view_toggle_floating(view, state);
-        newm_view_set_block(view, NULL);
         newm_state_pin(state, view->id, change->flag);
     }
+    if(before && ws->pinned != before->id){
+        newm_view_validate_decorations(before, newm_view_is_float(before, state));
+        newm_blocks_return(layout, state, before);
+    }
     newm_state_constrain(state, handle);
-    if(overview) newm_state_set_overview(state, handle, true, 0);
-    else newm_state_focus(state, view->id);
+    if(overview) newm_state_resume_overview(state, handle);
+    else newm_state_look_at(state, view->id);
     *final = state;
 }
 
@@ -817,7 +851,7 @@ static struct newm_value* focus_mark(struct newm_layout* layout, const struct ar
     const char* name = string(args, 0);
     struct newm_view* view = name ? newm_marks_find(layout, name) : NULL;
     if(!view) return fail(args, "There is no such mark");
-    newm_layout_focus_view(layout, view);
+    newm_layout_go_to(layout, view);
     return NULL;
 }
 
@@ -909,7 +943,7 @@ static struct newm_value* jump(struct newm_layout* layout, const struct argument
     qsort(candidates, n, sizeof(struct candidate), compare_candidates);
 
     if(n == 1){
-        newm_layout_focus_view(layout, newm_view_find(layout, candidates[0].id));
+        newm_layout_go_to(layout, newm_view_find(layout, candidates[0].id));
     }else if(n){
         uint64_t* ids = malloc(n * sizeof(uint64_t));
         if(!ids) abort();

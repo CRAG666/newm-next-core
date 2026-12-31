@@ -264,6 +264,12 @@ static void send_frame_done(struct wlr_surface* surface, int sx, int sy, bool co
     wlr_surface_send_frame_done(surface, data);
 }
 
+static bool is_animated(struct wm_server* server){
+    struct wm_content* content;
+    wl_list_for_each(content, &server->wm_contents, link) if(wm_content_is_view(content) && wm_cast(wm_view, content)->animated) return true;
+    return false;
+}
+
 static bool tell_rest(struct wm_view* view, char** message){
     if(!wm_view_is_in_sight(view)){
         /* What it shows is old, clients do not draw without being asked to */
@@ -274,7 +280,7 @@ static bool tell_rest(struct wm_view* view, char** message){
         now_msec(&when);
         wm_view_for_each_surface(view, send_frame_done, &when);
     }
-    return describe_rest(view->changed_msec, message);
+    return describe_rest(view->animated ? wm_now_msec() : view->changed_msec, message);
 }
 
 /*
@@ -751,7 +757,7 @@ bool wm_remote_run_at_output(struct wm_output* output, size_t argc, const char**
     int width, height;
     wlr_output_transformed_resolution(output->wlr_output, &width, &height);
     if(!strcmp(argv[0], "size")) return tell_size(width, height, message);
-    if(!strcmp(argv[0], "rest")) return describe_rest(server->constant_damage_mode ? wm_now_msec() : server->changed_msec, message);
+    if(!strcmp(argv[0], "rest")) return describe_rest(server->constant_damage_mode || is_animated(server) ? wm_now_msec() : server->changed_msec, message);
     if(is_locked(server)) return fail(message, "The session is locked");
     if(argc < 3 || argc > 6 || !parse(argv[1], &x) || !parse(argv[2], &y)) return fail(message, "Expected %s <x> <y> ..", argv[0]);
     if(x < 0. || y < 0. || x >= width || y >= height) return fail(message, "%s is only %dx%d", output->wlr_output->name, width, height);

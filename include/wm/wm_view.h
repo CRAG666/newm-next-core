@@ -34,12 +34,12 @@ struct wm_view {
 
     /* Server-side determined states - stored from setter */
     bool floating;
-    bool focused;
     bool fullscreen;
     bool maximized;
     bool resizing;
     bool in_sight; // On any output, as of wm_output_find_in_sight
     bool suspended;
+    bool animated; // By the frontend, there is more to come
     double awake_until_msec; // See wm_view_wake
     double changed_msec, looked_at_msec; // What it shows, and by wm_remote while it is out of sight
 
@@ -175,7 +175,6 @@ static inline void wm_view_set_maximized(struct wm_view* view, bool maximized){
 }
 
 static inline void wm_view_set_activated(struct wm_view* view, bool activated){
-    view->focused = activated;
     (*view->vtable->set_activated)(view, activated);
     wm_foreign_toplevel_update_state(view);
 }
@@ -184,9 +183,7 @@ static inline bool wm_view_is_floating(struct wm_view* view){
     return view->floating;
 }
 
-static inline bool wm_view_is_focused(struct wm_view* view){
-    return view->focused;
-}
+bool wm_view_is_focused(const struct wm_view* view);
 
 static inline bool wm_view_is_fullscreen(struct wm_view* view){
     return view->fullscreen;

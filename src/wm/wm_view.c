@@ -159,6 +159,8 @@ void wm_view_base_init(struct wm_view* view, struct wm_server* server){
 
 static void wm_view_base_destroy(struct wm_content* super){
     struct wm_view* view = wm_cast(wm_view, super);
+    struct wm_seat* seat = super->wm_server->wm_seat;
+    if(seat->focused_view == view) seat->focused_view = NULL;
 
     clear_snapshot(view);
     wm_foreign_toplevel_destroy(view);
@@ -172,6 +174,10 @@ static void wm_view_base_destroy(struct wm_content* super){
 
 bool wm_content_is_view(struct wm_content* content){
     return content->vtable == &wm_view_vtable;
+}
+
+bool wm_view_is_focused(const struct wm_view* view){
+    return view->super.wm_server->wm_seat->focused_view == view;
 }
 
 bool wm_view_shows_csd(struct wm_view* view){

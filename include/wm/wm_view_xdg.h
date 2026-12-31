@@ -103,6 +103,7 @@ struct wm_view_xdg {
 
 void wm_view_xdg_init(struct wm_view_xdg* view, struct wm_server* server, struct wlr_xdg_surface* surface);
 bool wm_view_is_xdg(struct wm_view* view);
+bool wm_view_xdg_awaits_size(struct wm_view* view); // Has not heard yet about the last size requested
 
 void wm_view_xdg_register_server_decoration(struct wm_view_xdg* view, struct wlr_server_decoration* wlr_deco);
 void wm_view_xdg_register_decoration(struct wm_view_xdg* view, struct wlr_xdg_toplevel_decoration_v1* wlr_deco);

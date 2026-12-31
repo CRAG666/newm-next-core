@@ -286,11 +286,18 @@ void wm_seat_clear_focus(struct wm_seat* seat){
     wm_seat_focus_surface(seat, NULL);
 }
 
+/* Not known from the surface with the keyboard: That is possibly gone already */
+static void set_focused_view(struct wm_seat* seat, struct wm_view* view){
+    struct wm_view* before = seat->focused_view;
+    if(before == view) return;
+    seat->focused_view = view;
+    if(before) wm_view_set_activated(before, false);
+    if(view) wm_view_set_activated(view, true);
+}
+
 void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
     struct wlr_surface* prev = seat->wlr_seat->keyboard_state.focused_surface;
-    if(prev == surface){
-        return;
-    }
+    if(prev == surface && (surface || !seat->focused_view)) return;
 
     struct wm_session_lock* session_lock = seat->wm_server->wm_session_lock;
     bool on_lock_screen = session_lock->active && surface;
@@ -310,28 +317,14 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
         return;
     }
 
+    /* Guard keyboard focus */
+    if(view && wm_server_is_locked(seat->wm_server) && !view->super.lock_enabled) return;
+
     wlr_log(WLR_DEBUG, "Updating focus");
-
-    if(prev_view) wm_view_set_activated(prev_view, false);
-
-    /* Safety net: Possibly prev detection does not work (surfaces destroyed, ...). Be sure to not broadcast two focused views to the frontend */
-    struct wm_content* content;
-    wl_list_for_each(content, &seat->wm_server->wm_contents, link){
-        if(!wm_content_is_view(content)) continue;
-        struct wm_view* view = wm_cast(wm_view, content);
-        if(!view->focused) continue;
-        view->focused = false;
-        wm_foreign_toplevel_update_state(view);
-    }
+    set_focused_view(seat, view);
 
     if(view || on_lock_screen){
-        /* Guard keyboard focus */
-        if(view && wm_server_is_locked(seat->wm_server)){
-            if(!view->super.lock_enabled) return;
-        }
-
         if(view && view->vtable != &wm_view_layer_vtable) seat->active_window = view->id;
-        if(view) wm_view_set_activated(view, true);
         struct wlr_keyboard* keyboard = wlr_seat_get_keyboard(seat->wlr_seat);
         if(keyboard){
             uint32_t keycodes[WLR_KEYBOARD_KEYS_CAP];
@@ -370,7 +363,7 @@ void wm_seat_dispatch_modifiers(struct wm_seat* seat, struct wlr_keyboard* wlr_k
 }
 
 
-bool wm_seat_dispatch_motion(struct wm_seat* seat, double x, double y, uint32_t time_msec){
+bool wm_seat_dispatch_motion(struct wm_seat* seat, double x, double y, uint32_t time_msec, bool may_focus){
     if(seat->seatop_down.active){
         double sx = seat->seatop_down.x0 + x*seat->seatop_down.xm;
         double sy = seat->seatop_down.y0 + y*seat->seatop_down.ym;
@@ -389,7 +382,7 @@ bool wm_seat_dispatch_motion(struct wm_seat* seat, double x, double y, uint32_t 
             return false;
         }
 
-        if(seat->wm_server->wm_config->focus_follows_mouse){
+        if(may_focus && seat->wm_server->wm_config->focus_follows_mouse){
             /* Automatically focus surface on mouse enter  */
             struct wlr_surface* prev = seat->wlr_seat->pointer_state.focused_surface;
             if(!seat->wm_server->wm_config->focus_on_enter_only || !prev ||

@@ -128,6 +128,14 @@ class NewmTest(Test):
                 self.ctl("move", *map(str, direction))
                 self.wait_for(lambda: (self.view_at(), self.focused()) == (at, title))
 
+    def test_moves_at_once(self) -> None:
+        """The second one starts from where the first one goes"""
+        self.open_tall()
+        sock = self.connect()
+        command = json.dumps({"cmd": "move", "arg": "1 0"}), json.dumps({"cmd": "move", "arg": "0 1"})
+        sock.sendall("".join(line + "\n" for line in command).encode())
+        self.wait_for(lambda: (self.view_at(), self.focused()) == ((1, 1, 1), "c"))
+
     def overview(self, shown: bool) -> None:
         self.ctl("toggle_overview")
         self.wait_for(lambda: self.query("workspaces")[0]["overview"] == shown)
@@ -148,6 +156,231 @@ class NewmTest(Test):
         self.wait_for(lambda: self.focused() == "a")
         self.overview(False)
         self.wait_for(lambda: self.view_at() == (0, 0, 1))
+
+    def at_rest(self) -> dict:
+        """Everything about windows and workspaces, once nothing moves any more"""
+        last = None
+        while (now := (self.query("windows"), self.query("workspaces"))) != last:
+            last = now
+            time.sleep(.15)
+        windows, workspaces = last
+        kept = "i", "j", "w", "h", "rect", "focused", "fullscreen", "floating", "pinned", "block", "workspace"
+        return {w["title"]: {key: w[key] for key in kept} for w in windows} | {"workspaces": workspaces}
+
+    def run_steps(self, *steps: str) -> dict:
+        for step in steps:
+            self.ctl(*step.split())
+            self.at_rest()
+        return self.at_rest()
+
+    def test_round_trips(self) -> None:
+        """What is undone ends up where it has been"""
+        self.open_tall()
+        overview, fullscreen, floating = ("toggle_overview",) * 2, ("toggle_fullscreen",) * 2, ("toggle_focused_view_floating",) * 2
+        pin = ("pin_focused_view left",) * 2
+        lower_half = ("move 1 0", "move 0 1")
+        for start, there_and_back, end in (
+            ((), overview, ()), ((), fullscreen, ()), ((), pin, ()), ((), ("move_next_view 1", "move_next_view -1"), ()),
+            ((), ("lock", "unlock"), ()),
+            (("toggle_fullscreen",), overview, ("toggle_fullscreen",)),
+            (("toggle_overview",), floating, ("toggle_overview",)),
+            (("toggle_focused_view_floating",), pin, ("toggle_focused_view_floating",)),
+            (("group_focused_view",), pin, ("dissolve_focused_block",)),
+            (("pin_focused_view left",), fullscreen, ("pin_focused_view left",)),
+            (("toggle_focused_view_floating", "pin_focused_view left"), fullscreen, ("pin_focused_view left", "toggle_focused_view_floating")),
+            (lower_half, ("move_focused_view -1 0", "move_focused_view 1 0"), ("move 0 -1", "move -1 0")),
+            (lower_half, ("group_focused_view", "dissolve_focused_block"), ("move 0 -1", "move -1 0")),
+        ):
+            with self.subTest(start=start, there_and_back=there_and_back):
+                self.ctl("window", "title:a", "focus")
+                before = self.run_steps(*start)
+                self.assertEqual(self.run_steps(*there_and_back), before)
+                self.run_steps(*end)
+
+    def test_clients_know_about_fullscreen(self) -> None:
+        self.open_two()
+        for steps, fullscreen in ((("toggle_fullscreen",), True), (("toggle_overview",), True), (("toggle_overview",), True), (("basic_scale", "1"), False)):
+            with self.subTest(steps=steps):
+                self.ctl(*steps)
+                self.at_rest()
+                self.assertEqual(self.windows("fullscreen"), {"a": fullscreen, "b": fullscreen})
+
+    def test_overview_leads_back_to_fullscreen(self) -> None:
+        """Whatever has been done there apart from going to another window"""
+        self.open_two()
+        self.open_window("c", "0000ff")
+        self.run_steps("move_to_scratchpad", "toggle_scratchpad", "window title:b focus", "toggle_fullscreen")
+        fullscreen = self.at_rest()
+        self.run_steps("toggle_overview", "window title:c focus", "move_to_scratchpad")
+        self.assertEqual(self.focused(), "b")
+        self.ctl("jump", json.dumps(list(self.windows("id").values())))
+        self.wait_for(lambda: not self.windows("hidden")["c"])
+        self.at_rest()
+        self.assertTrue(self.windows("fullscreen")["b"])
+        self.client("press", "Escape")
+        self.wait_for(lambda: self.windows("hidden")["c"])
+        self.run_steps("toggle_overview")
+        after = self.at_rest()
+        self.assertEqual((after["b"], after["workspaces"]), (fullscreen["b"], fullscreen["workspaces"]))
+
+    def test_fullscreen_ends_in_the_overview(self) -> None:
+        self.open_two()
+        before = self.at_rest()
+        self.run_steps("toggle_fullscreen", "toggle_overview", "toggle_fullscreen false")
+        self.assertTrue(self.query("workspaces")[0]["overview"])
+        self.assertEqual(self.windows("fullscreen"), {"a": False, "b": False})
+        self.assertEqual(self.run_steps("toggle_overview"), before)
+
+    def test_fullscreen_of_the_focused_window(self) -> None:
+        self.open_two()
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("workspaces")) == 2)
+        self.run_steps("window title:b focus", "toggle_overview")
+        there = next(output["rect"] for output in self.query("outputs") if output["name"] == "virt-1")
+        self.eval("pointer", there["x"] + 100 - self.query("cursor")["x"], there["y"] + 100 - self.query("cursor")["y"])
+        self.wait_for(lambda: [w["id"] for w in self.query("workspaces") if w["active"]] == [1])
+        self.assertEqual(self.focused(), "b")
+        self.run_steps("toggle_fullscreen")
+        self.assertEqual({w["id"]: (w["overview"], w["fullscreen"]) for w in self.query("workspaces")}, {0: (False, True), 1: (True, False)})
+
+    def test_focus_after_unlocking(self) -> None:
+        self.open_tall()
+        self.run_steps("basic_scale 1", "cursor 1500 640")  # Over c
+        self.ctl("window", "title:a", "focus")
+        self.wait_for(lambda: self.focused() == "a")
+        for acts in ((), ("group_focused_view",), ("dissolve_focused_block",)):  # While it still fades out
+            with self.subTest(acts=acts):
+                self.ctl("lock")
+                self.wait_for(self.locked)
+                self.ctl("unlock")
+                for act in acts:
+                    self.ctl(act)
+                self.at_rest()
+                self.assertEqual(self.focused(), "a")
+
+        client = self.spawn("lock", "000000")
+        self.wait_for(self.locked)
+        client.terminate()
+        self.wait_for(lambda: not self.locked())
+        self.at_rest()
+        self.assertEqual(self.focused(), "a")
+
+        self.ctl("lock")
+        self.wait_for(self.locked)
+        self.ctl("unlock")
+        self.open_window("d", "00ff00")
+        self.wait_for(lambda: self.focused() == "d")
+
+    def test_hidden_window_stays_without_focus(self) -> None:
+        self.open_window("a", "0000ff")
+        self.wait_for(lambda: self.focused() == "a")
+        self.run_steps("move_to_scratchpad", "lock", "unlock")
+        self.assertEqual(self.focused(), "")
+
+    def test_close_returns_to_the_opener(self) -> None:
+        self.open_tall()
+        for direction in (("1", "0"), ("0", "1")):
+            self.ctl("move", *direction)
+        self.wait_for(lambda: self.view_at() == (1, 1, 1))
+        child = self.open_window("d", "00ff00")
+        self.wait_for(lambda: self.focused() == "d")
+        self.at_rest()
+        self.ctl("window", str(child), "close")
+        self.wait_for(lambda: (self.focused(), self.view_at()) == ("c", (1, 1, 1)))
+
+    def test_close_returns_to_an_opener_which_has_moved(self) -> None:
+        a, b, wide = (self.open_window(title, "0000ff") for title in ("a", "b", "wide"))
+        self.ctl("arrange", json.dumps([{"id": a, "i": 0, "j": 0}, {"id": b, "i": 1, "j": 0}, {"id": wide, "i": 2, "j": 0, "w": 2}]))
+        self.wait_for(lambda: self.places()["wide"] == (2, 0, 2, 1))
+        while self.view_at()[2] > 1:
+            self.run_steps("basic_scale -1")
+        self.run_steps("window title:b focus", "move 1 0")
+        self.assertEqual(self.view_at(), (2, 0, 1))
+        child = self.open_window("d", "00ff00")
+        self.at_rest()
+        self.run_steps(f"window {b} close", f"window {child} close")
+        self.assertEqual((self.focused(), self.places()["wide"], self.view_at()), ("wide", (1, 0, 2, 1), (1, 0, 1)))
+
+    def test_open_next_to_pinned(self) -> None:
+        self.open_tall()
+        self.run_steps("basic_scale 1", "window title:c focus", "pin_focused_view right")
+        self.open_window("d", "00ff00")
+        self.at_rest()
+        self.assertEqual(self.rects()["d"], (6, 6, 948, 628))
+
+    def test_open_from_fullscreen_next_to_pinned(self) -> None:
+        self.open_two()
+        self.run_steps("pin_focused_view left", "window title:a focus", "resize_focused_view 0 1", "toggle_fullscreen")
+        self.open_window("c", "00ff00")
+        self.at_rest()
+        self.assertEqual((self.focused(), self.rects()["b"][:2], self.rects()["c"][0]), ("c", (6, 6), 966))
+
+    def test_unpinned_is_visible(self) -> None:
+        for title in "abc":
+            self.open_window(title, "0000ff")
+        self.ctl("arrange", json.dumps([{"id": id, "i": i, "j": 0, "w": 1, "h": 1} for i, (_, id) in enumerate(sorted(self.windows("id").items()))]))
+        self.run_steps("window title:a focus", "pin_focused_view right", "move -1 0", "move 1 0", "move 1 0", "move 1 0")
+        self.assertEqual(self.focused(), "a")
+        self.run_steps("toggle_focused_view_floating")
+        x, _, width, _ = self.rects()["a"]
+        self.assertTrue(0 <= x and x + width <= 1920, self.rects())
+
+    def test_move_to_output(self) -> None:
+        """Together with its size, and an overview goes on"""
+        self.open_tall()
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("workspaces")) == 2)
+        self.run_steps("window title:c focus", "toggle_overview True", "change_focused_view_workspace 1")
+        self.assertEqual((self.places()["c"][2:], self.windows("workspace")["c"]), ((1, 2), "1"))
+        self.assertEqual([w["overview"] for w in self.query("workspaces")], [True, True])
+        self.run_steps("toggle_overview True")
+
+        # Without that output it is next to the others
+        self.run_steps("window title:a focus", "toggle_fullscreen", "window title:c focus")
+        self.ctl("close-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("workspaces")) == 1)
+        state = self.at_rest()
+        self.assertEqual(self.focused(), "c")
+        self.assertEqual({w["workspace"] for title, w in state.items() if title != "workspaces"}, {"0"})
+        self.assertEqual(self.windows("fullscreen"), dict.fromkeys("abc", state["workspaces"][0]["fullscreen"]))
+        rect = state["c"]["rect"]
+        self.assertTrue(0 <= rect["x"] < 1920 and rect["y"] < 1280, rect)
+        self.assertEqual(len({place[:2] for place in self.places().values()}), 3)
+
+    def test_opens_where_the_focused_window_went(self) -> None:
+        self.open_two()
+        self.ctl("open-virtual-output", "virt-1")
+        self.wait_for(lambda: len(self.query("workspaces")) == 2)
+        self.run_steps("change_focused_view_workspace 1")
+        self.assertEqual([w["id"] for w in self.query("workspaces") if w["active"]], [1])
+        self.open_window("c", "0000ff")
+        self.at_rest()
+        self.assertEqual(self.windows("workspace"), {"a": "0", "b": "1", "c": "1"})
+
+        # There it is the one used last
+        self.run_steps("change_focused_view_workspace 1", "window title:b focus", "move_workspace 1")
+        self.assertEqual(self.focused(), "c")
+        self.run_steps("window title:a focus", "window title:b focus", "change_focused_view_workspace 1", "move_workspace 1", "move_workspace 1")
+        self.assertEqual(self.focused(), "b")
+
+    def test_scratchpad_from_pinned_fullscreen(self) -> None:
+        self.open_two()
+        self.run_steps("pin_focused_view left", "toggle_fullscreen", "move_to_scratchpad")
+        self.assertEqual((self.windows("floating")["b"], self.windows("hidden")["b"]), (True, True))
+        self.run_steps("toggle_scratchpad")
+        self.assertEqual(self.rects()["b"][2:], (1152, 896))
+
+    def test_panel_is_started_once(self) -> None:
+        started, program = Path(self.runtime.name, "started"), Path(self.runtime.name, "panel")
+        program.write_text(f"#!/bin/sh\necho $$ >> {started}\n[ $(wc -l < {started}) -gt 1 ] && exec sleep 60\n")
+        program.chmod(0o755)
+        self.with_panels(lock={"cmd": False}, launcher={"cmd": str(program)})
+        self.wait_for(lambda: started.exists())
+        time.sleep(.5)
+        self.ctl("update-config")
+        self.wait_for(lambda: len(started.read_text().splitlines()) == 2)
+        time.sleep(26)  # It would have been tried again after 25
+        self.assertEqual(len(started.read_text().splitlines()), 2)
 
     def test_resized_in_the_overview(self) -> None:
         self.open_tall()
@@ -409,6 +642,22 @@ class NewmTest(Test):
         self.assertTrue(self.steps(key, wait)[0])
         self.assertEqual(sorted(self.rects()), ["a", "b"])
         self.assertIn("still does", self.steps({"tool": "action", "name": "toggle_focused_view_floating"}, wait | {"seconds": .2})[1][1])
+
+    def test_mcp_wait_while_busy(self) -> None:
+        """An animation which has got stuck is not over"""
+        self.ctl("mcp", "on", stdin="right\n")
+        self.configure(CONFIG | {"anim_time": 1.})
+        self.ctl("update-config")
+        a = self.open_window("a", "ff0000")
+        places = []
+        waiting = threading.Thread(target=lambda: places.append((self.steps({"tool": "wait", "change": True, "window": a})[0], self.rects()["a"])))
+        waiting.start()
+        time.sleep(.25)
+        os.kill(self.host.pid, signal.SIGSTOP)
+        time.sleep(.6)
+        os.kill(self.host.pid, signal.SIGCONT)
+        waiting.join()
+        self.assertEqual(places, [(True, (486, 326, 948, 628))])
 
     def test_mcp_places_after_animation(self) -> None:
         self.configure(CONFIG | {"anim_time": .5})

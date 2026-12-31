@@ -10,6 +10,7 @@
 #include "wm/wm_seat.h"
 #include "wm/wm_server.h"
 #include "wm/wm_view.h"
+#include "wm/wm_view_xdg.h"
 #ifdef WM_HAS_XWAYLAND
 #include "wm/wm_view_xwayland.h"
 #endif
@@ -55,18 +56,16 @@ static void index_views(struct newm_layout* layout){
 
 /* view->up is updated one view after the other, while the focus moves on none of them has it */
 struct newm_view* newm_view_find_focus(struct newm_layout* layout){
-    struct newm_view* view;
-    wl_list_for_each(view, &layout->views, link) if(view->pending_focus) return view;
+    struct newm_view* view = newm_view_find(layout, layout->pending_focus);
+    if(view) return view;
     view = newm_view_focused(layout);
     /* A launcher has the keyboard, but it is not what its commands are about */
     return view && newm_view_is_layer(view) ? newm_view_find(layout, layout->last_window) : view;
 }
 
 struct newm_view* newm_view_focused(struct newm_layout* layout){
-    struct newm_view* view;
-    wl_list_for_each(view, &layout->focus_order, focus_link) if(wm_view_is_focused(view->wm_view)) return view;
-    wl_list_for_each(view, &layout->views, link) if(wm_view_is_focused(view->wm_view)) return view;
-    return NULL;
+    const struct wm_view* focused = get_wm()->server->wm_seat->focused_view;
+    return focused ? newm_view_find(layout, focused->id) : NULL;
 }
 
 static void get_info(const struct newm_view* view, const char** title, const char** app_id, const char** role){
@@ -291,7 +290,7 @@ static struct newm_down reduce_floating(const struct newm_view* view, const stru
         const struct newm_workspace* ws, const struct newm_ws_state* ws_state){
     struct newm_down down = newm_down_default;
     down.floating = 1;
-    down.accepts_input = true;
+    down.accepts_input = !s->hidden;
     down.z_index = depth(view) + 2. + view->up.focused;
     if(s->float_w > 0.){
         down.width = s->float_w;
@@ -401,7 +400,7 @@ static struct newm_down reduce_tiled(const struct newm_view* view, const struct 
     }
     down.opacity = view->rules.opacity * state->background_opacity;
 
-    if(view->block && !ws_state->fullscreen){
+    if(view->block && s->is_tiled && !ws_state->fullscreen){
         double scale = 1. - (1. - conf.blocks_window_scale) * newm_blocks_far(ws_state);
         double cx = down.logical_box.x + w / 2., cy = down.logical_box.y + h / 2.;
         down.logical_box = (struct newm_box){ cx - w / 2. * scale, cy - h / 2. * scale, w * scale, h * scale };
@@ -633,33 +632,43 @@ static void place_initial(struct newm_layout* layout, const struct newm_state* s
         *i = min_i > visible_i ? min_i : visible_i;
         *j = max_j + 1;
     }else if(!find_visible_place(state, ws_state, w, h, i, j)){
-        /* To the right of the focused one */
+        /* To the right of the focused one, or of what is visible */
         const struct newm_view* focused = newm_view_focused(layout);
         const struct newm_view_state* s = focused ? newm_state_view(state, focused->id) : NULL;
-        if(s && s->ws != ws) s = NULL;
-        *j = s ? rint(s->j) : 0;
-        *i = find_free_in_row(state, ws, s ? rint(s->i + s->w) : 1, *j);
+        if(s && (s->ws != ws || !s->is_tiled)) s = NULL;
+        *j = s ? rint(s->j) : visible_j;
+        *i = find_free_in_row(state, ws, s ? rint(s->i + s->w) : (int)ceil(ws_state->i + newm_state_columns(ws_state, ws_state->size).free), *j);
     }
 }
 
-void newm_view_show_tiled(struct newm_view* view, struct newm_workspace* ws, const struct newm_state* state,
+void newm_view_show_tiled(struct newm_view* view, struct newm_workspace* ws, const struct newm_state* state, const struct newm_view_state* before,
         struct newm_state** initial, struct newm_state** final){
     const struct newm_ws_state* ws_state = newm_state_workspace(state, ws->handle);
     double size = ws_state->size_origin ? ws_state->size_origin : ws_state->size;
     bool constrained = view->up.n_constraints >= 4;
     int w = constrained ? max(1., ceil(view->up.constraints[0] * newm_state_columns(ws_state, size).total / ws->width)) : 1;
     int h = constrained ? max(1., ceil(view->up.constraints[2] * size / tiles_height(ws, ws_state))) : 1;
+    if(before){
+        w = max(w, before->w);
+        h = max(h, before->h);
+    }
 
-    struct newm_state* to = leave_overview(state, ws->handle);
+    /* Only what is new ends an overview */
+    struct newm_state* to = before ? newm_state_copy(state) : leave_overview(state, ws->handle);
+    bool overview = newm_state_suspend_overview(to, ws->handle);
     int i, j;
     newm_blocks_join(view);
     if(!newm_blocks_place(view, to, ws->handle, w, h, &i, &j)) place_initial(view->layout, to, ws->handle, w, h, &i, &j);
 
     struct newm_view_state s = { .id = view->id, .ws = ws->handle, .is_tiled = true, .i = i, .j = j, .w = w, .h = h, .stack_len = 1, .stack_idx = view->id };
     newm_state_set_view(to, &s);
+    newm_view_focus(view);
     newm_blocks_make_room(view->layout, to, view);
     s = *newm_state_view(to, view->id);
-    newm_state_focus(to, view->id);
+    if(before) newm_state_look_at(to, view->id);
+    else newm_state_focus(to, view->id);
+    if(overview) newm_state_resume_overview(to, ws->handle);
+    if(before) newm_state_settle(to, before->ws);
 
     /* Grows out of its center */
     struct newm_state* from = newm_state_copy(state);
@@ -674,7 +683,6 @@ void newm_view_show_tiled(struct newm_view* view, struct newm_workspace* ws, con
     s.w = s.h = 0.;
     newm_state_set_view(from, &s);
 
-    newm_view_focus(view);
     newm_focus_update(view->layout, view, to);
     *initial = from;
     *final = to;
@@ -738,9 +746,21 @@ static void show(struct newm_layout* layout, struct newm_change* change, struct 
     struct newm_view* view = newm_view_find(layout, change->view);
     if(!view || view->mapped) return;
     load_rules(view);
+    const struct newm_view* focused = newm_view_find_focus(layout);
+    view->opened_from = focused ? focused->id : 0;
 
     struct newm_workspace* ws = find_workspace(view);
-    if(view->initial_kind == NEWM_KIND_TILED) newm_view_show_tiled(view, ws, layout->state, initial, final);
+    const struct newm_ws_state* s = newm_state_workspace(layout->state, ws->handle);
+    const struct newm_view_state* opener = focused ? newm_state_view(layout->state, focused->id) : NULL;
+    view->opened_at = (struct newm_viewpoint){ 0 };
+    if(opener && opener->ws == ws->handle){
+        view->opened_at = (struct newm_viewpoint){ s->i, s->j, s->size };
+        if(s->overview) view->opened_at = (struct newm_viewpoint){ s->before_overview.i, s->before_overview.j, s->before_overview.size };
+        view->opened_at.i -= opener->i;
+        view->opened_at.j -= opener->j;
+    }
+
+    if(view->initial_kind == NEWM_KIND_TILED) newm_view_show_tiled(view, ws, layout->state, NULL, initial, final);
     else if(view->initial_kind == NEWM_KIND_FLOATING) show_floating(view, ws, layout->state, initial, final);
     else show_other(view, ws, layout->state, initial, final);
     view->mapped = true;
@@ -816,28 +836,36 @@ static void apply(struct newm_view* view, const struct newm_down* down, bool for
     view->has_down = true;
 
     int fullscreen = view->pending_fullscreen;
-    bool focus = view->pending_focus, close = view->pending_close;
+    /* Behind the lock screen it has to wait */
+    bool focus = view->layout->pending_focus == view->id && (down->lock_enabled || !newm_layout_is_locked(view->layout)), close = view->pending_close;
     view->pending_fullscreen = -1;
-    view->pending_focus = view->pending_close = false;
-    if(focus) wm_focus_view(wm_view);
+    if(focus) view->layout->pending_focus = 0;
+    view->pending_close = false;
+    if(focus){
+        wm_focus_view(wm_view);
+        newm_layout_request_frame(); // The one which had it before has possibly been updated already
+    }
     if(fullscreen >= 0) wm_view_set_fullscreen(wm_view, fullscreen);
     if(close) wm_view_request_close(wm_view);
+}
+
+void newm_view_note_workspace(struct newm_view* view, const struct newm_view_state* s){
+    struct newm_workspace* ws = newm_layout_workspace(view->layout, s->ws);
+    if(!ws) return;
+    view->layout->focused_workspace = ws->handle;
+    ws->focus_hint = view->id;
+    if(!s->is_layer) ws->focus_before_layer = view->id;
 }
 
 static void handle_focused(struct newm_view* view){
     struct newm_layout* layout = view->layout;
     const struct newm_view_state* s = newm_state_view(layout->state, view->id);
-    struct newm_workspace* ws = s ? newm_layout_workspace(layout, s->ws) : NULL;
-    if(ws){
-        ws->focus_hint = view->id;
-        layout->focused_workspace = ws->handle;
-        if(!s->is_layer){
-            ws->focus_before_layer = view->id;
-            layout->last_window = view->id;
-            view->focused_at = ++layout->focus_counter;
-            wl_list_remove(&view->focus_link);
-            wl_list_insert(&layout->focus_order, &view->focus_link);
-        }
+    if(s) newm_view_note_workspace(view, s);
+    if(s && !s->is_layer){
+        layout->last_window = view->id;
+        view->focused_at = ++layout->focus_counter;
+        wl_list_remove(&view->focus_link);
+        wl_list_insert(&layout->focus_order, &view->focus_link);
     }
     newm_focus_update(layout, view, NULL);
     newm_script_tell_view(view, "window_focus");
@@ -851,7 +879,7 @@ static void handle_resized(struct newm_view* view){
     struct newm_layout* layout = view->layout;
     bool client_leading = !view->has_down || view->up.width != view->down.width || view->up.height != view->down.height;
     struct newm_view_state* s = newm_state_view(layout->state, view->id);
-    if(client_leading && view->up.floating && s && !s->scaling){
+    if(client_leading && view->up.floating && s && !s->scaling && !wm_view_xdg_awaits_size(view->wm_view)){
         s->float_w = view->up.width;
         s->float_h = view->up.height;
     }
@@ -928,7 +956,7 @@ void newm_view_update(struct newm_view* view){
     struct newm_up last = view->up;
     bool changed = update_up(view);
     if(!changed && !view->damaged){
-        if(view->pending_focus || view->pending_close || view->pending_fullscreen >= 0) apply(view, &view->down, false);
+        if(view->layout->pending_focus == view->id || view->pending_close || view->pending_fullscreen >= 0) apply(view, &view->down, false);
         return;
     }
     view->damaged = false;
@@ -963,6 +991,7 @@ void newm_view_update(struct newm_view* view){
             view->anim.has_displayed = true;
         }
     }
+    view->wm_view->animated = view->anim.active;
     bool force_size = view->pending_size;
     view->pending_size = false;
     apply(view, &down, force_size);
@@ -998,6 +1027,7 @@ void newm_view_animate(struct newm_view* view, const struct newm_state* from, co
     newm_view_reduce(view, to, &next);
     struct newm_interpolation interpolation = newm_interpolate_view(view->layout, &current, &next);
     newm_anim_start(view->layout, &view->anim, &interpolation, duration);
+    view->wm_view->animated = view->anim.active;
     view->damaged = true;
     int geometry[4] = { view->up.offset_x, view->up.offset_y, view->up.width, view->up.height };
     memcpy(view->anim_geometry, geometry, sizeof(geometry));
@@ -1014,9 +1044,7 @@ void newm_view_animate(struct newm_view* view, const struct newm_state* from, co
 }
 
 void newm_view_focus(struct newm_view* view){
-    struct newm_view* other;
-    wl_list_for_each(other, &view->layout->views, link) other->pending_focus = false;
-    view->pending_focus = true;
+    view->layout->pending_focus = view->id;
     newm_layout_request_frame();
 }
 
@@ -1030,6 +1058,15 @@ void newm_view_reconfigure(struct newm_view* view){
 /*
  * Closing
  */
+struct newm_view* newm_view_used_before(const struct newm_view* view, const struct newm_state* state, int ws){
+    struct newm_view* other;
+    wl_list_for_each(other, &view->layout->focus_order, focus_link){
+        const struct newm_view_state* s = newm_state_view(state, other->id);
+        if(other != view && s && s->ws == ws && !s->hidden && !s->swallowed) return other;
+    }
+    return NULL;
+}
+
 static struct newm_view* find_next(const struct newm_view* view, const struct newm_view_state* s){
     struct newm_layout* layout = view->layout;
     if(view->parent){
@@ -1050,6 +1087,10 @@ static struct newm_view* find_next(const struct newm_view* view, const struct ne
         if(before_state && before_state->ws == s->ws && !before_state->hidden) return before;
     }
 
+    /* Back to where it has been opened, unless something else has been used since */
+    struct newm_view* before = newm_view_used_before(view, layout->state, s->ws);
+    if(before && before->id == view->opened_from) return before;
+
     double i = s->is_tiled ? s->i + s->w / 2. : s->float_i, j = s->is_tiled ? s->j + s->h / 2. : s->float_j;
     if(s->is_layer || ws_state->pinned == view->id){
         i = ws_state->i + newm_state_columns(ws_state, ws_state->size).free / 2.;
@@ -1066,16 +1107,25 @@ static struct newm_view* find_next(const struct newm_view* view, const struct ne
         best = candidate;
         best_distance = distance;
     }
-    return best || ws_state->pinned == view->id ? best : newm_view_find(layout, ws_state->pinned);
+    if(!best && ws_state->pinned != view->id) best = newm_view_find(layout, ws_state->pinned);
+    return best ? best : before;
 }
 
 static void close_view(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
     struct newm_state* state = newm_state_copy(layout->state);
     struct newm_view* next = newm_view_find(layout, change->view);
     newm_state_unswallow(state, change->other);
-    if(next) newm_state_focus(state, next->id);
+    if(next) newm_state_look_at(state, next->id);
     newm_state_remove_view(state, change->other);
     newm_state_constrain_all(state);
+    const struct newm_view_state* s = next ? newm_state_view(state, next->id) : NULL;
+    struct newm_ws_state* ws = s ? newm_state_workspace(state, s->ws) : NULL;
+    if(ws && !ws->overview && ws->size == change->viewpoint.size){
+        ws->i = s->i + change->viewpoint.i;
+        ws->j = s->j + change->viewpoint.j;
+        newm_state_constrain(state, ws->handle);
+        newm_state_look_at(state, next->id);
+    }
     if(next){
         newm_focus_update(layout, next, state);
         newm_view_focus(next);
@@ -1094,6 +1144,7 @@ void newm_view_destroy(struct newm_view* view){
         change->view = next ? next->id : 0;
         change->other = view->id;
         change->flag = view->up.focused;
+        if(next && next->id == view->opened_from && next == newm_view_used_before(view, layout->state, s->ws)) change->viewpoint = view->opened_at;
     }
 
     newm_overlay_forget_view(layout, view->id);
@@ -1183,17 +1234,20 @@ void newm_view_toggle_floating(struct newm_view* view, struct newm_state* state)
     if(ws_state->pinned == view->id){
         newm_state_unpin(state, s->ws);
     }else if(s->is_tiled){
+        /* What it is asked for, possibly it does not have it yet */
+        struct newm_down down;
+        newm_view_reduce(view, state, &down);
         s->is_tiled = false;
-        s->float_w = view->up.width;
-        s->float_h = view->up.height;
+        s->float_w = down.width;
+        s->float_h = down.height;
         s->float_i = s->i + .1;
         s->float_j = s->j - .1;
     }else{
         newm_scratchpad_leave(view, state);
-        double padding = ws_state->fullscreen ? 0. : conf.view_padding;
+        double padding = ws_state->fullscreen ? 0. : conf.view_padding, size = ws_state->size_origin ? ws_state->size_origin : ws_state->size;
         s->is_tiled = true;
-        s->w = max(1., rint((s->float_w + 2. * padding) / ws->width * newm_state_columns(ws_state, ws_state->size).total));
-        s->h = max(1., rint((s->float_h + 2. * padding) / tiles_height(ws, ws_state) * ws_state->size));
+        s->w = max(1., rint((s->float_w + 2. * padding) / ws->width * newm_state_columns(ws_state, size).total));
+        s->h = max(1., rint((s->float_h + 2. * padding) / tiles_height(ws, ws_state) * size));
         s->i = rint(s->float_i);
         s->j = rint(s->float_j);
     }

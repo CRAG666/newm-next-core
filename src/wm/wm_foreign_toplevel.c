@@ -130,9 +130,10 @@ void wm_foreign_toplevel_update_state(struct wm_view* view){
     if(!view->foreign_toplevel) return;
 
     struct wlr_foreign_toplevel_handle_v1* handle = view->foreign_toplevel->wlr_handle;
-    bool gained_focus = view->focused && !(handle->state & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED);
+    bool focused = wm_view_is_focused(view);
+    bool gained_focus = focused && !(handle->state & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED);
     bool fullscreen_changed = view->fullscreen != !!(handle->state & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN);
-    wlr_foreign_toplevel_handle_v1_set_activated(handle, view->focused);
+    wlr_foreign_toplevel_handle_v1_set_activated(handle, focused);
     wlr_foreign_toplevel_handle_v1_set_fullscreen(handle, view->fullscreen);
     wlr_foreign_toplevel_handle_v1_set_maximized(handle, view->maximized);
     if(gained_focus) wm_ipc_window_event(view, "focus");

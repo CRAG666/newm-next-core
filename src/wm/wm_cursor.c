@@ -68,7 +68,7 @@ static void handle_motion(struct wl_listener* listener, void* data){
     }
 
     send_relative_motion(cursor, event->time_msec, event->delta_x, event->delta_y, event->unaccel_dx, event->unaccel_dy);
-    if(moves) wm_cursor_update(cursor);
+    if(moves) wm_cursor_update(cursor, true);
 }
 
 static void handle_motion_absolute(struct wl_listener* listener, void* data){
@@ -91,7 +91,7 @@ static void handle_motion_absolute(struct wl_listener* listener, void* data){
     if(!apply_constraint(cursor, &dx, &dy)) return;
 
     wlr_cursor_move(cursor->wlr_cursor, &event->pointer->base, dx, dy);
-    wm_cursor_update(cursor);
+    wm_cursor_update(cursor, true);
 }
 
 static void handle_new_constraint(struct wl_listener* listener, void* data){
@@ -395,7 +395,7 @@ void wm_cursor_add_pointer(struct wm_cursor* cursor, struct wm_pointer* pointer)
     wlr_cursor_attach_input_device(cursor->wlr_cursor, pointer->wlr_input_device);
 }
 
-void wm_cursor_update(struct wm_cursor* cursor){
+void wm_cursor_update(struct wm_cursor* cursor, bool may_focus){
     struct wm_content* r;
     wl_list_for_each(r, &cursor->wm_seat->wm_server->wm_contents, link) {
         if(wm_content_is_drag(r)){
@@ -405,7 +405,7 @@ void wm_cursor_update(struct wm_cursor* cursor){
     }
 
     clock_t t_msec = clock() * 1000 / CLOCKS_PER_SEC;
-    if(!wm_seat_dispatch_motion(cursor->wm_seat, cursor->wlr_cursor->x, cursor->wlr_cursor->y, t_msec + cursor->msec_delta)){
+    if(!wm_seat_dispatch_motion(cursor->wm_seat, cursor->wlr_cursor->x, cursor->wlr_cursor->y, t_msec + cursor->msec_delta, may_focus)){
         wm_cursor_set_image(cursor, WM_CURSOR_DEFAULT_IMAGE);
     }else{
         /* We are over a surface */
@@ -456,7 +456,7 @@ void wm_cursor_set_visible(struct wm_cursor* cursor, int visible){
 
 void wm_cursor_set_position(struct wm_cursor* cursor, int pos_x, int pos_y){
     wlr_cursor_move(cursor->wlr_cursor, NULL, pos_x - cursor->wlr_cursor->x, pos_y - cursor->wlr_cursor->y);
-    wm_cursor_update(cursor);
+    wm_cursor_update(cursor, true);
 }
 
 void wm_cursor_set_image(struct wm_cursor* cursor, const char* image){

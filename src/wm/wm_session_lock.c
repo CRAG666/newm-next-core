@@ -95,6 +95,20 @@ static void release_client(struct wm_session_lock* lock){
     lock->lock = NULL;
 }
 
+/* If it accepts it. 0 for the topmost one which does */
+static bool focus_window(struct wm_session_lock* lock, uint64_t id){
+    struct wm_seat* seat = lock->wm_server->wm_seat;
+    struct wm_content* content;
+    wl_list_for_each(content, &lock->wm_server->wm_contents, link){
+        if(!wm_content_is_view(content)) continue;
+        struct wm_view* view = wl_container_of(content, view, super);
+        if(!view->mapped || !view->accepts_input || (id && view->id != id)) continue;
+        wm_view_focus(view, seat);
+        if(seat->wlr_seat->keyboard_state.focused_surface) return true;
+    }
+    return false;
+}
+
 static void handle_unlock(struct wl_listener* listener, void* data){
     struct wm_session_lock* lock = wl_container_of(listener, lock, unlock);
     wlr_log(WLR_INFO, "Session unlocked");
@@ -104,15 +118,7 @@ static void handle_unlock(struct wl_listener* listener, void* data){
     wm_ipc_lock_event(lock->wm_server);
     wm_seat_clear_focus(lock->wm_server->wm_seat);
 
-    /* The topmost view which accepts it */
-    struct wm_content* content;
-    wl_list_for_each(content, &lock->wm_server->wm_contents, link){
-        if(!wm_content_is_view(content)) continue;
-        struct wm_view* view = wl_container_of(content, view, super);
-        if(!view->mapped || !view->accepts_input) continue;
-        wm_view_focus(view, lock->wm_server->wm_seat);
-        if(lock->wm_server->wm_seat->wlr_seat->keyboard_state.focused_surface) break;
-    }
+    if(!focus_window(lock, lock->window_before)) focus_window(lock, 0);
     wm_layout_damage_whole(lock->wm_server->wm_layout);
     wm_callback_session_lock(false);
 }
@@ -136,6 +142,7 @@ static void handle_new_lock(struct wl_listener* listener, void* data){
 
     wlr_log(WLR_INFO, "Session locked");
     wm_seat_kill_seatop(lock->wm_server->wm_seat);
+    if(!lock->active) lock->window_before = lock->wm_server->wm_seat->active_window; // Not if the client before has crashed
     wm_seat_clear_focus(lock->wm_server->wm_seat);
     lock->active = true;
     lock->lock = wlr_lock;

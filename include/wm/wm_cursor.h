@@ -77,7 +77,7 @@ void wm_cursor_set_position(struct wm_cursor* cursor, int pos_x, int pos_y);
 
 void wm_cursor_destroy(struct wm_cursor* cursor);
 void wm_cursor_add_pointer(struct wm_cursor* cursor, struct wm_pointer* pointer);
-void wm_cursor_update(struct wm_cursor* cursor);
+void wm_cursor_update(struct wm_cursor* cursor, bool may_focus); // What is below it, and whether that gets the keyboard
 
 /*
  * Pointer constraints (e.g. games) are active as long as their view has got both pointer and keyboard focus

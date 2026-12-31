@@ -262,36 +262,84 @@ static void apply_shifts(struct newm_state* state, struct newm_units* units){
     for(size_t u=0; u<units->n; u++) units->at[u].di = units->at[u].dj = 0;
 }
 
-static int compare_units(const void* a, const void* b){
-    const struct newm_unit* x = *(struct newm_unit* const*)a, *y = *(struct newm_unit* const*)b;
-    if(x->x0 != y->x0) return x->x0 < y->x0 ? -1 : 1;
-    if(x->y0 != y->y0) return x->y0 < y->y0 ? -1 : 1;
-    return (x > y) - (x < y);
+static int compare_places(int ax, int ay, int bx, int by){
+    return ax != bx ? (ax < bx ? -1 : 1) : (ay > by) - (ay < by);
+}
+
+static int compare_before(const struct newm_unit* a, const struct newm_unit* b){
+    int places = compare_places(a->x0 - a->di, a->y0 - a->dj, b->x0 - b->di, b->y0 - b->dj);
+    return places ? places : (a > b) - (a < b);
+}
+
+static int compare_units(const struct newm_unit* a, const struct newm_unit* b){
+    int places = compare_places(a->x0, a->y0, b->x0, b->y0);
+    return places ? places : compare_before(a, b);
+}
+
+/* Heap with the leftmost one at the top */
+static void sift_down(struct newm_unit** heap, size_t n, size_t at){
+    for(size_t child; (child = 2 * at + 1) < n; at = child){
+        if(child + 1 < n && compare_units(heap[child + 1], heap[child]) < 0) child++;
+        if(compare_units(heap[at], heap[child]) <= 0) return;
+        struct newm_unit* above = heap[at];
+        heap[at] = heap[child];
+        heap[child] = above;
+    }
+}
+
+static void sift_up(struct newm_unit** heap, size_t at, struct newm_unit* unit){
+    for(; at > 0 && compare_units(unit, heap[(at - 1) / 2]) < 0; at = (at - 1) / 2) heap[at] = heap[(at - 1) / 2];
+    heap[at] = unit;
+}
+
+/* First one reaching below y */
+static size_t find_row(struct newm_unit* const* column, size_t n, int y){
+    size_t lower = 0;
+    while(lower < n){
+        size_t middle = (lower + n) / 2;
+        if(column[middle]->y1 <= y) lower = middle + 1;
+        else n = middle;
+    }
+    return lower;
 }
 
 /*
- * Moves units out of each others way, first stays where it is. Only ever pushes to the right or down, hence this comes to an end.
- * Quadratic, but these are blocks (a handful) instead of windows, and most of the time there is nothing to do
+ * Moves units out of each others way, first stays where it is. From left to right, and they are only ever pushed to the right or down:
+ * Of those already placed only the last ones of each row can be in the way, in column from top to bottom. n units and k pushes take
+ * O((n + k) log n), besides closing gaps in column
  */
-static void separate(struct newm_units* units, struct newm_unit* first, bool only_blocks){
-    struct newm_unit** order = malloc((units->n + 1) * sizeof(struct newm_unit*));
-    if(!order) abort();
-    size_t n = 0;
-    for(size_t u=0; u<units->n; u++) if(&units->at[u] != first && (!only_blocks || units->at[u].block)) order[n++] = &units->at[u];
-    qsort(order, n, sizeof(struct newm_unit*), compare_units);
+void newm_units_separate(struct newm_units* units, struct newm_unit* first){
+    struct newm_unit** heap = malloc((2 * units->n + 1) * sizeof(struct newm_unit*)), **column = heap + units->n;
+    if(!heap) abort();
+    size_t n = 0, n_column = 0;
+    for(size_t u=0; u<units->n; u++) if(&units->at[u] != first) heap[n++] = &units->at[u];
+    for(size_t at=n/2; at>0; at--) sift_down(heap, n, at - 1);
 
-    for(size_t u=0; u<n; u++){
-        for(size_t p=0; p<=u; p++){
-            const struct newm_unit* placed = p == 0 ? first : order[p - 1];
-            if(!overlap(placed, order[u])) continue;
-            int di = placed->x1 - order[u]->x0, dj = placed->y1 - order[u]->y0;
+    while(n){
+        struct newm_unit* unit = heap[0], *in_way = overlap(first, unit) ? first : NULL;
+        size_t from = find_row(column, n_column, unit->y0), to = from;
+        for(; to<n_column && column[to]->y0 < unit->y1 && !in_way; to++) if(overlap(column[to], unit)) in_way = column[to];
+        if(!in_way){
+            memmove(&column[from + 1], &column[to], (n_column - to) * sizeof(struct newm_unit*));
+            column[from] = unit;
+            n_column += from + 1 - to;
+            heap[0] = heap[--n];
+        }else if(in_way != first && compare_before(unit, in_way) < 0){
+            /* Pushed onto one which has been further to the right, and still has to be */
+            shift(in_way, unit->x1 - in_way->x0, 0);
+            memmove(&column[to - 1], &column[to], (n_column - to) * sizeof(struct newm_unit*));
+            n_column--;
+            sift_up(heap, n++, in_way);
+            continue;
+        }else{
+            int di = in_way->x1 - unit->x0, dj = in_way->y1 - unit->y0;
             /* The wall rather gets wider than higher */
-            if(di <= dj + 1) shift(order[u], di, 0);
-            else shift(order[u], 0, dj);
-            p = SIZE_MAX; // Once again from the beginning
+            if(di <= dj + 1) shift(unit, di, 0);
+            else shift(unit, 0, dj);
         }
+        sift_down(heap, n, 0);
     }
-    free(order);
+    free(heap);
 }
 
 /* Free tiles in this direction in between, negative if it is not there */
@@ -399,7 +447,7 @@ static void move_unit(struct newm_units* units, struct newm_unit* unit, int di, 
             shift(other, 0, a.y1 - b.y1);
         }
     }
-    separate(units, unit, false);
+    newm_units_separate(units, unit);
 }
 
 /* For another window in a block: A gap if there is one, otherwise the block grows and stays about as wide as high */
@@ -470,7 +518,7 @@ void newm_blocks_make_room(struct newm_layout* layout, struct newm_state* state,
     struct newm_unit* this = newm_units_of(&units, state, view->id);
     if(this){
         struct newm_unit* below = this->block ? NULL : find_block_below(&units, this);
-        separate(&units, below ? below : this, !this->block);
+        newm_units_separate(&units, below ? below : this);
         apply_shifts(state, &units);
     }
     newm_units_finish(&units);
@@ -494,7 +542,7 @@ void newm_blocks_validate(struct newm_layout* layout, struct newm_state* state){
             this = newm_units_of(&units, state, current->id);
         }
         if(units.n > 1){
-            separate(&units, this ? this : &units.at[0], false);
+            newm_units_separate(&units, this ? this : &units.at[0]);
             apply_shifts(state, &units);
         }
         newm_units_finish(&units);
@@ -506,8 +554,29 @@ void newm_blocks_validate(struct newm_layout* layout, struct newm_state* state){
  */
 static void make_way(struct newm_layout* layout, struct newm_state* state, const struct newm_view* view, int ws){
     struct newm_units units = newm_units_find(layout, state, ws);
-    separate(&units, newm_units_of(&units, state, view->id), false);
+    newm_units_separate(&units, newm_units_of(&units, state, view->id));
     apply_shifts(state, &units);
+    newm_units_finish(&units);
+}
+
+/* Counting corners */
+static bool is_next_to(const struct newm_units* units, const struct newm_state* state, const struct newm_unit* target, size_t unit, uint64_t except){
+    struct newm_unit grown = { .x0 = target->x0 - 1, .y0 = target->y0 - 1, .x1 = target->x1 + 1, .y1 = target->y1 + 1 };
+    for(size_t v=0; v<state->n_views; v++){
+        if(units->of_view[v] != unit || state->views[v].id == except) continue;
+        struct newm_unit member = unit_of(&state->views[v]);
+        if(overlap(&grown, &member)) return true;
+    }
+    return false;
+}
+
+void newm_blocks_return(struct newm_layout* layout, const struct newm_state* state, struct newm_view* view){
+    if(!view->block || !newm_view_is_tiled(view, state)) return;
+    const struct newm_view_state* s = newm_state_view(state, view->id);
+    struct newm_units units = newm_units_find(layout, state, s->ws);
+    const struct newm_unit* this = newm_units_of(&units, state, view->id);
+    struct newm_unit target = unit_of(s);
+    if(this->n > 1 && !is_next_to(&units, state, &target, this - units.at, view->id)) newm_view_set_block(view, NULL);
     newm_units_finish(&units);
 }
 
@@ -548,15 +617,8 @@ void newm_block_move_window(struct newm_layout* layout, struct newm_change* chan
         s->i = target.x0;
         s->j = target.y0;
         if(this->block){
-            /* Still next to one of the others, counting corners? Otherwise it has been taken out */
-            struct newm_unit grown = { .x0 = target.x0 - 1, .y0 = target.y0 - 1, .x1 = target.x1 + 1, .y1 = target.y1 + 1 };
-            bool is_next = false;
-            for(size_t v=0; v<state->n_views && !is_next; v++){
-                if(units.of_view[v] != (size_t)(this - units.at) || state->views[v].id == view->id) continue;
-                struct newm_unit member = unit_of(&state->views[v]);
-                is_next = overlap(&grown, &member);
-            }
-            if(!is_next) newm_view_set_block(view, NULL);
+            /* Otherwise it has been taken out */
+            if(!is_next_to(&units, state, &target, this - units.at, view->id)) newm_view_set_block(view, NULL);
         }
     }
     newm_units_finish(&units);

@@ -2,6 +2,7 @@
 #define WM_SESSION_LOCK_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <time.h>
 #include <pixman.h>
 #include <wayland-server.h>
@@ -22,6 +23,7 @@ struct wm_session_lock {
     bool active;
     struct wlr_session_lock_v1* lock; // NULL if the client is gone
     struct wl_list surfaces; // wm_session_lock_surface::link
+    uint64_t window_before; // wm_view::id, 0 for none
 
     struct wl_listener new_lock;
     struct wl_listener new_surface;

@@ -135,6 +135,120 @@ static void test_pin(void){
     }
 }
 
+static struct newm_state* create_wall(int seed, size_t* n){
+    srand(seed);
+    struct newm_state* state = newm_state_new();
+    struct newm_ws_state* ws = newm_state_add_workspace(state, 0);
+    ws->width = 1920.;
+    ws->height = 1080.;
+    ws->size = 1 + rand() % 3;
+    *n = fill_wall(state);
+    newm_state_constrain(state, 0);
+    return state;
+}
+
+static bool is_visible(const struct newm_state* state, uint64_t id){
+    const struct newm_ws_state* ws = newm_state_workspace(state, 0);
+    const struct newm_view_state* s = newm_state_view(state, id);
+    double free = newm_state_columns(ws, ws->size).free;
+    return (s->w > free || (s->i >= ws->i && s->i + s->w <= ws->i + free)) && (s->h > ws->size || (s->j >= ws->j && s->j + s->h <= ws->j + ws->size));
+}
+
+/* An overview is only a glance, whatever else is looked at ends fullscreen, and nothing is left of it afterwards */
+static void test_fullscreen(void){
+    for(int seed=0; seed<5000; seed++){
+        size_t n;
+        struct newm_state* state = create_wall(seed, &n);
+        uint64_t id = 1 + rand() % n, other = 1 + rand() % n;
+        newm_state_look_at(state, id);
+        if(rand() % 3 == 0) newm_state_pin(state, id, rand() % 2);
+        newm_state_constrain(state, 0);
+        struct newm_state* before = newm_state_copy(state);
+
+        newm_state_enter_fullscreen(state, id);
+        struct newm_state* fullscreen = newm_state_copy(state);
+        CHECK(newm_state_workspace(state, 0)->before_fullscreen.view == id, "Wall %d: Something else is fullscreen", seed);
+        newm_state_set_overview(state, 0, true, id);
+        CHECK(!newm_state_workspace(state, 0)->fullscreen, "Wall %d: Fullscreen in the overview", seed);
+        struct newm_state* overview = newm_state_copy(state);
+        newm_state_settle(state, 0);
+        CHECK(newm_state_equal(state, overview), "Wall %d: The overview has not been settled", seed);
+        newm_state_set_overview(state, 0, false, id);
+        CHECK(newm_state_equal(state, fullscreen), "Wall %d: Not back in fullscreen", seed);
+        newm_state_leave_fullscreen(state, 0, false);
+        CHECK(newm_state_equal(state, before), "Wall %d: Leaving fullscreen has changed something", seed);
+
+        newm_state_enter_fullscreen(state, id);
+        newm_state_look_at(state, other);
+        struct newm_ws_state* ws = newm_state_workspace(state, 0);
+        CHECK(ws->fullscreen == (ws->before_fullscreen.view != 0) && (!ws->fullscreen || ws->before_fullscreen.view == other), "Wall %d: Not the one looked at", seed);
+        CHECK(ws->pinned == other || is_visible(state, other), "Wall %d: Not visible", seed);
+        CHECK(ws->fullscreen || (!ws->cols.n && !ws->rows.n), "Wall %d: There is still room for a fullscreen window", seed);
+
+        newm_state_leave_fullscreen(state, 0, false);
+        newm_state_enter_fullscreen(state, id);
+        ws = newm_state_workspace(state, 0);
+        ws->i = newm_state_view(state, other)->i;
+        ws->j = newm_state_view(state, other)->j;
+        newm_state_leave_fullscreen(state, 0, true);
+        CHECK(ws->pinned || (ws->i == newm_state_view(state, other)->i && ws->j == newm_state_view(state, other)->j), "Wall %d: Something else is visible", seed);
+
+        newm_state_enter_fullscreen(state, id);
+        newm_state_set_overview(state, 0, true, id);
+        newm_state_remove_view(state, id);
+        CHECK(!ws->before_overview.fullscreen && ws->size_origin == ws->before_overview.size, "Wall %d: It is gone", seed);
+        newm_state_free(overview);
+        newm_state_free(fullscreen);
+        newm_state_free(before);
+        newm_state_free(state);
+    }
+}
+
+/* Its windows keep their arrangement next to those already there */
+static void test_remove_workspace(void){
+    for(int seed=0; seed<2000; seed++){
+        size_t n;
+        struct newm_state* state = create_wall(seed, &n);
+        struct newm_ws_state* ws = newm_state_add_workspace(state, 1);
+        ws->width = 1920.;
+        ws->height = 1080.;
+        ws->size = 1.;
+        for(size_t v=0; v<n; v++){
+            struct newm_view_state moved = state->views[v];
+            moved.id += n;
+            moved.ws = 1;
+            newm_state_set_view(state, &moved);
+        }
+        newm_state_remove_workspace(state, 1);
+        for(uint64_t id=1; id<=n; id++){
+            const struct newm_view_state* s = newm_state_view(state, id), *moved = newm_state_view(state, id + n);
+            const struct newm_view_state* s1 = newm_state_view(state, 1), *moved1 = newm_state_view(state, 1 + n);
+            CHECK(moved->ws == 0 && moved->i - moved1->i == s->i - s1->i && moved->j - moved1->j == s->j - s1->j, "Wall %d: Not arranged as before", seed);
+            for(uint64_t other=1; other<=n; other++) CHECK(newm_state_view(state, other)->i + newm_state_view(state, other)->w <= moved->i, "Wall %d: On top of each other", seed);
+        }
+        newm_state_free(state);
+    }
+}
+
+static void test_separate(void){
+    for(int seed=0; seed<20000; seed++){
+        srand(seed);
+        struct newm_unit at[12];
+        struct newm_units units = { .at = at, .n = 1 + rand() % 12 };
+        for(size_t u=0; u<units.n; u++){
+            int x = rand() % 12, y = rand() % 6;
+            at[u] = (struct newm_unit){ .x0 = x, .y0 = y, .x1 = x + 1 + rand() % 4, .y1 = y + 1 + rand() % 3 };
+        }
+        struct newm_unit* first = &at[rand() % units.n];
+        newm_units_separate(&units, first);
+        CHECK(!first->di && !first->dj, "Units %d: The first one has been moved", seed);
+        for(size_t u=0; u<units.n; u++){
+            CHECK(at[u].di >= 0 && at[u].dj >= 0, "Units %d: Moved back", seed);
+            for(size_t o=0; o<u; o++) CHECK(at[u].x0 >= at[o].x1 || at[o].x0 >= at[u].x1 || at[u].y0 >= at[o].y1 || at[o].y0 >= at[u].y1, "Units %d: Overlap", seed);
+        }
+    }
+}
+
 static char pressed_bindings[64];
 
 static struct newm_value* note_binding(void* data, size_t argc, struct newm_value* const* argv){
@@ -236,6 +350,9 @@ int main(void){
     test_toon();
     test_late();
     test_pin();
+    test_fullscreen();
+    test_remove_workspace();
+    test_separate();
     test_keys();
     return EXIT_SUCCESS;
 }

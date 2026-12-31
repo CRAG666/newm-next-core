@@ -293,8 +293,12 @@ static struct newm_state* exit_move_resize(struct newm_layout* layout, struct ne
     s->w = max(1., rint(s->w));
     s->h = max(1., rint(s->h));
     s->scaling = s->moving = false;
-    if(overlay->resized) newm_blocks_fit(layout, state, newm_view_find(layout, overlay->view), &overlay->before);
-    newm_state_focus(state, overlay->view);
+    if(overlay->resized){
+        newm_blocks_fit(layout, state, newm_view_find(layout, overlay->view), &overlay->before);
+        newm_state_focus(state, overlay->view);
+    }else{
+        newm_state_look_at(state, overlay->view);
+    }
     newm_state_validate_stacks(state, s->ws, overlay->view);
     *duration = conf.anim_time;
     return state;
@@ -484,8 +488,8 @@ static struct newm_state* exit_zoom(struct newm_layout* layout, struct newm_over
     ws->size = newm_grid_final(&overlay->grid_w, -1., duration);
     ws->size_origin = 0.;
     double size = ws->size;
-    if(overlay->view) newm_state_focus(state, overlay->view);
     if(size != overlay->initial_size) newm_state_leave_fullscreen(state, overlay->ws, true);
+    if(overlay->view) newm_state_focus(state, overlay->view);
     return state;
 }
 

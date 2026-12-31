@@ -121,6 +121,7 @@ static bool prevents_anim(const struct newm_output* output){
 
 static void sync_workspaces(struct newm_layout* layout, struct newm_state* state){
     if(!state) return;
+    const struct newm_view* focused = newm_view_find_focus(layout);
     for(size_t i=0; i<layout->n_workspaces; i++){
         const struct newm_workspace* ws = &layout->workspaces[i];
         struct newm_ws_state* s = newm_state_workspace(state, ws->handle);
@@ -128,11 +129,28 @@ static void sync_workspaces(struct newm_layout* layout, struct newm_state* state
         s->width = ws->width;
         s->height = ws->height;
     }
+    size_t before = state->n_workspaces;
     for(size_t i=0; i<state->n_workspaces && state->n_workspaces > 1;){
         if(newm_layout_workspace(layout, state->workspaces[i].handle)) i++;
         else newm_state_remove_workspace(state, state->workspaces[i].handle);
     }
+    if(state->n_workspaces < before && focused) newm_state_look_at(state, focused->id);
     for(size_t i=0; i<state->n_workspaces; i++) newm_state_validate_stacks(state, state->workspaces[i].handle, 0);
+}
+
+/* An overview is only a glance: Videos would not return to fullscreen by themselves */
+static void tell_fullscreen(struct newm_layout* layout, const struct newm_state* state){
+    if(!conf.view_send_fullscreen) return;
+    struct newm_view* view;
+    wl_list_for_each(view, &layout->views, link){
+        const struct newm_view_state* s = newm_state_view(state, view->id);
+        if(!s || s->is_layer) continue;
+        const struct newm_ws_state* ws = newm_state_workspace(state, s->ws);
+        bool fullscreen = (s->is_tiled || ws->before_overview.fullscreen == view->id) && (ws->fullscreen || ws->before_overview.fullscreen);
+        if(fullscreen == view->told_fullscreen) continue;
+        view->told_fullscreen = fullscreen;
+        view->pending_fullscreen = fullscreen;
+    }
 }
 
 static void setup_workspaces(struct newm_layout* layout){
@@ -187,6 +205,7 @@ static void setup_workspaces(struct newm_layout* layout){
     if(layout->change) sync_workspaces(layout, layout->change->final);
     struct newm_change* change;
     wl_list_for_each(change, &layout->changes, link) sync_workspaces(layout, change->state);
+    tell_fullscreen(layout, newm_layout_target(layout));
     if(!newm_layout_workspace(layout, layout->active_workspace)) layout->active_workspace = workspaces[0].handle;
     newm_layout_update_active_workspace(layout);
 }
@@ -381,6 +400,10 @@ static void finish_change(struct newm_layout* layout, bool interrupted){
 }
 
 static void start_change(struct newm_layout* layout, struct newm_change* change, bool interrupts){
+    struct newm_view* focused_before = newm_view_find_focus(layout);
+    const struct newm_view_state* before = focused_before ? newm_state_view(layout->state, focused_before->id) : NULL;
+    int ws_before = before ? before->ws : -1;
+
     struct newm_state* initial = NULL;
     layout->change = change;
     change->reduce(layout, change, &initial, &change->final);
@@ -390,12 +413,18 @@ static void start_change(struct newm_layout* layout, struct newm_change* change,
     if(!change->final) return;
 
     newm_layout_validate(layout, change->final);
+    tell_fullscreen(layout, change->final);
     const struct newm_state* from = layout->state, *to = change->final;
     if(!interrupts && !change->always && newm_state_equal(from, to)){
         newm_state_free(change->final);
         change->final = NULL;
         return;
     }
+
+    /* What happens next is about the output the focused window has been moved to */
+    struct newm_view* focused = newm_view_find_focus(layout);
+    const struct newm_view_state* s = focused ? newm_state_view(to, focused->id) : NULL;
+    if(s && focused == focused_before && s->ws != ws_before) newm_view_note_workspace(focused, s);
 
     newm_camera_moves(layout, from, to);
     double factor = 1.;
@@ -515,6 +544,14 @@ static void finish_sleep(struct newm_layout* layout){
     if(layout->bus) newm_bus_locked(layout->bus);
 }
 
+/* Back to the window used before, unless something else waits for the focus */
+static void handle_unlocked(struct newm_layout* layout){
+    const struct newm_view* focused = newm_view_find_focus(layout);
+    struct newm_view* last = newm_view_find(layout, layout->last_window);
+    const struct newm_view_state* s = last ? newm_state_view(layout->state, last->id) : NULL;
+    if(s && !s->hidden && (!focused || focused->panel == NEWM_PANEL_LOCK)) newm_view_focus(last);
+}
+
 void newm_layout_update(struct newm_layout* layout){
     layout->now = newm_now();
     newm_layout_tick(layout);
@@ -528,6 +565,7 @@ void newm_layout_update(struct newm_layout* layout){
     if(layout->sleeping && layout->lock_perc >= 1.) finish_sleep(layout);
     bool locked = newm_layout_is_locked(layout);
     if(locked != layout->was_locked) newm_script_tell(layout, locked ? "lock" : "unlock", NULL);
+    if(layout->was_locked && !locked) handle_unlocked(layout);
     layout->was_locked = locked;
     const struct newm_ws_state* active = newm_state_workspace(layout->state, newm_layout_active_workspace(layout)->handle);
     bool fullscreen = active && active->fullscreen;
@@ -624,14 +662,6 @@ static void reduce_unlock(struct newm_layout* layout, struct newm_change* change
     (*final)->background_opacity = 1.;
 }
 
-/* Back to the window used before, unless something else has been focused already */
-static void handle_unlocked(struct newm_layout* layout){
-    wm_update_cursor(true, WM_CURSOR_MIN, WM_CURSOR_MIN);
-    const struct newm_view* focused = newm_view_focused(layout);
-    struct newm_view* last = newm_view_find(layout, layout->last_window);
-    if(last && (!focused || focused->panel == NEWM_PANEL_LOCK)) newm_view_focus(last);
-}
-
 void newm_layout_unlock(struct newm_layout* layout){
     /* The animation might not even have started */
     bool locking = layout->change && layout->change->reduce == reduce_lock;
@@ -639,7 +669,7 @@ void newm_layout_unlock(struct newm_layout* layout){
     wl_list_for_each(change, &layout->changes, link) locking |= change->reduce == reduce_lock;
     if(layout->lock_perc == 0. && !locking) return;
     if(layout->auth) newm_auth_done(layout->auth);
-    newm_animate(layout, conf.anim_time, reduce_unlock)->then = handle_unlocked;
+    newm_animate(layout, conf.anim_time, reduce_unlock);
 }
 
 static void reduce_terminate(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
@@ -659,26 +689,18 @@ void newm_layout_terminate(struct newm_layout* layout){
     change->overlay_safe = true;
 }
 
-static void send_fullscreen(struct newm_layout* layout, bool fullscreen){
-    if(!conf.view_send_fullscreen) return;
-    struct newm_view* view;
-    wl_list_for_each(view, &layout->views, link) if(newm_view_is_tiled(view, layout->state)) view->pending_fullscreen = fullscreen;
-}
-
-void newm_layout_leave_fullscreen(struct newm_layout* layout, struct newm_state* state, int ws){
-    if(!newm_state_workspace(state, ws)->fullscreen) return;
-    send_fullscreen(layout, false);
-    newm_state_leave_fullscreen(state, ws, false);
-}
-
 static void reduce_fullscreen(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
     struct newm_state* state = newm_state_copy(layout->state);
     int ws = newm_layout_active_workspace(layout)->handle;
-    newm_state_set_overview(state, ws, false, 0);
     const struct newm_view* view = newm_view_find_focus(layout);
-    if(view && newm_view_is_pinned(view, state) && change->i != 0) newm_state_unpin(state, newm_state_view(state, view->id)->ws);
-    if(view && !newm_view_is_tiled(view, state)) view = NULL;
+    if(view && !newm_view_is_tiled(view, state) && !newm_view_is_pinned(view, state)) view = NULL;
     if(view) ws = newm_state_view(state, view->id)->ws;
+    if(change->i == 0 && newm_state_workspace(state, ws)->before_overview.fullscreen){
+        newm_state_leave_fullscreen(state, ws, false);
+        *final = state;
+        return;
+    }
+    newm_state_set_overview(state, ws, false, 0);
 
     bool fullscreen = newm_state_workspace(state, ws)->fullscreen;
     if(fullscreen == (change->i > 0) && change->i >= 0){
@@ -686,9 +708,8 @@ static void reduce_fullscreen(struct newm_layout* layout, struct newm_change* ch
         return;
     }
     if(fullscreen){
-        newm_layout_leave_fullscreen(layout, state, ws);
+        newm_state_leave_fullscreen(state, ws, false);
     }else if(view){
-        send_fullscreen(layout, true);
         newm_state_enter_fullscreen(state, view->id);
     }else{
         newm_state_free(state);
@@ -701,18 +722,29 @@ void newm_layout_toggle_fullscreen(struct newm_layout* layout, int fullscreen){
     newm_animate(layout, conf.anim_time, reduce_fullscreen)->i = fullscreen;
 }
 
+void newm_layout_show(struct newm_view* view, struct newm_state* state, bool whole){
+    newm_view_focus(view);
+    const struct newm_view_state* s = newm_state_view(state, view->id);
+    if(s && s->hidden) newm_scratchpad_show(view, state);
+    if(whole) newm_state_focus(state, view->id);
+    else newm_state_look_at(state, view->id);
+}
+
 static void reduce_focus(struct newm_layout* layout, struct newm_change* change, struct newm_state** initial, struct newm_state** final){
     struct newm_view* view = newm_view_find(layout, change->view);
     if(!view) return;
-    newm_view_focus(view);
     *final = newm_state_copy(layout->state);
-    const struct newm_view_state* s = newm_state_view(*final, view->id);
-    if(s && s->hidden) newm_scratchpad_show(view, *final);
-    newm_state_focus(*final, view->id);
+    newm_layout_show(view, *final, !change->flag);
 }
 
 void newm_layout_focus_view(struct newm_layout* layout, struct newm_view* view){
     newm_animate(layout, conf.anim_time, reduce_focus)->view = view->id;
+}
+
+void newm_layout_go_to(struct newm_layout* layout, struct newm_view* view){
+    struct newm_change* change = newm_animate(layout, conf.anim_time, reduce_focus);
+    change->view = view->id;
+    change->flag = true;
 }
 
 void newm_layout_launch(struct newm_layout* layout, const char* command){

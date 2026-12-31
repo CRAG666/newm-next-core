@@ -127,7 +127,15 @@ void wm_update_cursor(int cursor_visible, int pos_x, int pos_y) {
         wm_cursor_set_position(wm.server->wm_seat->wm_cursor, pos_x, pos_y);
     }
 
-    wm_cursor_update(wm.server->wm_seat->wm_cursor);
+    wm_cursor_update(wm.server->wm_seat->wm_cursor, true);
+}
+
+void wm_show_cursor(void) {
+    if (!wm.server)
+        return;
+
+    wm_cursor_set_visible(wm.server->wm_seat->wm_cursor, true);
+    wm_cursor_update(wm.server->wm_seat->wm_cursor, false);
 }
 
 void wm_set_locked(double locked) {

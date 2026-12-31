@@ -54,19 +54,22 @@ struct newm_ws_state {
 
     /* Always at the left or right edge. Neither tiled nor floating: Its position is the place on the wall it returns to */
     uint64_t pinned; // 0 for none
-    bool pinned_right;
+    bool pinned_right, pinned_floats; // Has been floating before
     double pinned_w;
     uint32_t lost_cols, lost_rows; // Lines of that place which have been removed as nothing else was there, one bit for each
     bool loose; // The viewpoint may be anywhere
 
     bool fullscreen;
-    struct { double i, j, size, fs_i, fs_j, fs_size; } before_fullscreen;
+    /* view is the one being fullscreen, 0 if it is gone. It has possibly been pinned, which is undone meanwhile. Compared as a whole, no padding */
+    struct { double i, j, size, fs_i, fs_j, fs_size, pinned_w; uint64_t view, pinned; int pinned_right, pinned_floats; } before_fullscreen;
     bool overview;
-    struct { double i, j, size, size_origin, top_bar_dy, bottom_bar_dy; } before_overview;
+    struct { double i, j, size, size_origin, top_bar_dy, bottom_bar_dy; uint64_t fullscreen; } before_overview; // Which one has been fullscreen
 
     double top_bar_dy, bottom_bar_dy;
     double top_excluded, bottom_excluded;
 };
+
+struct newm_viewpoint { double i, j, size; }; // Size is 0 for none
 
 struct newm_state {
     double launcher_perc, lock_perc, background_opacity;
@@ -88,7 +91,7 @@ bool newm_state_equal(const struct newm_state* a, const struct newm_state* b);
 
 struct newm_ws_state* newm_state_workspace(const struct newm_state* state, int ws);
 struct newm_ws_state* newm_state_add_workspace(struct newm_state* state, int ws);
-/* The windows of the removed one move on to the first one */
+/* The windows of the removed one move on to the first one, to the right of what is there */
 void newm_state_remove_workspace(struct newm_state* state, int ws);
 
 /* Pointers are valid until views are added or removed */
@@ -115,17 +118,28 @@ void newm_state_constrain(struct newm_state* state, int ws);
 void newm_state_constrain_all(struct newm_state* state);
 void newm_state_settle(struct newm_state* state, int ws); // Constrain, an overview shows everything afterwards
 void newm_state_pin(struct newm_state* state, uint64_t id, bool right); // A tiled one
-void newm_state_unpin(struct newm_state* state, int ws); // Back to its place, or next to what is visible if that is taken
+void newm_state_unpin(struct newm_state* state, int ws); // Back to its place, or next to what is visible if that is taken. Possibly floating
 void newm_state_validate_stacks(struct newm_state* state, int ws, uint64_t moved);
 void newm_state_validate_fullscreen(struct newm_state* state);
-/* focus: Possibly 0, view to look at afterwards. The zoom is that from before the overview */
+/*
+ * focus: Possibly 0, view to look at afterwards. The zoom is that from before the overview, and what has been fullscreen is so again
+ * unless another window has the focus now
+ */
 void newm_state_set_overview(struct newm_state* state, int ws, bool overview, uint64_t focus);
+/*
+ * In between it is as if there was no overview, for whatever needs or changes the viewpoint to return to. False if there is none, then
+ * there is nothing to resume
+ */
+bool newm_state_suspend_overview(struct newm_state* state, int ws);
+void newm_state_resume_overview(struct newm_state* state, int ws);
 void newm_state_set_overview_all(struct newm_state* state, bool overview, uint64_t focus);
 /* Move the viewpoint such that this one is visible, as a whole. In an overview also the one to return to */
 void newm_state_focus(struct newm_state* state, uint64_t id);
 /* The same without zooming out: Of a window larger than the screen only a part is visible */
 void newm_state_look_at(struct newm_state* state, uint64_t id);
-void newm_state_enter_fullscreen(struct newm_state* state, uint64_t id);
-void newm_state_leave_fullscreen(struct newm_state* state, int ws, bool stay);
+/* Wherever it has gone since then, of a window larger than the screen the same part remains visible */
+void newm_state_follow(struct newm_state* state, const struct newm_state* before, uint64_t id);
+void newm_state_enter_fullscreen(struct newm_state* state, uint64_t id); // Tiled or pinned
+void newm_state_leave_fullscreen(struct newm_state* state, int ws, bool stay); // Also what an overview would return to, unless the viewpoint is to stay
 
 #endif
