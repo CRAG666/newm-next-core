@@ -1,5 +1,6 @@
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "wm/wm.h"
 #include "wm/wm_layout.h"
@@ -17,6 +18,8 @@
 #define LOOP_STEP (1. / 255.) // A display does not show less, so none of the frames is missed
 #define LOOP_MIN_INTERVAL (1. / 60.)
 #define LOOP_MAX_INTERVAL NEWM_TICK
+#define N_PARAMS 16
+#define ANGLE 8 // Among the parameters
 
 static bool has_gradient(void){
     return *newm_to_string(conf.focus_primary, "") || *newm_to_string(conf.focus_secondary, "") ||
@@ -73,7 +76,7 @@ static void update_primitive(struct newm_widget* widget){
     }else{
         a = b = newm_color(conf.focus_color, "#19CEEB55");
     }
-    float params[16] = { a.r, a.g, a.b, a.a, b.r, b.g, b.b, b.a, angle, widget->border.radius * scale, ceil(conf.focus_width * scale) }; // Whole pixels, it would not reach the window otherwise
+    float params[N_PARAMS] = { a.r, a.g, a.b, a.a, b.r, b.g, b.b, b.a, angle, widget->border.radius * scale, ceil(conf.focus_width * scale) }; // Whole pixels, it would not reach the window otherwise
     if(!conf.focus_reactive){
         newm_widget_primitive(widget, "rounded_corners_border", 0, NULL, 11, params);
         return;
@@ -84,6 +87,20 @@ static void update_primitive(struct newm_widget* widget){
     params[14] = max(1., conf.focus_reactive_distance) * scale;
     params[15] = max(0., conf.focus_reactive_strength);
     newm_widget_primitive(widget, "reactive_border", 0, NULL, 16, params);
+}
+
+/*
+ * A step of the loop changes nothing but the angle, like a client drawing: Neither is the layout updated for it, nor does the
+ * server ask afterwards whether anything else moves. Returns false if there is more to be done
+ */
+static bool turn(struct newm_widget* widget){
+    const struct wm_widget* drawn = widget->widget;
+    if(widget->damaged || widget->anim.active || !drawn->primitive.name) return false;
+    float params[N_PARAMS];
+    memcpy(params, drawn->primitive.params_float, drawn->primitive.n_params_float * sizeof(float));
+    params[ANGLE] = get_angle(widget->layout);
+    newm_widget_primitive(widget, drawn->primitive.name, 0, NULL, drawn->primitive.n_params_float, params);
+    return true;
 }
 
 static bool is_near(const struct newm_widget* widget){
@@ -275,7 +292,8 @@ double newm_focus_tick(struct newm_layout* layout){
     double period = fabs(conf.focus_loop_time) >= .5 ? conf.focus_loop_time : 6.;
     layout->focus.loop_angle = fmod(layout->focus.loop_angle + 360. * min(.1, now - layout->focus.looped) / period, 360.);
     layout->focus.looped = now;
-    wl_list_for_each(border, &layout->borders, group_link) border->damaged = true;
-    newm_layout_request_frame();
+    bool pending = false;
+    wl_list_for_each(border, &layout->borders, group_link) if(!turn(border)) border->damaged = pending = true;
+    if(pending) newm_layout_request_frame();
     return animated ? NEWM_TICK : loop_interval(period);
 }
