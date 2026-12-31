@@ -47,6 +47,7 @@ struct wm_output {
     /* Schedules another frame after a failed one */
     struct wl_event_source* retry_timer;
 
+    bool at_rest; // See wm_output_render_to
     bool expecting_frame;
     struct timespec last_frame;
 
@@ -96,8 +97,8 @@ double wm_output_client_scale(const struct wm_output* output);
 /* Tells the views which can be seen on it, not those which are covered */
 void wm_output_find_in_sight(struct wm_output* output);
 
-/* What would be displayed now, as large as the output */
-bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer);
+/* What would be displayed now, as large as the output. at_rest: Borders which turn all the time do not */
+bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer, bool at_rest);
 
 /* Turn the panel off or on, the output stays part of the layout */
 void wm_output_set_power(struct wm_output* output, bool on);

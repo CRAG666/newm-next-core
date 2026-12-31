@@ -38,6 +38,7 @@ void wm_widget_init(struct wm_widget* widget, struct wm_server* server){
     widget->primitive.name = NULL;
     widget->primitive.params_int = NULL;
     widget->primitive.params_float = NULL;
+    widget->angle_at_rest = NAN;
 }
 
 static void wm_widget_destroy(struct wm_content* super){
@@ -73,6 +74,7 @@ void wm_widget_set_image(struct wm_widget* widget, struct wm_image* image){
  * If only colors and light change, nothing within has to be repainted
  */
 #define BORDER_N_PARAMS 11
+#define BORDER_ANGLE 8
 #define BORDER_RADIUS 9
 #define BORDER_WIDTH 10
 #define REACTIVE_BORDER_N_PARAMS 16
@@ -210,10 +212,16 @@ static void wm_widget_render(struct wm_content* super, struct wm_output* output,
         }
         /* Usually a window is all there is within */
         if(is_border(widget)) subtract_inside(widget, &box, output_damage);
+        float* params_float = widget->primitive.params_float, at_rest[REACTIVE_BORDER_N_PARAMS];
+        if(output->at_rest && is_border(widget) && !isnan(widget->angle_at_rest)){
+            memcpy(at_rest, params_float, widget->primitive.n_params_float * sizeof(float));
+            at_rest[BORDER_ANGLE] = widget->angle_at_rest;
+            params_float = at_rest;
+        }
         wm_renderer_render_primitive(output->wm_server->wm_renderer, output_damage, &box,
                 wm_content_get_opacity(super) * (1. - (super->lock_enabled ? 0.0 : super->wm_server->lock_perc)),
                 wm_content_get_corner_radius(super) * output->wlr_output->scale,
-                widget->primitive.params_int, widget->primitive.params_float);
+                widget->primitive.params_int, params_float);
 #endif
     }
 }

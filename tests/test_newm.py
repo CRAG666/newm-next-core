@@ -459,6 +459,21 @@ class NewmTest(Test):
         time.sleep(.3)
         self.assertTrue(is_turning())
 
+    @unittest.skipIf(os.environ.get("WLR_RENDERER") == "pixman", "needs shaders")
+    def test_turning_border_is_no_change(self) -> None:
+        """And a picture is not taken while it still moves to another window"""
+        self.configure(CONFIG | {"focus": {"anim_time": .6, "animate_on_change": True, "gradient": {"primary": "#ff0000", "secondary": "#0000ff", "loop": True, "loop_time": 1}}})
+        self.ctl("update_config")
+        self.open_two()
+        self.wait_for(lambda: int(self.ctl("output", "HEADLESS-1", "rest").stdout.strip().strip('"')) > 300)
+        self.ctl("mcp", "on", stdin="right\n")
+        for name, arguments in (("wait", {"seconds": 0}), ("window", {"window": self.windows("id")["a"], "action": "focus"})):
+            with self.subTest(name=name):
+                steps = [{"tool": name} | arguments, {"tool": "screenshot"}]
+                replies = self.mcp(*(("tools/call", {"name": name, "arguments": arguments}) for name, arguments in (
+                    ("steps", {"steps": steps}), ("wait", {"seconds": .7, "changes": True}))))
+                self.assertIn("Nothing has changed", replies[1]["result"]["content"][-1].get("text", "A picture"))
+
     def test_slow_window(self) -> None:
         self.open_window("a", "ff0000")
         self.expect(a=(486, 326, 948, 628))
@@ -562,7 +577,7 @@ class NewmTest(Test):
         self.open_two()
         for title in ("a", "b", "a"):
             x, y, width, height = self.rects()[title]
-            scale = 1568 / 1920
+            scale = 1344 / 1920  # 48x32 patches, one more would be too much
             place = {"x": (x + width / 2) * scale, "y": (y + height / 2) * scale}
             self.assertRegex(self.tool("click", **place)[1], rf"^Done\. The keyboard is at .*: {title}$")
             self.wait_for(lambda: self.focused() == title)

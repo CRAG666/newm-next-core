@@ -994,7 +994,7 @@ void newm_view_update(struct newm_view* view){
             view->anim.has_displayed = true;
         }
     }
-    view->wm_view->animated = view->anim.active;
+    view->wm_view->super.animated = view->anim.active;
     bool force_size = view->pending_size;
     view->pending_size = false;
     apply(view, &down, force_size);
@@ -1030,7 +1030,7 @@ void newm_view_animate(struct newm_view* view, const struct newm_state* from, co
     newm_view_reduce(view, to, &next);
     struct newm_interpolation interpolation = newm_interpolate_view(view->layout, &current, &next);
     newm_anim_start(view->layout, &view->anim, &interpolation, duration);
-    view->wm_view->animated = view->anim.active;
+    view->wm_view->super.animated = view->anim.active;
     view->damaged = true;
     int geometry[4] = { view->up.offset_x, view->up.offset_y, view->up.width, view->up.height };
     memcpy(view->anim_geometry, geometry, sizeof(geometry));

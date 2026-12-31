@@ -338,9 +338,82 @@ class CoreTest(Test):
         self.assertEqual([r["isError"] for r in results], [False, False, True, True, False, False, False])
         self.assertEqual(self.table(results[0]["content"][0]["text"])[0]["id"], str(window))
         pictures = [self.decode_png(base64.b64decode(results[i]["content"][1]["data"], validate=True)) for i in (1, 5, 6)]
-        self.assertEqual(pictures, [(300, 200, {bytes(3)}), (300, 200, {b"\xff\x80\x00"}), (10, 5, {b"\xff\x80\x00"})])
+        self.assertEqual(pictures, [(300, 200, {bytes(3)}), (300, 200, {b"\xff\x80\x00"}), (40, 20, {b"\xff\x80\x00"})])
         self.ctl("window", str(window), "close")
         self.assertEqual(child.stdout.read().splitlines(), ["at 7 8", "button 110 1", "button 110 0"])
+
+    def test_mcp_region(self) -> None:
+        """Its pixels are those of the window, however large it is shown"""
+        self.ctl("mcp", "on", stdin="right\n")
+        window, child = self.open_input()
+        call = lambda name, **arguments: ("tools/call", {"name": name, "arguments": arguments | {"window": window}})
+        region = [100, 50, 40, 20]
+        shown, *used, wrong, both = [r["result"] for r in self.mcp(
+            call("screenshot", region=region), call("click", region=region, x=80, y=40), call("drag", region=region, x=0, y=0, to_x=4, to_y=8),
+            call("click", region=[1, 2, 3], x=0, y=0), call("screenshot", region=region, changes=True))]
+        self.assertFalse(self.mcp(("tools/call", {"name": "click", "arguments": {"x": 203, "y": 133}}))[0]["result"]["isError"])  # Of the screen, 0.7 as large
+        self.assertEqual(self.decode_png(base64.b64decode(shown["content"][1]["data"]))[:2], (160, 80))
+        self.assertEqual([r["isError"] for r in (*used, wrong, both)], [False, False, True, True])
+        self.ctl("window", str(window), "close")
+        lines = child.stdout.read().splitlines()
+        self.assertEqual([lines[0], next(line for line in lines[3:] if line.startswith("at"))], ["at 120 60", "at 100 50"])
+        self.assertEqual([line for line in lines if line.startswith("at")][-2:], ["at 101 52", "at 290 190"])
+
+    def serve_mcp(self):
+        """What it returns calls a tool, for its texts and pictures. It is always the same server, which knows the last ones"""
+        server = subprocess.Popen([CTL, "mcp"], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.stdin.close)
+
+        def call(name: str, **arguments) -> tuple[str, list[tuple[int, int, set[bytes]]]]:
+            server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}) + "\n")
+            content = json.loads(server.stdout.readline())["result"]["content"]
+            pictures = [self.decode_png(base64.b64decode(item["data"])) for item in content if item["type"] == "image"]
+            return "\n".join(item.get("text", "") for item in content), pictures
+
+        return call
+
+    def test_mcp_changes(self) -> None:
+        self.ctl("mcp", "on", stdin="right\n")
+        red = self.open_window("red", "ff0000")
+        call = self.serve_mcp()
+        self.assertEqual(call("screenshot", changes=True)[1][0][:2], (1344, 896))
+        told, pictures = call("screenshot", changes=True)
+        self.assertEqual(pictures, [])
+        self.assertIn("Nothing has changed", told)
+        # A picture which has not been returned does not count
+        steps = [{"tool": "screenshot", "window": red}, {"tool": "screenshot", "changes": True}]
+        for x, color, act in ((300, "00ff00", lambda: call("screenshot", changes=True)), (600, "0000ff", lambda: call("steps", steps=steps))):
+            self.open_window(color, color)
+            told, ((columns, rows, colors),) = act()
+            left, top, width, height, _ = json.loads(re.search(r"region (\[.*\])", told)[1])
+            self.assertTrue(x * .7 - 84 < left <= x * .7 and (x + 300) * .7 <= left + width < (x + 300) * .7 + 84, told)
+            self.assertTrue(top == 0 and 140 <= height < 224, told)
+            self.assertLessEqual(-(-columns // 28) * -(-rows // 28), 256)
+            self.assertIn(bytes.fromhex(color), colors)
+        self.assertEqual(call("screenshot", window=red, changes=True)[1], [(300, 200, {b"\xff\x00\x00"})])
+
+    def test_mcp_changes_far_apart(self) -> None:
+        """Each of them is a picture, not all there is in between"""
+        self.ctl("mcp", "on", stdin="right\n")
+        window, child = self.open_input()
+        others = [self.open_window(color, color) for color in ("00ff00", "0000ff", "ffff00", "00ffff")]
+        call = self.serve_mcp()
+        call("screenshot")
+        for other in others[1::2]:
+            self.ctl("window", str(other), "close")
+        self.wait_for(lambda: len(self.query("windows")) == 3)
+        told, pictures = call("screenshot", changes=True)
+        regions = [json.loads(region) for region in re.findall(r"region (\[.*\])", told)]
+        self.assertEqual([region[:2] for region in regions], [[364, 0], [784, 0]])
+        self.assertEqual(len(regions), len(pictures))
+        self.assertLessEqual(sum(-(-width // 28) * -(-height // 28) for width, height, _ in pictures), 256)
+        region = [0, 0, 280, 140, 1]
+        self.assertEqual(call("screenshot", region=region)[1][0][:2], (280, 140))
+        call("click", region=region, x=70, y=35)
+        self.ctl("window", str(window), "close")
+        self.assertEqual(child.stdout.read().splitlines()[0], "at 100 50")
 
     def test_session_lock(self) -> None:
         self.open_window("secret", "ff0000")

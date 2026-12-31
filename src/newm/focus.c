@@ -4,6 +4,7 @@
 #include "wm/wm.h"
 #include "wm/wm_layout.h"
 #include "wm/wm_server.h"
+#include "wm/wm_widget.h"
 
 #include "layout.h"
 #include "minmax.h"
@@ -44,11 +45,16 @@ static double get_angle(const struct newm_layout* layout){
     return angle;
 }
 
+/* Once it is over */
+static double get_turned(const struct newm_layout* layout){
+    return fmod(layout->focus.turned + (layout->focus.turn_started >= 0. ? conf.focus_turn : 0.), 360.);
+}
+
 /* The last frame is at the final angle */
 static bool is_turning(struct newm_layout* layout){
     if(layout->focus.turn_started < 0.) return false;
     if(newm_now() - layout->focus.turn_started > conf.focus_turn_time + .1){
-        layout->focus.turned = fmod(layout->focus.turned + conf.focus_turn, 360.);
+        layout->focus.turned = get_turned(layout);
         layout->focus.turn_started = -1.;
         return false;
     }
@@ -63,6 +69,7 @@ static void update_primitive(struct newm_widget* widget){
         a = newm_color(conf.focus_primary, "");
         b = newm_color(conf.focus_secondary, "");
         angle = get_angle(widget->layout);
+        widget->widget->angle_at_rest = conf.focus_angle + get_turned(widget->layout);
     }else{
         a = b = newm_color(conf.focus_color, "#19CEEB55");
     }

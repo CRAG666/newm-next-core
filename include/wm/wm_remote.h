@@ -13,12 +13,14 @@ struct wm_view;
  * it is and whatever covers it. Coordinates are those of the window, no matter how it is scaled on the screen
  */
 #define WM_REMOTE_ACTIONS "capture|size|rest|hover|click|press|release|scroll|type|key"
-#define WM_REMOTE_CAPTURE "<file> [<longest side> [<x> <y> <width> <height>]]"
+#define WM_REMOTE_CAPTURE "<file> [<longest side> [<x> <y> <width> <height> [<scale>]]]"
 
 bool wm_remote_has_action(const char* action);
 bool wm_remote_run(struct wm_view* view, size_t argc, const char** argv, char** message);
 
-/* The pixels are written to the file, message is their size. A longest side of 0 is as large as it is, x etc. are pixels of the full size */
+/* The pixels are written to the file, message is their size. A longest side of 0 is as large as it is, x etc. are pixels of the full size.
+ * scale is how large they get at most, 1 by default. Without any of it borders are as they are just now, else they do not turn:
+ * Two pictures only differ where something has changed */
 bool wm_remote_capture_output(struct wm_output* output, size_t argc, const char** argv, char** message);
 
 /* size, rest or one of the actions of the pointer, at a pixel of that picture in full size: For what is to be seen there. message is the id of the window */

@@ -15,9 +15,17 @@
 
 #include "agent.h"
 #include "connection.h"
+#include "minmax.h"
 #include "toon.h"
 
 #define PICTURE_SIDE 1568 // Larger ones are scaled down by models on their own, coordinates would not match any more
+#define PICTURE_PATCHES 1568 // The same for what they see at once
+#define PATCH 28 // Pixels, what models divide pictures into. Each costs a token
+#define ZOOM 4. // How much larger a part is than in the whole picture at most, text is not easier to read beyond
+#define ZOOM_PATCHES 256 // As far as a part is enlarged, more of it is shown as it is
+#define CHANGE_MARGIN 2 // Patches around what has changed
+#define CHANGE_PARTS 4 // Each is a picture. If there are more, those next to each other are one
+#define CHANGE_LIMIT .5 // Of the patches of the whole picture, which is shown if there are more
 #define SETTLE_INTERVAL 120 // ms without any change, also for programs to react
 #define SETTLE_LIMIT 1500 // ms, for what never stops moving
 #define STILL_SECONDS .4 // Until something is taken as loaded: Between two changes meanwhile it is less, between those of a blinking cursor more
@@ -103,6 +111,81 @@ struct picture {
     int width, height;
 };
 
+/* Pixels of the whole picture, and how much larger than there. 0 is as it suits best */
+struct region {
+    double x, y, width, height, zoom;
+};
+
+struct box {
+    int left, top, right, bottom; // The last two are not part of it
+};
+
+/* What a tool shows: All of a window or output, a region of it somebody has asked for, or what has changed */
+struct sight {
+    struct picture pictures[CHANGE_PARTS];
+    size_t n_pictures;
+    bool is_same; // As the last one, there is no picture then
+    struct region regions[CHANGE_PARTS]; // One for each picture if it is what has changed
+    size_t n_regions;
+
+    uint64_t* patches; // Hashes, of the whole picture. NULL if somebody has asked for a region
+    int columns, rows;
+    char of[80]; // Which window or output
+};
+
+/* A window or output, or a part of it: Pixels in full size, and how large they are in the picture */
+struct frame {
+    double x, y, width, height, scale;
+    bool is_part;
+};
+
+static int count_patches(double pixels){
+    return (fmax(1., round(pixels)) + PATCH - 1) / PATCH;
+}
+
+static int count_patches_of(const struct frame* frame, double scale){
+    return count_patches(frame->width * scale) * count_patches(frame->height * scale);
+}
+
+/* The longest side with at most so many patches */
+static int fit(const struct frame* frame, int max_patches){
+    double longest = fmax(frame->width, frame->height);
+    int least = 1, most = PICTURE_SIDE;
+    while(least < most){
+        int side = (least + most + 1) / 2;
+        if(count_patches_of(frame, side / longest) <= max_patches) least = side;
+        else most = side - 1;
+    }
+    return least;
+}
+
+static double fitting_scale(const struct frame* frame, int max_patches){
+    return fit(frame, max_patches) / fmax(frame->width, frame->height);
+}
+
+static bool measure(struct connection* connection, const char* kind, const char* name, struct frame* whole, char** error){
+    struct json_object* size = NULL;
+    int width = 0, height = 0;
+    if(!command(connection, 3, (const char*[]){ kind, name, "size" }, &size, error)) return false;
+    sscanf(json_object_get_string(size), "%dx%d", &width, &height);
+    json_object_put(size);
+    *whole = (struct frame){ .width = fmax(1., width), .height = fmax(1., height) };
+    whole->scale = fmin(1., fitting_scale(whole, PICTURE_PATCHES));
+    return true;
+}
+
+/* The same region always results in the same frame */
+static struct frame get_part(const struct frame* whole, const struct region* region){
+    const double slack = 1e-6; // Of the division, a pixel more may be another row of patches
+    struct frame part = { .x = fmax(0., floor(region->x / whole->scale + slack)), .y = fmax(0., floor(region->y / whole->scale + slack)), .is_part = true };
+    part.width = fmax(1., ceil((region->x + region->width) / whole->scale - slack) - part.x);
+    part.height = fmax(1., ceil((region->y + region->height) / whole->scale - slack) - part.y);
+    double fitting = fitting_scale(&part, PICTURE_PATCHES);
+    part.scale = region->zoom > 0. ? fmin(region->zoom * whole->scale, fitting) :
+        fmax(fmin(1., fitting), fmin(ZOOM * whole->scale, fitting_scale(&part, ZOOM_PATCHES)));
+    return part;
+}
+
 /* For the end of animations, and for windows out of sight to draw again */
 static bool wait_for_rest(struct connection* connection, const char* kind, const char* name, bool has_acted, char** error){
     if(has_acted) sleep_msec(SETTLE_INTERVAL);
@@ -117,18 +200,23 @@ static bool wait_for_rest(struct connection* connection, const char* kind, const
     return false;
 }
 
-/* kind: window or output. region: x, y, width and height in full size, possibly NULL */
-static struct picture take_picture(struct connection* connection, const char* kind, const char* name, bool has_acted, int longest, const double* region, char** error){
+/* kind: window or output. Without frame it is all of it, in full size */
+static struct picture take_picture(struct connection* connection, const char* kind, const char* name, const struct frame* frame, char** error){
     struct picture picture = { 0 };
-    if(!wait_for_rest(connection, kind, name, has_acted, error)) return picture;
-    char* path, numbers[5][32];
+    char* path, numbers[6][32];
     if(asprintf(&path, "%s/newm-picture-XXXXXX", get_runtime_dir()) < 0) die("Out of memory");
     int fd = mkostemp(path, O_CLOEXEC);
-    const char* words[9] = { kind, name, "capture", path };
-    size_t n_words = region ? 9 : 5;
-    snprintf(numbers[0], sizeof(numbers[0]), "%d", longest);
-    for(int i=0; region && i<4; i++) snprintf(numbers[i + 1], sizeof(numbers[i + 1]), "%.2f", region[i]);
-    for(size_t i=4; i<n_words; i++) words[i] = numbers[i - 4];
+    const char* words[10] = { kind, name, "capture", path };
+    size_t n_words = 4;
+    if(frame){
+        /* Popups may stick out of a window, all of it is more than its size */
+        const double longest = frame->is_part ? 0. : round(frame->scale * fmax(frame->width, frame->height));
+        const double values[] = { longest, frame->x, frame->y, frame->width, frame->height, frame->scale };
+        for(size_t i=0; i<(frame->is_part ? 6 : 1); i++){
+            snprintf(numbers[i], sizeof(numbers[i]), "%.9f", values[i]);
+            words[n_words++] = numbers[i];
+        }
+    }
 
     struct json_object* size = NULL;
     if(fd < 0) *error = strdup("Could not create a file in $XDG_RUNTIME_DIR");
@@ -139,6 +227,77 @@ static struct picture take_picture(struct connection* connection, const char* ki
     if(fd >= 0) unlink(path);
     free(path);
     return picture;
+}
+
+/*
+ * What has changed since the last picture. Only hashes of it are kept, as it is several MB
+ */
+static struct sight seen; // Without pictures
+
+static void discard_pictures(struct sight* sight){
+    for(size_t i=0; i<sight->n_pictures; i++) if(sight->pictures[i].file) fclose(sight->pictures[i].file);
+    free(sight->patches);
+    *sight = (struct sight){ 0 };
+}
+
+static void read_patches(struct sight* sight){
+    struct picture* picture = &sight->pictures[0];
+    sight->columns = count_patches(picture->width);
+    sight->rows = count_patches(picture->height);
+    sight->patches = calloc((size_t)sight->columns * sight->rows, sizeof(uint64_t));
+    uint32_t* row = malloc(picture->width * sizeof(uint32_t));
+    if(!sight->patches || !row) die("Out of memory");
+    for(int y=0; y<picture->height; y++){
+        if(fread(row, sizeof(uint32_t), picture->width, picture->file) != (size_t)picture->width) die("Could not read the picture");
+        uint64_t* patches = sight->patches + y / PATCH * sight->columns;
+        for(int x=0; x<picture->width; x++) patches[x / PATCH] = (patches[x / PATCH] ^ row[x]) * 0x100000001b3; // FNV-1a, by pixel
+    }
+    free(row);
+    rewind(picture->file);
+}
+
+static struct box unite(struct box a, struct box b){
+    return (struct box){ min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom) };
+}
+
+static int get_area(struct box box){
+    return (box.right - box.left) * (box.bottom - box.top);
+}
+
+/* None of the boxes overlap afterwards. Returns how many there are */
+static size_t add_box(struct box boxes[CHANGE_PARTS], size_t n, struct box added){
+    for(size_t i=0; i<n;){
+        if(added.left >= boxes[i].right || boxes[i].left >= added.right || added.top >= boxes[i].bottom || boxes[i].top >= added.bottom){
+            i++;
+            continue;
+        }
+        added = unite(added, boxes[i]);
+        boxes[i] = boxes[--n];
+        i = 0;
+    }
+    if(n < CHANGE_PARTS){
+        boxes[n] = added;
+        return n + 1;
+    }
+    size_t nearest = 0;
+    for(size_t i=1; i<n; i++){
+        if(get_area(unite(added, boxes[i])) - get_area(boxes[i]) < get_area(unite(added, boxes[nearest])) - get_area(boxes[nearest])) nearest = i;
+    }
+    added = unite(added, boxes[nearest]);
+    boxes[nearest] = boxes[--n];
+    return add_box(boxes, n, added);
+}
+
+/* Which patches are different from those seen, with the margin */
+static size_t find_changes(const struct sight* sight, struct box boxes[CHANGE_PARTS]){
+    size_t n = 0;
+    for(int row=0; row<sight->rows; row++) for(int column=0; column<sight->columns; column++){
+        size_t i = (size_t)row * sight->columns + column;
+        if(sight->patches[i] == seen.patches[i]) continue;
+        n = add_box(boxes, n, (struct box){ max(0, column - CHANGE_MARGIN), max(0, row - CHANGE_MARGIN),
+            min(sight->columns, column + CHANGE_MARGIN + 1), min(sight->rows, row + CHANGE_MARGIN + 1) });
+    }
+    return n;
 }
 
 static void fail_png(png_structp png, png_const_charp message){
@@ -388,7 +547,9 @@ static char* join(size_t n, char** words){
 static void screenshot(struct connection* connection, const char* path, const char* target){
     char* error = NULL;
     bool of_window = target && strncmp(target, "output:", 7);
-    struct picture picture = take_picture(connection, of_window ? "window" : "output", !target ? "active" : of_window ? target : target + 7, true, 0, NULL, &error);
+    const char* kind = of_window ? "window" : "output", *name = !target ? "active" : of_window ? target : target + 7;
+    struct picture picture = { 0 };
+    if(wait_for_rest(connection, kind, name, true, &error)) picture = take_picture(connection, kind, name, NULL, &error);
     if(!picture.file) die("%s", error);
     FILE* file = !strcmp(path, "-") ? stdout : fopen(path, "we");
     if(!file) die("Could not open %s: %m", path);
@@ -435,7 +596,7 @@ enum { PARSE_ERROR = -32700, INVALID_REQUEST = -32600, UNKNOWN_METHOD = -32601, 
     "Windows are tiles on an endless wall, the screen shows a part of it. There are two ways to use them. Like a person: 'screenshot' shows the screen, " \
     "'click', 'scroll' and 'drag' are at the pixels of that picture, 'type' and 'key' go to what has the focus, and shortcuts of the desktop work, see 'state' with binds. " \
     "Or with the id of a window: This works even if it is not visible, and the pixels are those of the screenshot of that window. " \
-    "Prefer the keyboard where it is quicker. Pass screenshot: true to see the result of an action right away. If you know already what to do next, pass all of it to 'steps' at once. " \
+    "Prefer the keyboard where it is quicker. Pass screenshot: true to see the result of an action right away, or changes: true for only the parts which are different then, much smaller pictures. If you know already what to do next, pass all of it to 'steps' at once. " \
     "After what takes a moment, e.g. loading a page, 'wait' with change: true. If a picture shows that the program is still busy, wait a second or two and look again. Look at the result before you tell that something is done. " \
     "Lists are in TOON: The header has the number of rows and the names of the columns. " \
     "The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened."
@@ -448,10 +609,10 @@ struct call {
     struct json_object* arguments;
     struct json_object* content;
     char* error;
-    struct picture picture; // Belongs where PICTURE is
+    struct sight sight; // Its pictures belong where PICTURE is
     const char* kind; // What it is about: window or output
     char target[64]; // Its id, or the name of the output
-    double scale; // Of its pictures
+    struct frame frame; // What the coordinates are about
 };
 #define PICTURE "\"data\":\"" // There are no plain quotes in texts
 
@@ -483,14 +644,17 @@ static void add_data(struct call* call, struct json_object* value){
     free(toon);
 }
 
-static bool add_picture(struct call* call, struct picture picture){
-    if(!picture.file) return false;
-    call->picture = picture;
-    struct json_object* item = json_object_new_object();
-    json_object_object_add(item, "type", json_object_new_string("image"));
-    json_object_object_add(item, "data", json_object_new_string(""));
-    json_object_object_add(item, "mimeType", json_object_new_string("image/png"));
-    json_object_array_add(call->content, item);
+static bool add_sight(struct call* call, struct sight sight){
+    if(!sight.n_pictures && !sight.is_same) return false;
+    call->sight = sight;
+    if(sight.is_same) add_text(call, "Nothing has changed since the last picture");
+    for(size_t i=0; i<sight.n_pictures; i++){
+        struct json_object* item = json_object_new_object();
+        json_object_object_add(item, "type", json_object_new_string("image"));
+        json_object_object_add(item, "data", json_object_new_string(""));
+        json_object_object_add(item, "mimeType", json_object_new_string("image/png"));
+        json_object_array_add(call->content, item);
+    }
     return true;
 }
 
@@ -503,9 +667,18 @@ static const char* string_of(struct call* call, const char* key){
     return json_object_get_string(get(call->arguments, key));
 }
 
-/* Coordinates of the picture -> window, as text */
-static void place(struct call* call, const char* key, char target[static 32]){
-    snprintf(target, 32, "%.2f", number_of(call, key, 0.) / call->scale);
+/* Coordinates of the picture -> window */
+static double get_x(struct call* call, const char* key){
+    return call->frame.x + number_of(call, key, 0.) / call->frame.scale;
+}
+
+static double get_y(struct call* call, const char* key){
+    return call->frame.y + number_of(call, key, 0.) / call->frame.scale;
+}
+
+static void get_place(struct call* call, char x[static 32], char y[static 32]){
+    snprintf(x, 32, "%.2f", get_x(call, "x"));
+    snprintf(y, 32, "%.2f", get_y(call, "y"));
 }
 
 /* Without a window it is about the screen as it is */
@@ -522,13 +695,19 @@ static bool aim(struct call* call){
 }
 
 static bool aim_at_picture(struct call* call){
-    struct json_object* size = NULL;
-    int width = 0, height = 0;
-    if(!aim(call) || !command(call->connection, 3, (const char*[]){ call->kind, call->target, "size" }, &size, &call->error)) return false;
-    sscanf(json_object_get_string(size), "%dx%d", &width, &height);
-    json_object_put(size);
-    call->scale = fmin(1., PICTURE_SIDE / fmax(1., fmax(width, height)));
-    return true;
+    if(!aim(call) || !measure(call->connection, call->kind, call->target, &call->frame, &call->error)) return false;
+    struct json_object* region = get(call->arguments, "region");
+    if(!region) return true;
+    size_t n = json_object_array_length(region);
+    double values[5] = { 0. };
+    bool valid = n == 4 || n == 5;
+    for(size_t i=0; valid && i<n; i++){
+        values[i] = json_object_get_double(json_object_array_get_idx(region, i));
+        valid = isfinite(values[i]) && (i < 2 || values[i] > 0.);
+    }
+    if(valid) call->frame = get_part(&call->frame, &(struct region){ values[0], values[1], values[2], values[3], values[4] });
+    else call->error = strdup("region is [x, y, width, height] or [x, y, width, height, zoom]");
+    return valid;
 }
 
 /* change: focus or close, which has been requested already */
@@ -557,21 +736,66 @@ static bool focus_target(struct call* call){
     return false;
 }
 
-static bool add_picture_of(struct call* call, const char* kind, const char* name, bool has_acted){
-    return add_picture(call, take_picture(call->connection, kind, name, has_acted, PICTURE_SIDE, NULL, &call->error));
+/* Replaces the picture by those of the parts, unless they are most of it */
+static bool look_closer(struct call* call, const char* kind, const char* name, const struct frame* whole, const struct box* boxes, size_t n, struct sight* sight){
+    int patches = 0;
+    for(size_t i=0; i<n; i++) patches += get_area(boxes[i]);
+    if(patches > CHANGE_LIMIT * sight->columns * sight->rows) return true;
+
+    fclose(sight->pictures[0].file);
+    sight->n_pictures = 0;
+    for(size_t i=0; i<n; i++){
+        struct region region = { boxes[i].left * PATCH, boxes[i].top * PATCH, (boxes[i].right - boxes[i].left) * PATCH, (boxes[i].bottom - boxes[i].top) * PATCH, 1. };
+        struct frame part = get_part(whole, &region);
+        /* Up to the full size, there is nothing more to be seen beyond */
+        region.zoom = fmax(1., floor(100. * fmin(1., fitting_scale(&part, ZOOM_PATCHES / n)) / whole->scale) / 100.);
+        part = get_part(whole, &region);
+        sight->pictures[i] = take_picture(call->connection, kind, name, &part, &call->error);
+        if(!sight->pictures[i].file) return false;
+        sight->regions[i] = region;
+        sight->n_pictures = sight->n_regions = i + 1;
+    }
+    return true;
+}
+
+/* What is different from the last picture, or else all of it */
+static struct sight look(struct call* call, const char* kind, const char* name, bool has_acted){
+    struct frame whole;
+    struct sight sight = { 0 };
+    if(!wait_for_rest(call->connection, kind, name, has_acted, &call->error) || !measure(call->connection, kind, name, &whole, &call->error)) return sight;
+    sight.pictures[0] = take_picture(call->connection, kind, name, &whole, &call->error);
+    if(!sight.pictures[0].file) return sight;
+    sight.n_pictures = 1;
+    read_patches(&sight);
+    snprintf(sight.of, sizeof(sight.of), "%s %s", kind, name);
+    if(!json_object_get_boolean(get(call->arguments, "changes")) || strcmp(sight.of, seen.of) ||
+            sight.columns != seen.columns || sight.rows != seen.rows) return sight;
+
+    struct box boxes[CHANGE_PARTS];
+    size_t n = find_changes(&sight, boxes);
+    if(!n){
+        discard_pictures(&sight);
+        sight.is_same = true;
+    }else if(!look_closer(call, kind, name, &whole, boxes, n, &sight)) discard_pictures(&sight);
+    return sight;
+}
+
+static bool add_sight_of(struct call* call, const char* kind, const char* name, bool has_acted){
+    return add_sight(call, look(call, kind, name, has_acted));
 }
 
 static bool wants_picture(struct call* call){
-    return json_object_get_boolean(get(call->arguments, "screenshot"));
+    return json_object_get_boolean(get(call->arguments, "screenshot")) || json_object_get_boolean(get(call->arguments, "changes"));
 }
 
 /* What most of the tools end with. The text is for the state the picture shows */
 static bool finish_with(struct call* call, const char* outcome){
-    char* error = NULL;
-    struct picture picture = { 0 };
-    if(wants_picture(call)) picture = take_picture(call->connection, call->kind, call->target, true, PICTURE_SIDE, NULL, &error);
+    struct sight sight = { 0 };
+    if(wants_picture(call)) sight = look(call, call->kind, call->target, true);
+    char* error = call->error;
+    call->error = NULL;
     add_outcome(call, outcome);
-    if(!add_picture(call, picture) && error) add_text(call, error); // It has been done nevertheless, e.g. closed the window
+    if(!add_sight(call, sight) && error) add_text(call, error); // It has been done nevertheless, e.g. closed the window
     free(error);
     return true;
 }
@@ -631,17 +855,17 @@ static bool run_windows(struct call* call){
 }
 
 static bool run_screenshot(struct call* call){
-    struct json_object* region = get(call->arguments, "region");
-    if(region && json_object_array_length(region) != 4){
-        call->error = strdup("region is [x, y, width, height]");
-        return false;
+    struct sight sight = { 0 };
+    if(!get(call->arguments, "region")){
+        if(aim(call)) sight = look(call, call->kind, call->target, false);
+    }else if(wants_picture(call)){
+        call->error = strdup("Expected either region or changes");
+    }else if(aim_at_picture(call) && wait_for_rest(call->connection, call->kind, call->target, false, &call->error)){
+        sight.pictures[0] = take_picture(call->connection, call->kind, call->target, &call->frame, &call->error);
+        sight.n_pictures = sight.pictures[0].file != NULL;
     }
-    if(!(region ? aim_at_picture(call) : aim(call))) return false;
-    double part[4];
-    for(int i=0; region && i<4; i++) part[i] = json_object_get_double(json_object_array_get_idx(region, i)) / call->scale;
-    struct picture picture = take_picture(call->connection, call->kind, call->target, false, PICTURE_SIDE, region ? part : NULL, &call->error);
-    if(picture.file) add_outcome(call, "Done");
-    return add_picture(call, picture);
+    if(sight.n_pictures || sight.is_same) add_outcome(call, "Done");
+    return add_sight(call, sight);
 }
 
 static bool in_overview(struct connection* connection){
@@ -659,7 +883,7 @@ static bool in_overview(struct connection* connection){
 static bool run_overview(struct call* call){
     bool already = in_overview(call->connection);
     if(!already && !COMMAND(call->connection, &call->error, "toggle_overview")) return false;
-    bool success = add_picture_of(call, "output", "active", !already) && run_windows(call);
+    bool success = add_sight_of(call, "output", "active", !already) && run_windows(call);
     char* ignored = NULL;
     if(!already) COMMAND(call->connection, &ignored, "toggle_overview");
     free(ignored);
@@ -672,7 +896,7 @@ static bool add_window(struct call* call, struct json_object* window){
     struct json_object* windows = json_object_new_array();
     json_object_array_add(windows, window);
     add_windows(call, windows);
-    return !wants_picture(call) || add_picture_of(call, "window", id, true);
+    return !wants_picture(call) || add_sight_of(call, "window", id, true);
 }
 
 static double seconds_of(struct call* call){
@@ -724,8 +948,7 @@ static bool run_click(struct call* call){
     if(!aim_at_picture(call)) return false;
     char x[32], y[32], count[16];
     const char* button = string_of(call, "button"), *keys = string_of(call, "keys");
-    place(call, "x", x);
-    place(call, "y", y);
+    get_place(call, x, y);
     snprintf(count, sizeof(count), "%d", (int)number_of(call, "count", 1.));
     const char* words[] = { call->kind, call->target, "click", x, y, button ? button : "left", count, keys };
     return finish(call, command(call->connection, keys ? 8 : 7, words, NULL, &call->error));
@@ -734,16 +957,14 @@ static bool run_click(struct call* call){
 static bool run_hover(struct call* call){
     if(!aim_at_picture(call)) return false;
     char x[32], y[32];
-    place(call, "x", x);
-    place(call, "y", y);
+    get_place(call, x, y);
     return finish(call, COMMAND(call->connection, &call->error, call->kind, call->target, "hover", x, y));
 }
 
 static bool run_scroll(struct call* call){
     if(!aim_at_picture(call)) return false;
     char x[32], y[32], down[32], right[32];
-    place(call, "x", x);
-    place(call, "y", y);
+    get_place(call, x, y);
     snprintf(down, sizeof(down), "%.2f", number_of(call, "down", 0.));
     snprintf(right, sizeof(right), "%.2f", number_of(call, "right", 0.));
     return finish(call, COMMAND(call->connection, &call->error, call->kind, call->target, "scroll", x, y, down, right));
@@ -751,8 +972,7 @@ static bool run_scroll(struct call* call){
 
 static bool run_drag(struct call* call){
     if(!aim_at_picture(call)) return false;
-    double from[] = { number_of(call, "x", 0.) / call->scale, number_of(call, "y", 0.) / call->scale };
-    double to[] = { number_of(call, "to_x", 0.) / call->scale, number_of(call, "to_y", 0.) / call->scale };
+    const double from[] = { get_x(call, "x"), get_y(call, "y") }, to[] = { get_x(call, "to_x"), get_y(call, "to_y") };
     return finish(call, drag(call->connection, call->kind, call->target, from, to, &call->error));
 }
 
@@ -876,7 +1096,7 @@ static bool run_window(struct call* call){
     bool closed = wait_for_target(call, "close");
     if(call->error) return false;
     add_text(call, closed ? "Done" : "The window is still open, it might be asking something");
-    return closed || add_picture_of(call, call->kind, call->target, true);
+    return closed || add_sight_of(call, call->kind, call->target, true);
 }
 
 static bool run_arrange(struct call* call){
@@ -909,7 +1129,7 @@ static bool run_action(struct call* call){
     if(!command(call->connection, n_words, words, &answer, &call->error)) return false;
     add_text(call, answer ? json_object_get_string(answer) : "Done");
     json_object_put(answer);
-    return !wants_picture(call) || add_picture_of(call, "output", "active", true);
+    return !wants_picture(call) || add_sight_of(call, "output", "active", true);
 }
 
 static bool run_steps(struct call* call);
@@ -918,8 +1138,10 @@ static bool run_steps(struct call* call);
 #define POINT "\"x\": {\"type\": \"number\", \"description\": \"Pixels of the screenshot, from the left\"}, " \
     "\"y\": {\"type\": \"number\", \"description\": \"From the top\"}"
 #define OUTPUT "\"output\": {\"type\": \"string\", \"description\": \"Name of a screen, see state with outputs. Leave it out for the one in use\"}"
-#define WHERE WINDOW ", " OUTPUT ", " POINT
-#define SCREENSHOT "\"screenshot\": {\"type\": \"boolean\", \"description\": \"Return a picture as well: of the window, or of the screen without window\"}"
+#define REGION(description) "\"region\": {\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"description\": \"" description "\"}"
+#define WHERE WINDOW ", " OUTPUT ", " POINT ", " REGION("If x, y are pixels of a picture of this region: The same numbers")
+#define CHANGES "\"changes\": {\"type\": \"boolean\", \"description\": \"Only what is different from the last picture\"}"
+#define SCREENSHOT "\"screenshot\": {\"type\": \"boolean\", \"description\": \"Return a picture as well: of the window, or of the screen without window\"}, " CHANGES
 #define SCHEMA(properties, required) "{\"type\": \"object\", \"additionalProperties\": false, \"properties\": {" properties "}, \"required\": [" required "]}"
 #define SECONDS "\"seconds\": {\"type\": \"number\", \"description\": \"At most, 15 by default\"}"
 
@@ -937,10 +1159,9 @@ static const struct tool {
     { "overview", "Picture of the desktop with all windows zoomed out, and the list of them.", SCHEMA("", ""), true, run_overview },
     { "screenshot", "Picture of a window, even if it is covered or not on the screen. Without window it is the one of the screen, as a person "
         "sees it: Its coordinates are for click etc. without window. output is another screen than the one with the pointer. "
-        "region returns a part in full resolution, to read small text.",
-        SCHEMA(WINDOW ", " OUTPUT ", "
-            "\"region\": {\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"description\": \"[x, y, width, height] in pixels of the "
-            "whole picture\"}", ""), true, run_screenshot },
+        "region returns a part larger, for small text and icons: Pass it to click etc. as well, together with pixels of that picture. "
+        "changes returns pictures of the regions which are different from the last picture of the same window or screen, and tells which. If it is most of it, all of it is returned.",
+        SCHEMA(WINDOW ", " OUTPUT ", " REGION("[x, y, width, height] in pixels of the whole picture. A fifth number is how much larger than there, by default as it suits best") ", " CHANGES, ""), true, run_screenshot },
     { "open", "Run a shell command, e.g. a program, and wait for its window. Returns the window.",
         SCHEMA("\"command\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, "\"command\""), false, run_open },
     { "wait", "Wait until the title or app_id of a window contains the text, with window only for that one. "
@@ -1039,9 +1260,9 @@ static const struct tool* find_tool(const char* name){
 }
 
 /* content also gets why it has failed */
-static bool run_tool(const char* path, const struct tool* tool, struct json_object* arguments, struct json_object* content, struct picture* picture){
+static bool run_tool(const char* path, const struct tool* tool, struct json_object* arguments, struct json_object* content, struct sight* sight){
     struct json_object* schema = parse_constant(tool->schema);
-    struct call call = { .path = path, .arguments = arguments, .content = content, .scale = 1. };
+    struct call call = { .path = path, .arguments = arguments, .content = content, .frame.scale = 1. };
     call.error = check_arguments(arguments, schema);
     bool success = false;
     if(!call.error){
@@ -1059,18 +1280,16 @@ static bool run_tool(const char* path, const struct tool* tool, struct json_obje
             close_connection(&connection);
         }
     }
-    *picture = call.picture;
+    *sight = call.sight;
     if(!success) add_text(&call, call.error ? call.error : "Failed");
     free(call.error);
     json_object_put(schema);
     return success;
 }
 
-/* There is only place for one in a reply */
-static void drop_picture(struct call* call){
-    if(!call->picture.file) return;
-    fclose(call->picture.file);
-    call->picture.file = NULL;
+/* A reply only has those of the last one */
+static void drop_sight(struct call* call){
+    discard_pictures(&call->sight);
     for(size_t i=json_object_array_length(call->content); i-- > 0;){
         if(!strcmp(text(json_object_array_get_idx(call->content, i), "type"), "image")) json_object_array_del_idx(call->content, i, 1);
     }
@@ -1085,8 +1304,8 @@ static bool run_step(struct call* call, size_t number, struct json_object* step)
     }
     struct json_object* arguments = json_object_new_object(), *content = json_object_new_array();
     json_object_object_foreach(step, key, value) if(strcmp(key, "tool")) json_object_object_add(arguments, key, json_object_get(value));
-    struct picture picture;
-    bool success = run_tool(call->path, tool, arguments, content, &picture);
+    struct sight sight;
+    bool success = run_tool(call->path, tool, arguments, content, &sight);
     for(size_t i=0; i<json_object_array_length(content); i++){
         struct json_object* item = json_object_array_get_idx(content, i);
         if(strcmp(text(item, "type"), "text")) continue;
@@ -1095,10 +1314,8 @@ static bool run_step(struct call* call, size_t number, struct json_object* step)
         add_text(call, told);
         free(told);
     }
-    if(picture.file){
-        drop_picture(call);
-        add_picture(call, picture);
-    }
+    if(sight.n_pictures || sight.is_same) drop_sight(call);
+    if(sight.n_pictures) add_sight(call, sight);
     json_object_put(content);
     json_object_put(arguments);
     return success;
@@ -1115,10 +1332,18 @@ static bool run_steps(struct call* call){
     return true;
 }
 
-static struct json_object* call_tool(const char* path, const struct tool* tool, struct json_object* arguments, struct picture* picture){
+static struct json_object* call_tool(const char* path, const struct tool* tool, struct json_object* arguments, struct sight* sight){
     struct json_object* none = json_object_new_object(), *content = json_object_new_array();
-    bool success = run_tool(path, tool, arguments ? arguments : none, content, picture);
+    bool success = run_tool(path, tool, arguments ? arguments : none, content, sight);
     json_object_put(none);
+    for(size_t i=0; i<sight->n_regions; i++){
+        const struct region* region = &sight->regions[i];
+        char* place;
+        if(asprintf(&place, "Picture %zu of %zu is only what has changed, region [%.0f, %.0f, %.0f, %.0f, %.2f]", i + 1, sight->n_regions,
+            region->x, region->y, region->width, region->height, region->zoom) < 0) die("Out of memory");
+        add_text(&(struct call){ .content = content }, place);
+        free(place);
+    }
 
     struct json_object* result = new_result();
     json_object_object_add(result, "content", content);
@@ -1256,7 +1481,7 @@ static void wait_for_input(const char* path){
 }
 
 /* Returns the result, or else sets error */
-static struct json_object* handle(const char* path, const char* method, struct json_object* params, struct json_object** error, struct picture* picture){
+static struct json_object* handle(const char* path, const char* method, struct json_object* params, struct json_object** error, struct sight* sight){
     struct json_object* info, *result;
     const char* version = json_object_get_string(get(get(params, "_meta"), "io.modelcontextprotocol/protocolVersion"));
     if(version && strcmp(version, MODERN_VERSION)){
@@ -1290,7 +1515,7 @@ static struct json_object* handle(const char* path, const char* method, struct j
         const char* name = text(params, "name");
         struct json_object* arguments = get(params, "arguments");
         const struct tool* tool = find_tool(name);
-        if(tool && (!arguments || json_object_is_type(arguments, json_type_object))) return call_tool(path, tool, arguments, picture);
+        if(tool && (!arguments || json_object_is_type(arguments, json_type_object))) return call_tool(path, tool, arguments, sight);
         *error = new_error(INVALID_PARAMS, tool ? "arguments have to be an object" : "Unknown tool", NULL);
         return NULL;
     }
@@ -1298,18 +1523,20 @@ static struct json_object* handle(const char* path, const char* method, struct j
     return NULL;
 }
 
-/* The picture goes straight to the agent, it would be in memory three times as a part of the JSON */
-static void send_reply(const char* reply, struct picture* picture){
-    const char* rest = picture->file ? strstr(reply, PICTURE) : NULL;
-    if(rest){
-        rest += strlen(PICTURE);
+/* Pictures go straight to the agent, they would be in memory three times as a part of the JSON */
+static void send_reply(const char* reply, struct sight* sight){
+    for(size_t i=0; i<sight->n_pictures; i++){
+        const char* rest = strstr(reply, PICTURE) + strlen(PICTURE);
         fwrite(reply, 1, rest - reply, stdout);
         struct base64 base64 = { .n = 0 };
-        write_png(picture, false, write_as_base64, &base64);
+        write_png(&sight->pictures[i], false, write_as_base64, &base64);
         flush_base64(&base64);
         reply = rest;
     }
     puts(reply);
+    if(!sight->patches) return;
+    free(seen.patches);
+    seen = *sight;
 }
 
 int agent_serve_mcp(const char* path){
@@ -1321,7 +1548,7 @@ int agent_serve_mcp(const char* path){
     while(wait_for_input(path), getline(&line, &capacity, stdin) > 0){
         struct json_object* message = json_tokener_parse(line);
         struct json_object *id = NULL, *error = NULL, *result = NULL;
-        struct picture picture = { 0 };
+        struct sight sight = { 0 };
         const char* method = json_object_is_type(message, json_type_object) ? json_object_get_string(get(message, "method")) : NULL;
         bool has_id = json_object_is_type(message, json_type_object) && json_object_object_get_ex(message, "id", &id);
         if(method && (!has_id || !strcmp(method, "subscriptions/listen"))){
@@ -1331,13 +1558,13 @@ int agent_serve_mcp(const char* path){
             continue;
         }
 
-        if(method) result = handle(path, method, get(message, "params"), &error, &picture);
+        if(method) result = handle(path, method, get(message, "params"), &error, &sight);
         else error = message ? new_error(INVALID_REQUEST, "Invalid request", NULL) : new_error(PARSE_ERROR, "Invalid JSON", NULL);
         struct json_object* reply = json_object_new_object();
         json_object_object_add(reply, "jsonrpc", json_object_new_string("2.0"));
         json_object_object_add(reply, "id", json_object_get(id));
         json_object_object_add(reply, error ? "error" : "result", error ? error : result);
-        send_reply(json_object_to_json_string_ext(reply, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE), &picture);
+        send_reply(json_object_to_json_string_ext(reply, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE), &sight);
         if(fflush(stdout)) die("Could not reply: %m");
         json_object_put(reply);
         json_object_put(message);

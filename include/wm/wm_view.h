@@ -39,7 +39,6 @@ struct wm_view {
     bool resizing;
     bool in_sight; // On any output, as of wm_output_find_in_sight
     bool suspended;
-    bool animated; // By the frontend, there is more to come
     double awake_until_msec; // See wm_view_wake
     double changed_msec, looked_at_msec; // What it shows, and by wm_remote while it is out of sight
 

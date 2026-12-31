@@ -36,6 +36,7 @@ struct wm_widget {
         int n_params_float;
         float* params_float;
     } primitive;
+    float angle_at_rest; // Of a border which turns, see wm_output_render_to. NAN if there is none
 };
 
 void wm_widget_init(struct wm_widget* widget, struct wm_server* server);

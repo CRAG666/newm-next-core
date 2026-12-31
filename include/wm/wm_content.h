@@ -39,6 +39,7 @@ struct wm_content {
 
     double z_index;
     double opacity;
+    bool animated; // By the frontend, there is more to come
 
     /* Outputs (and their scales) the surfaces have been told about, 0 if they need to be told again */
     uint64_t outputs_signature;

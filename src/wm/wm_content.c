@@ -49,6 +49,7 @@ void wm_content_init(struct wm_content* content, struct wm_server* server) {
 
 
     content->z_index = 0;
+    content->animated = false;
     wl_list_insert(&content->wm_server->wm_contents, &content->link);
     restack(content);
     content->outputs_signature = 0;

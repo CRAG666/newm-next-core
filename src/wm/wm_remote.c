@@ -112,20 +112,21 @@ struct picture {
     double scale;
 };
 
-/* argv: <file> [<longest side> [<x> <y> <width> <height>]], width and height are what the longest side is about, there may be more to be seen */
+/* argv: WM_REMOTE_CAPTURE, width and height are what the longest side is about, there may be more to be seen */
 static bool parse_capture(size_t argc, const char** argv, double width, double height, double total_width, double total_height, struct picture* picture, char** message){
-    double longest = 0., x, y, part_width, part_height;
-    if((argc != 1 && argc != 2 && argc != 6) || (argc > 1 && (!parse(argv[1], &longest) || longest < 0.))) return fail(message, "Expected capture " WM_REMOTE_CAPTURE);
+    double longest = 0., scale = 1., x, y, part_width, part_height;
+    if((argc != 1 && argc != 2 && argc != 6 && argc != 7) || (argc > 1 && (!parse(argv[1], &longest) || longest < 0.))) return fail(message, "Expected capture " WM_REMOTE_CAPTURE);
     picture->part = (struct wlr_fbox){ .width = total_width, .height = total_height };
-    if(argc == 6){
-        if(!parse(argv[2], &x) || !parse(argv[3], &y) || !parse(argv[4], &part_width) || !parse(argv[5], &part_height)) return fail(message, "Expected capture " WM_REMOTE_CAPTURE);
+    if(argc >= 6){
+        if(!parse(argv[2], &x) || !parse(argv[3], &y) || !parse(argv[4], &part_width) || !parse(argv[5], &part_height) ||
+                (argc == 7 && (!parse(argv[6], &scale) || scale <= 0.))) return fail(message, "Expected capture " WM_REMOTE_CAPTURE);
         picture->part.x = fmax(0., floor(x));
         picture->part.y = fmax(0., floor(y));
         width = picture->part.width = fmin(total_width, ceil(x + part_width)) - picture->part.x;
         height = picture->part.height = fmin(total_height, ceil(y + part_height)) - picture->part.y;
     }
     if(width < 1. || height < 1. || width > MAX_SIDE || height > MAX_SIDE) return fail(message, "There is nothing to be seen");
-    picture->scale = longest > 0. ? fmin(1., longest / fmax(width, height)) : 1.;
+    picture->scale = longest > 0. ? fmin(scale, longest / fmax(width, height)) : scale;
     return true;
 }
 
@@ -244,7 +245,7 @@ bool wm_remote_capture_output(struct wm_output* output, size_t argc, const char*
 
     struct wlr_buffer* screen = create_buffer(server, output->wlr_output->width, output->wlr_output->height);
     bool as_it_is = output->wlr_output->transform == WL_OUTPUT_TRANSFORM_NORMAL && picture.scale == 1. && picture.part.width == width && picture.part.height == height;
-    struct wlr_buffer* buffer = screen && wm_output_render_to(output, screen) ? as_it_is ? wlr_buffer_lock(screen) : scale_screen(output, screen, width, height, &picture) : NULL;
+    struct wlr_buffer* buffer = screen && wm_output_render_to(output, screen, argc > 1) ? as_it_is ? wlr_buffer_lock(screen) : scale_screen(output, screen, width, height, &picture) : NULL;
     wlr_buffer_drop(screen);
     if(!buffer) return fail(message, "Could not render %s", output->wlr_output->name);
     bool success = write_pixels(server, buffer, argv[0], message) && tell_size(buffer->width, buffer->height, message);
@@ -266,7 +267,7 @@ static void send_frame_done(struct wlr_surface* surface, int sx, int sy, bool co
 
 static bool is_animated(struct wm_server* server){
     struct wm_content* content;
-    wl_list_for_each(content, &server->wm_contents, link) if(wm_content_is_view(content) && wm_cast(wm_view, content)->animated) return true;
+    wl_list_for_each(content, &server->wm_contents, link) if(content->animated) return true;
     return false;
 }
 
@@ -280,7 +281,7 @@ static bool tell_rest(struct wm_view* view, char** message){
         now_msec(&when);
         wm_view_for_each_surface(view, send_frame_done, &when);
     }
-    return describe_rest(view->animated ? wm_now_msec() : view->changed_msec, message);
+    return describe_rest(view->super.animated ? wm_now_msec() : view->changed_msec, message);
 }
 
 /*

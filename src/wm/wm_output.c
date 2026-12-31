@@ -245,7 +245,7 @@ static bool render_everything(struct wm_output* output, pixman_region32_t* damag
     return wm_renderer_end(output->wm_server->wm_renderer, damage, output);
 }
 
-bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer){
+bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer, bool at_rest){
     if(!wm_renderer_begin(output->wm_server->wm_renderer, output, buffer, false)) return false;
 
     struct timespec now;
@@ -254,7 +254,9 @@ bool wm_output_render_to(struct wm_output* output, struct wlr_buffer* buffer){
     wlr_output_transformed_resolution(output->wlr_output, &width, &height);
     pixman_region32_t everything;
     pixman_region32_init_rect(&everything, 0, 0, width, height);
+    output->at_rest = at_rest;
     bool success = render_everything(output, &everything, now);
+    output->at_rest = false;
     pixman_region32_fini(&everything);
     return success;
 }

@@ -113,6 +113,7 @@ void newm_widget_primitive(struct newm_widget* widget, const char* name, size_t 
 void newm_widget_update(struct newm_widget* widget){
     if(!widget->damaged && !widget->anim.active) return;
     widget->damaged = false;
+    widget->content->animated = widget->anim.active;
 
     struct newm_down down = newm_down_default;
     if(widget->anim.active){
@@ -152,6 +153,7 @@ void newm_widget_animate(struct newm_widget* widget, const struct newm_state* fr
     if(!widget->reduce(widget, from, &current) || !widget->reduce(widget, to, &next)) return;
     struct newm_interpolation interpolation = newm_interpolate_widget(widget->layout, widget->output, &current, &next, margins, true);
     newm_anim_start(widget->layout, &widget->anim, &interpolation, duration);
+    widget->content->animated = true;
 }
 
 void newm_widget_surface(struct newm_widget* widget, cairo_surface_t* surface){
