@@ -515,6 +515,10 @@ class NewmTest(Test):
         self.assertEqual(self.focused(), "a")
         self.wait_for(lambda: {w["title"]: w["floating"] for w in self.query("windows")} == {"a": True, "b": False})
         self.assertFalse(self.tool("action", name="press_binding", arguments=["L-nothing"])[0])
+        self.assertEqual(self.tool("action", name="name-block", arguments=["x"]), (True, "Done"))
+        started = os.path.join(self.runtime.name, "started")
+        for name in ("spawn", "launcher", "launch_app", "start-panel", "start_panel", "eval", "set", "window", "output", "clipboard", "dispatch"):
+            self.assertIn("There is no action", self.tool("action", name=name, arguments=[f"touch {started}"])[1])
         self.assertEqual(self.tool("window", window=ids["b"], action="close"), (True, "Done"))
         self.assertEqual(list(self.rects()), ["a"])
         self.assertEqual(self.tool("state", what="outputs")[1].splitlines()[:2], ["[1]:", "  - name: HEADLESS-1"])
@@ -541,12 +545,14 @@ class NewmTest(Test):
         for target in ({}, {"window": window}):
             for keys in (["C-l"], ["Tab", "Tab", "enter"], ["super+x"], ["ctrl++"], ["-"]):
                 success, said = self.tool("key", **target, keys=keys)
-                self.assertTrue(success and "The keyboard is at " in said, said)
+                self.assertTrue(success, said)
+                expected = "Only the window got it, for key bindings of newm press it without window" if target and keys == ["super+x"] else "Sent, but nothing has changed there yet"
+                self.assertEqual(said.split(". ")[0], expected)
             for keys in (["Super", "space"], ["ctrl", "shift", "t"]):
                 self.assertIn(f"{keys[0]}+{keys[1]}", self.tool("key", **target, keys=keys)[1])
         self.assertIn("Unknown key", self.tool("key", keys=["nose"])[1])
         self.assertIn("Only the window got it", self.tool("key", window=window, keys=["super+space"])[1])
-        self.assertRegex(self.tool("type", text="d")[1], r"^Done\. The keyboard is at .*: a$")
+        self.assertRegex(self.tool("type", text="d")[1], r"^Sent, .*\. The keyboard is at .*: a$")
         self.log.seek(0)
         self.assertEqual([line for line in self.log.read().splitlines() if line.startswith("PRINT")],
                          [f'PRINT [ "{keys}", "an argument" ]' for keys in (*(binding for _, binding in bindings), *listed, "L-space", "L-a n")])
@@ -579,12 +585,12 @@ class NewmTest(Test):
             x, y, width, height = self.rects()[title]
             scale = 1344 / 1920  # 48x32 patches, one more would be too much
             place = {"x": (x + width / 2) * scale, "y": (y + height / 2) * scale}
-            self.assertRegex(self.tool("click", **place)[1], rf"^Done\. The keyboard is at .*: {title}$")
+            self.assertRegex(self.tool("click", **place)[1], rf"^Sent\. The keyboard is at .*: {title}$")
             self.wait_for(lambda: self.focused() == title)
         self.assertTrue(self.tool("scroll", **place, down=1, output="HEADLESS-1")[0])
         self.assertTrue(self.tool("drag", **place, to_x=place["x"] + 100, to_y=place["y"])[0])
-        for name, arguments in (("click", place | {"screenshot": True}), ("wait", {"seconds": 0, "screenshot": True}), ("screenshot", {})):
-            self.assertRegex(self.tool(name, **arguments)[1], r"^Done\. The keyboard is at .*: a$")
+        for name, arguments, said in (("click", place | {"screenshot": True}, r"Sent\. "), ("wait", {"seconds": 0, "screenshot": True}, r"Done\. "), ("screenshot", {}, "")):
+            self.assertRegex(self.tool(name, **arguments)[1], rf"^{said}The keyboard is at .*: a$")
         self.assertIn("HEADLESS-1", self.tool("click", **place, output="nose")[1])
         self.assertFalse(self.tool("click", **place, output="HEADLESS-1", window=1)[0])
 
@@ -659,7 +665,10 @@ class NewmTest(Test):
         a = self.open_window("a", "ff0000")
         success, told = self.steps({"tool": "screenshot", "window": a}, {"tool": "windows"}, {"tool": "screenshot"})
         self.assertTrue(success, told)
-        self.assertEqual([text.split(":")[0] for text in told], ["1 screenshot", "2 windows", "3 screenshot", "image"])
+        self.assertEqual([text.split(":")[0] for text in told], ["1 screenshot", "2 windows", "image"])
+        b, tab = self.open_window("b", "00ff00"), {"tool": "key", "keys": ["Tab"]}
+        told = self.steps(tab, tab, {"tool": "window", "window": a, "action": "focus"}, tab, {"tool": "window", "window": b, "action": "close"})[1]
+        self.assertEqual([re.search("(?<=The keyboard is at ).*(?=, )|$", text)[0] for text in told], [f"window {b}", "", f"window {a}", "", ""], told)
         close = {"tool": "window", "window": a, "action": "close"}
         for wrong in ({"tool": "click", "window": 99, "x": 1, "y": 1}, {"tool": "click", "window": a}, {"tool": "nonsense"}, {}):
             success, told = self.steps({"tool": "windows"}, wrong, close)
@@ -700,24 +709,44 @@ class NewmTest(Test):
     def test_mcp_places_after_animation(self) -> None:
         self.configure(CONFIG | {"anim_time": .5})
         self.ctl("update-config")
-        a, b = (self.table(self.tool("open", command=f"{CLIENT} window {title} ff0000")[1])[0] for title in "ab")
+        self.applications(a="window a ff0000", b="window b ff0000")
+        a, b = (self.table(self.tool("open", application=title)[1])[0] for title in "ab")
         self.assertEqual([(w["rect.width"], w["rect.height"]) for w in (a, b)], [("948", "628")] * 2)
         windows = self.tool("arrange", windows=[{"id": int(a["id"]), "i": 0, "j": 0, "w": 2}, {"id": int(b["id"]), "i": 0, "j": 1}])[1]
         places = {w["title"]: tuple(int(w[f"rect.{key}"]) for key in ("x", "y", "width", "height")) for w in self.table(windows)}
         time.sleep(.6)
         self.assertEqual(places, self.rects())
 
+    def applications(self, **commands: str) -> None:
+        self.env |= {"XDG_DATA_HOME": os.path.join(self.runtime.name, "data"), "XDG_DATA_DIRS": self.runtime.name}
+        directory = os.path.join(self.env["XDG_DATA_HOME"], "applications")
+        os.makedirs(directory)
+        for name, command in commands.items():
+            with open(os.path.join(directory, f"id-{name}.desktop"), "w") as file:
+                file.write(f"[Desktop Entry]\nType=Application\nName={name.replace('_', ' ')}\nExec={os.path.abspath(CLIENT)} {command}\n")
+
     def test_mcp_open(self) -> None:
-        success, window = self.tool("open", command=f"{CLIENT} window a ff0000", screenshot=True)
+        self.applications(Some_Editor="window a ff0000", Editor="window %f 00ff00", Some_Viewer="nonsense")
+        success, window = self.tool("open", application="some editor", screenshot=True)
         self.assertTrue(success, window)
         self.assertEqual(self.table(window)[0]["title"], "a")
+        started = os.path.join(self.runtime.name, "started")
+        file = f"{self.runtime.name}/it's $(touch {started}) %f; touch {started}"
+        self.assertEqual(self.table(self.tool("open", application="Editor", file=file)[1])[0]["title"], file)
+        self.assertRegex(self.tool("open", application="Some")[1], "^There are several: (Some Editor, Some Viewer|Some Viewer, Some Editor)$")
+        for command in ("nothing", f"touch {started}", f"Editor; touch {started}", ""):
+            self.assertEqual(self.tool("open", application=command), (False, f"There is no application {command}"))
+        self.assertIn("There is no new window", self.tool("open", application="Some Viewer", seconds=.5)[1])
+        self.assertFalse(os.path.exists(started))
+
+    def test_open(self) -> None:
         start = time.monotonic()
         for command, said in (("no-such-program", "There is no such command"), ("exit 3", "failed with status 3")):
-            self.assertIn(said, self.tool("open", command=command)[1])
+            failed = self.ctl("open", command, check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(said, failed.stderr)
         self.assertLess(time.monotonic() - start, 5)
-        self.assertIn("has ended", self.tool("open", command="true", seconds=.5)[1])
-        self.assertIn("still running", self.tool("open", command="sleep 2", seconds=.5)[1])
-        self.assertNotEqual(self.ctl("open", "no-such-program", check=False).returncode, 0)
+        self.assertEqual(json.loads(self.ctl("open", CLIENT, "window", "a", "ff0000").stdout)["title"], "a")
 
     def test_words_of_actions(self) -> None:
         self.open_window("a", "ff0000")

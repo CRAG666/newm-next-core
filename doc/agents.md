@@ -30,7 +30,7 @@ It is for what can only be done by looking and clicking: programs without comman
 | `windows`                         | What is open, where on the screen and in tiles, and in which block               |
 | `overview`                        | Picture of the wall with all windows, and the list                               |
 | `screenshot`                      | Of a screen or a window, or a part of it in full resolution                      |
-| `open`                            | Run a command, returns its window as soon as there is one, or tells right away that there is no such command or that it failed |
+| `open`                            | Open an application of the launcher by its name, possibly with a file or URL. Returns its window as soon as there is one |
 | `wait`                            | Until the title of a window, or of a given one, contains a text, or until it has changed and is still again, e.g. a page is loaded |
 | `click`, `hover`, `scroll`, `drag`| Coordinates are the pixels of the screenshot: of the screen, or of the window if there is one given. Clicks with keys held, e.g. `ctrl` |
 | `type`, `key`                     | Any Unicode text, combinations like `ctrl+shift+t`. Without a window they go to what has the focus, and key bindings like `super+space` work |
@@ -38,7 +38,7 @@ It is for what can only be done by looking and clicking: programs without comman
 | `arrange`                         | Move and resize any number of windows at once                                    |
 | `window`                          | Focus, close, fullscreen. Tells if a window stays open because it asks something |
 | `state`                           | Screens, workspaces, bars and launchers, key bindings, inputs, whether it is locked |
-| `action`                          | Every one of the [actions](./actions.md), for any window |
+| `action`                          | Most of the [actions](./actions.md), for any window. None which run commands, e.g. `spawn` |
 | `steps`                           | Several of these one after the other in a single call, until one fails            |
 
 Lists and descriptions are told in [TOON](https://github.com/toon-format/spec), where a list of windows is a table: This is less for the agent to read than JSON. Only the envelope of the protocol, and what the agent sends, is JSON. The commands [below](#shell) print JSON as ever.
@@ -82,13 +82,14 @@ A window is an id, `active`, `app:<app_id>` or `title:<part of the title>`.
 
 - Windows get the input directly. They may be covered or anywhere on the wall, and your pointer stays where it is. Clicking and typing focus the window though, so that you see what happens; there is a single keyboard focus, which you share with the agent.
 - `type` and `key` find every character, whatever your keyboard layout is. A window gets the keys directly. Without a window key bindings work as at the keyboard, written as in your configuration, e.g. `L-space` or `L-y r`; `super+space` is the same.
-- What an agent does is answered by a text telling what has the keyboard, e.g. a window or an open launcher, and with `screenshot: true` by a picture as well. So models without vision can follow it, too.
+- Input is answered by `Sent`: newm knows that it has arrived, but not whether the program could do what it was told to. It does tell if nothing has changed on the window or screen. `screenshot: true` returns a picture as well.
+- What has the keyboard, e.g. a window or an open launcher, is told whenever it is something else than the last time. So models without vision can follow it, too.
 - After a key binding this waits for up to half a second until something else has the keyboard, after other keys for an eighth. The enter key in a launcher waits for up to three seconds, until there is the window of what has been started.
 - A picture is taken as soon as nothing has changed for a moment, or after 1.5 seconds if there is always something moving, e.g. a video.
 - Bars, launchers and notifications are used like windows, with the id `state` has for them.
 - Nothing works while the session is locked, except for a picture of the lock screen. An agent using the desktop counts as activity, so it does not get locked meanwhile.
 - What you have copied can be read by the agent as well, also a password.
-- **An agent with access to this can do everything you can**, including running commands and using whatever you are logged in to. Web pages and messages may contain text trying to give it orders. Let the agent ask before it acts, or give it a session or browser profile of its own.
+- There is no tool to run a command: Those are up to the shell of the agent, which asks you as you have set it up. **It can still do everything you can do with keyboard and mouse**, e.g. type into an open terminal, and use whatever you are logged in to. Web pages and messages may contain text trying to give it orders. Let the agent ask before it acts, or give it a session or browser profile of its own.
 - Only programs of your user can connect. The socket is `$NEWMCTL_SOCKET`, or the only one in `$XDG_RUNTIME_DIR` if that is gone. A sandbox needs access to that socket.
 
 ## A desktop only for the agent

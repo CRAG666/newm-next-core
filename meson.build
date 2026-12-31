@@ -42,6 +42,7 @@ pthread        = meson.get_compiler('c').find_library('pthread')
 math           = meson.get_compiler('c').find_library('m')
 cairo          = dependency('cairo')
 libpng         = dependency('libpng')
+gio            = dependency('gio-unix-2.0')
 gdk_pixbuf     = dependency('gdk-pixbuf-2.0').partial_dependency(compile_args: true, includes: true) # See decode_image
 libsystemd     = dependency('libsystemd')
 pam            = dependency('pam')

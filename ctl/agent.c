@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <gio/gdesktopappinfo.h>
 #include <math.h>
 #include <png.h>
 #include <poll.h>
@@ -501,7 +502,7 @@ static struct json_object* open_program(struct connection* connection, const cha
     }
     int length = status == NOT_FOUND ? asprintf(error, "There is no such command. That of an application in the launcher is the Exec of its .desktop file") :
         status > 0 ? asprintf(error, "The command has failed with status %d, and there is no new window", status) :
-        status == 0 ? asprintf(error, "The command has ended, but there is no new window. It might have used an existing one, see 'windows'") :
+        status == 0 ? asprintf(error, "There is no new window. It might have used an existing one, see 'windows'") :
         asprintf(error, "The command is still running, but there is no new window yet");
     if(length < 0) die("Out of memory");
     return NULL;
@@ -597,7 +598,8 @@ enum { PARSE_ERROR = -32700, INVALID_REQUEST = -32600, UNKNOWN_METHOD = -32601, 
     "'click', 'scroll' and 'drag' are at the pixels of that picture, 'type' and 'key' go to what has the focus, and shortcuts of the desktop work, see 'state' with binds. " \
     "Or with the id of a window: This works even if it is not visible, and the pixels are those of the screenshot of that window. " \
     "Prefer the keyboard where it is quicker. Pass screenshot: true to see the result of an action right away, or changes: true for only the parts which are different then, much smaller pictures. If you know already what to do next, pass all of it to 'steps' at once. " \
-    "After what takes a moment, e.g. loading a page, 'wait' with change: true. If a picture shows that the program is still busy, wait a second or two and look again. Look at the result before you tell that something is done. " \
+    "After what takes a moment, e.g. loading a page, 'wait' with change: true. If a picture shows that the program is still busy, wait a second or two and look again. 'Sent' only means that the input has arrived: Look at the result before you tell that something is done. " \
+    "What has the keyboard is told whenever it is something else than before. " \
     "Lists are in TOON: The header has the number of rows and the names of the columns. " \
     "The desktop belongs to a person who may be using it at the same time: Leave windows alone which are not part of the task, and do not close what you have not opened."
 
@@ -629,13 +631,16 @@ static void add_text(struct call* call, const char* value){
     json_object_array_add(call->content, item);
 }
 
-/* Also about the keyboard, so that it is noticed if something else than expected has it */
+/* Also about the keyboard if something else has it than the last time, which might not be expected. outcome: Possibly NULL */
 static void add_outcome(struct call* call, const char* outcome){
+    static char* told;
     char* focus = get_focus(call->connection), *value;
-    if(asprintf(&value, "%s. %s", outcome, focus) < 0) die("Out of memory");
-    add_text(call, value);
+    bool is_new = !told || strcmp(focus, told);
+    if(asprintf(&value, "%s%s%s", outcome ? outcome : "", outcome && is_new ? ". " : "", is_new ? focus : "") < 0) die("Out of memory");
+    if(*value) add_text(call, value);
     free(value);
-    free(focus);
+    free(told);
+    told = focus;
 }
 
 static void add_data(struct call* call, struct json_object* value){
@@ -804,6 +809,28 @@ static bool finish(struct call* call, bool success){
     return success && finish_with(call, "Done");
 }
 
+/* Whether the target has since the last action, and for how many seconds it has not any more */
+static bool look_for_change(struct call* call, bool* has_changed, double* still, char** error){
+    struct json_object* rest;
+    if(!command(call->connection, 3, (const char*[]){ call->kind, call->target, "rest" }, &rest, error)) return false;
+    *still = json_object_get_int(rest) / 1000.;
+    *has_changed = now_seconds() - *still > acted_at;
+    json_object_put(rest);
+    return true;
+}
+
+/* Programs do not tell whether they could do something with the input. If they show nothing at all they most likely could not */
+static bool finish_input(struct call* call, bool success){
+    if(!success) return false;
+    bool has_changed = wants_picture(call);
+    double still, end = now_seconds() + KEY_SECONDS;
+    char* gone = NULL; // The input may have closed the window
+    while(!has_changed && look_for_change(call, &has_changed, &still, &gone) && !has_changed && now_seconds() < end) sleep_msec(FOCUS_INTERVAL);
+    bool is_same = !has_changed && !gone;
+    free(gone);
+    return finish_with(call, is_same ? "Sent, but nothing has changed there yet" : "Sent");
+}
+
 static bool is_set(struct json_object* value){
     return json_object_is_type(value, json_type_array) ? json_object_array_length(value) > 0 : json_object_get_boolean(value);
 }
@@ -864,7 +891,7 @@ static bool run_screenshot(struct call* call){
         sight.pictures[0] = take_picture(call->connection, call->kind, call->target, &call->frame, &call->error);
         sight.n_pictures = sight.pictures[0].file != NULL;
     }
-    if(sight.n_pictures || sight.is_same) add_outcome(call, "Done");
+    if(sight.n_pictures || sight.is_same) add_outcome(call, NULL);
     return add_sight(call, sight);
 }
 
@@ -903,22 +930,59 @@ static double seconds_of(struct call* call){
     return fmax(0., fmin(MAX_WAIT_SECONDS, number_of(call, "seconds", WAIT_SECONDS)));
 }
 
+/* What launchers list. Returns the path of its .desktop file */
+static char* find_application(const char* name, char** error){
+    char*** groups = g_desktop_app_info_search(name), *path = NULL, *names;
+    size_t n = 0, size;
+    FILE* stream = open_memstream(&names, &size);
+    if(!stream) die("Out of memory");
+    bool is_exact = false;
+    for(char** id=groups[0]; id && *id && !is_exact; id++){ // The best matches
+        GDesktopAppInfo* application = g_desktop_app_info_new(*id);
+        if(!application) continue;
+        const char* found = g_app_info_get_name(G_APP_INFO(application));
+        is_exact = !strcasecmp(found, name);
+        fprintf(stream, "%s%s", n++ ? ", " : "", found);
+        free(path);
+        path = strdup(g_desktop_app_info_get_filename(application));
+        g_object_unref(application);
+    }
+    fclose(stream);
+    for(char*** group=groups; *group; group++) g_strfreev(*group);
+    g_free(groups);
+
+    if(n != 1 && !is_exact){
+        free(path);
+        path = NULL;
+        if((n ? asprintf(error, "There are several: %s", names) : asprintf(error, "There is no application %s", name)) < 0) die("Out of memory");
+    }
+    free(names);
+    return path;
+}
+
 static bool run_open(struct call* call){
-    struct json_object* window = open_program(call->connection, string_of(call, "command"), seconds_of(call), &call->error);
+    char* path = find_application(string_of(call, "application"), &call->error);
+    if(!path) return false;
+    const char* file = string_of(call, "file");
+    char* quoted_path = g_shell_quote(path), *quoted_file = file ? g_shell_quote(file) : g_strdup(""), *launch;
+    if(asprintf(&launch, "exec gio launch -- %s %s", quoted_path, quoted_file) < 0) die("Out of memory");
+    struct json_object* window = open_program(call->connection, launch, seconds_of(call), &call->error);
+    free(launch);
+    g_free(quoted_file);
+    g_free(quoted_path);
+    free(path);
     return window && add_window(call, window);
 }
 
 /* Counts from the last action on, as it is possibly over already */
 static bool wait_for_change(struct call* call){
-    double end = now_seconds() + seconds_of(call);
-    struct json_object* rest;
-    while(command(call->connection, 3, (const char*[]){ call->kind, call->target, "rest" }, &rest, &call->error)){
-        double now = now_seconds(), still = json_object_get_int(rest) / 1000.;
-        bool has_changed = now - still > acted_at;
-        json_object_put(rest);
-        if(has_changed && still >= STILL_SECONDS) return finish_with(call, "Done");
-        if(now >= end && has_changed) return finish_with(call, "It has changed, and still does");
-        if(now >= end){
+    double end = now_seconds() + seconds_of(call), still;
+    bool has_changed;
+    while(look_for_change(call, &has_changed, &still, &call->error)){
+        bool is_over = now_seconds() >= end;
+        if(has_changed && still >= STILL_SECONDS) return finish_with(call, "It has changed");
+        if(is_over && has_changed) return finish_with(call, "It has changed, and still does");
+        if(is_over){
             call->error = strdup("Nothing has changed since the last action");
             return false;
         }
@@ -951,14 +1015,14 @@ static bool run_click(struct call* call){
     get_place(call, x, y);
     snprintf(count, sizeof(count), "%d", (int)number_of(call, "count", 1.));
     const char* words[] = { call->kind, call->target, "click", x, y, button ? button : "left", count, keys };
-    return finish(call, command(call->connection, keys ? 8 : 7, words, NULL, &call->error));
+    return finish_input(call, command(call->connection, keys ? 8 : 7, words, NULL, &call->error));
 }
 
 static bool run_hover(struct call* call){
     if(!aim_at_picture(call)) return false;
     char x[32], y[32];
     get_place(call, x, y);
-    return finish(call, COMMAND(call->connection, &call->error, call->kind, call->target, "hover", x, y));
+    return finish_input(call, COMMAND(call->connection, &call->error, call->kind, call->target, "hover", x, y));
 }
 
 static bool run_scroll(struct call* call){
@@ -967,13 +1031,13 @@ static bool run_scroll(struct call* call){
     get_place(call, x, y);
     snprintf(down, sizeof(down), "%.2f", number_of(call, "down", 0.));
     snprintf(right, sizeof(right), "%.2f", number_of(call, "right", 0.));
-    return finish(call, COMMAND(call->connection, &call->error, call->kind, call->target, "scroll", x, y, down, right));
+    return finish_input(call, COMMAND(call->connection, &call->error, call->kind, call->target, "scroll", x, y, down, right));
 }
 
 static bool run_drag(struct call* call){
     if(!aim_at_picture(call)) return false;
     const double from[] = { get_x(call, "x"), get_y(call, "y") }, to[] = { get_x(call, "to_x"), get_y(call, "to_y") };
-    return finish(call, drag(call->connection, call->kind, call->target, from, to, &call->error));
+    return finish_input(call, drag(call->connection, call->kind, call->target, from, to, &call->error));
 }
 
 static bool collect_words(struct call* call, struct json_object* array, const char** words, size_t* n_words){
@@ -1028,7 +1092,8 @@ static bool use_keyboard(struct call* call, const char* action, size_t n, const 
     if(success){
         if(!of_window && confirms && is_at_layer(before)) wait_for_launch(call->connection, before);
         else if(!of_window) wait_for_other_focus(call->connection, before, answer ? BINDING_SECONDS : KEY_SECONDS);
-        finish_with(call, answer ? json_object_get_string(answer) : "Done");
+        if(answer) finish_with(call, json_object_get_string(answer));
+        else finish_input(call, true);
     }
     json_object_put(answer);
     free(before);
@@ -1120,8 +1185,32 @@ static bool run_state(struct call* call){
     return true;
 }
 
+/* Others run something in a shell, or write files: Whoever lets an agent use windows has not allowed that */
+static const char* const agent_actions[] = {
+    "move", "move_in_stack", "move_next_view", "move_workspace", "go_to_next_block", "focus_view", "focus_mark", "jump", "basic_move", "basic_scale",
+    "toggle_overview", "overview", "move_focused_view", "resize_focused_view", "change_focused_view_workspace", "toggle_focused_view_floating",
+    "toggle_fullscreen", "fullscreen", "pin_focused_view", "swallow_focused_view", "close_focused_view", "close_view", "mark", "toggle_mark", "unmark",
+    "move_to_scratchpad", "toggle_scratchpad", "group_focused_view", "merge_focused_block", "dissolve_focused_block", "name_block", "color_block",
+    "enter_launcher_overlay", "close_launcher", "press_binding", "update_config", "lock", "inhibit_idle",
+};
+
+/* Some are also known with - instead of _ */
+static bool is_for_agents(const char* name){
+    char* plain = strdup(name);
+    if(!plain) die("Out of memory");
+    for(char* c=plain; *c; c++) if(*c == '-') *c = '_';
+    bool found = false;
+    for(size_t i=0; !found && i<sizeof(agent_actions) / sizeof(agent_actions[0]); i++) found = !strcmp(agent_actions[i], plain);
+    free(plain);
+    return found;
+}
+
 static bool run_action(struct call* call){
     const char* words[MAX_WORDS] = { string_of(call, "name") };
+    if(!is_for_agents(words[0])){
+        if(asprintf(&call->error, "There is no action %s for windows or the view", words[0]) < 0) die("Out of memory");
+        return false;
+    }
     size_t n_words = 1;
     struct json_object* answer = NULL;
     if(!collect_words(call, get(call->arguments, "arguments"), words, &n_words)) return false;
@@ -1162,8 +1251,8 @@ static const struct tool {
         "region returns a part larger, for small text and icons: Pass it to click etc. as well, together with pixels of that picture. "
         "changes returns pictures of the regions which are different from the last picture of the same window or screen, and tells which. If it is most of it, all of it is returned.",
         SCHEMA(WINDOW ", " OUTPUT ", " REGION("[x, y, width, height] in pixels of the whole picture. A fifth number is how much larger than there, by default as it suits best") ", " CHANGES, ""), true, run_screenshot },
-    { "open", "Run a shell command, e.g. a program, and wait for its window. Returns the window.",
-        SCHEMA("\"command\": {\"type\": \"string\"}, " SECONDS ", " SCREENSHOT, "\"command\""), false, run_open },
+    { "open", "Open an application of the launcher by its name, e.g. Firefox, and wait for its window. Returns the window.",
+        SCHEMA("\"application\": {\"type\": \"string\"}, \"file\": {\"type\": \"string\", \"description\": \"Path or URL to open with it\"}, " SECONDS ", " SCREENSHOT, "\"application\""), false, run_open },
     { "wait", "Wait until the title or app_id of a window contains the text, with window only for that one. "
         "Or with change: true until the window, or the screen without window, has changed since your last action and is still again, e.g. a page is loaded. "
         "With neither of them just wait.",
